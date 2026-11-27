@@ -27,6 +27,8 @@ pub struct PasswordForm {
     show: bool,
     report: Option<StrengthReport>,
     submit_label: SharedString,
+    /// Set by the owner, for example during the wrong-password wait: no submitting.
+    blocked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -57,6 +59,7 @@ impl PasswordForm {
             show: false,
             report: None,
             submit_label: submit_label.into(),
+            blocked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -73,7 +76,7 @@ impl PasswordForm {
 
     /// True when the password meets the policy and both fields match.
     pub fn is_ready(&self, cx: &Context<Self>) -> bool {
-        self.report.as_ref().is_some_and(|r| r.acceptable) && self.matches(cx)
+        !self.blocked && self.report.as_ref().is_some_and(|r| r.acceptable) && self.matches(cx)
     }
 
     fn try_submit(&mut self, cx: &mut Context<Self>) {
@@ -92,6 +95,14 @@ impl PasswordForm {
         self.report = None;
         cx.notify();
         Some(secret)
+    }
+
+    /// Blocks or allows submitting (the Continue button is disabled while blocked).
+    pub fn set_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        if self.blocked != blocked {
+            self.blocked = blocked;
+            cx.notify();
+        }
     }
 
     /// Wipes both fields.

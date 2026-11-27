@@ -5,7 +5,9 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod format;
+pub mod gate;
 pub mod logfile;
+pub mod sequencer;
 pub mod slot;
 pub mod stress;
 pub mod text_buffer;

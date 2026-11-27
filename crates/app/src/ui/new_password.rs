@@ -6,12 +6,11 @@ use std::rc::Rc;
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
 };
-use shellf_vault::BackupPolicy;
 
 use super::password_form::{PasswordForm, PasswordSubmitted};
 use super::widgets::{error_text, heading, paragraph};
 use crate::logic::slot::Generation;
-use crate::services::Services;
+use crate::services::{PasswordChange, Services};
 
 /// The new password is saved; open the workspace.
 pub struct NewPasswordSaved;
@@ -70,44 +69,23 @@ impl NewPasswordView {
         self.error = None;
         cx.notify();
         let services = self.services.clone();
-        let slot = services.vault.clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let sealed = cx
-                .background_spawn(async move {
-                    slot.with(generation, |vault| {
-                        let params = vault.kdf_params();
-                        vault.change_password(&password, params)?;
-                        vault.seal()
-                    })
-                })
+            let result = services
+                .change_master_password(generation, None, password, cx)
                 .await;
-            let result = match sealed {
-                Some(Ok(sealed)) => {
-                    match services
-                        .writer
-                        .save(sealed, BackupPolicy::ReplaceWithNew)
-                        .await
-                    {
-                        Ok(Ok(())) => Ok(()),
-                        Ok(Err(err)) => Err(err.to_string()),
-                        Err(_) => Err("the vault writer stopped".to_string()),
-                    }
-                }
-                Some(Err(err)) => Err(err.to_string()),
-                None => Err("the vault is no longer open".to_string()),
-            };
             this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
-                    Ok(()) => {
+                    PasswordChange::Changed => {
                         log::info!("new master password set after a recovery-key unlock");
                         cx.emit(NewPasswordSaved);
                     }
-                    Err(err) => {
+                    PasswordChange::Locked | PasswordChange::WrongCurrent => {}
+                    PasswordChange::Failed(err) => {
                         log::error!("could not save the new master password: {err}");
                         this.error = Some(
-                            format!("shellf could not save the new password: {err}. Try again.")
+                            format!("shellf could not save the new password. {err} Try again.")
                                 .into(),
                         );
                     }
@@ -132,7 +110,9 @@ impl Render for NewPasswordView {
                  Your recovery key stays the same.",
             ));
         let body = if self.saving {
-            body.child(paragraph("Saving your new password\u{2026}"))
+            body.child(paragraph(
+                "Changing your master password\u{2026} This takes a few seconds.",
+            ))
         } else {
             body.child(self.form.clone())
         };

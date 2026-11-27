@@ -2,21 +2,22 @@
 //! (decision 013). Shows only the app name, one field, an Unlock button and a link.
 
 use std::rc::Rc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
 use shellf_vault::{
-    LockedVault, PhraseError, RecoveryPhrase, UnlockError, UnlockGuard, UnlockedVault, VaultError,
-    VaultSource, VaultStore,
+    LockedVault, PhraseError, RecoveryPhrase, UnlockError, UnlockedVault, VaultError, VaultSource,
+    VaultStore,
 };
 
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{ButtonKind, button, error_text, paragraph};
 use crate::logic::format::wait_message;
+use crate::logic::gate::Verdict;
 use crate::logic::slot::{Generation, Slot};
 use crate::services::Services;
 
@@ -25,6 +26,9 @@ use crate::services::Services;
 pub enum VaultProblem {
     TooNew,
     Damaged,
+    /// `vault.bin` exists but cannot be read right now (decision 017), for example while
+    /// antivirus or sync software holds it. Trying again may work.
+    Unreadable(String),
     Other(String),
 }
 
@@ -33,7 +37,8 @@ impl From<VaultError> for VaultProblem {
         match err {
             VaultError::TooNew => Self::TooNew,
             VaultError::Damaged => Self::Damaged,
-            other => Self::Other(other.to_string()),
+            VaultError::Io(io) => Self::Unreadable(io.to_string()),
+            other => Self::Other(super::plain_vault_error(&other)),
         }
     }
 }
@@ -110,8 +115,6 @@ pub struct UnlockView {
     mode: Mode,
     password: Entity<TextField>,
     phrase: Entity<TextField>,
-    /// `None` until `unlock-guard.toml` has been read.
-    guard: Option<UnlockGuard>,
     busy: bool,
     ticking: bool,
     message: Option<SharedString>,
@@ -136,31 +139,32 @@ impl UnlockView {
             }),
         ];
 
-        let path = services.data_dir.unlock_guard_file();
-        cx.spawn(async move |this, cx| {
-            let guard = cx
-                .background_spawn(async move { UnlockGuard::load(&path) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.guard = Some(guard);
-                this.ensure_ticking(cx);
-                cx.notify();
+        if !services.guard_ready() {
+            let load = services.load_guard(cx);
+            cx.spawn(async move |this, cx| {
+                let guard = load.await;
+                this.update(cx, |this, cx| {
+                    this.services.set_guard(guard);
+                    this.ensure_ticking(cx);
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
 
-        Self {
+        let mut this = Self {
             services,
             mode: Mode::Password,
             password,
             phrase,
-            guard: None,
             busy: false,
             ticking: false,
             message: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.ensure_ticking(cx);
+        this
     }
 
     /// Focuses the field of the current mode.
@@ -177,14 +181,20 @@ impl UnlockView {
         self.phrase.update(cx, |f, cx| f.clear(cx));
     }
 
-    fn remaining_wait(&mut self) -> Option<Duration> {
-        self.guard
-            .as_mut()
-            .and_then(|g| g.remaining_wait(SystemTime::now()))
+    fn remaining_wait(&self) -> Option<Duration> {
+        self.services.guard_wait()
     }
 
-    fn can_try(&mut self) -> bool {
-        !self.busy && self.guard.is_some() && self.remaining_wait().is_none()
+    fn can_try(&self) -> bool {
+        !self.busy && self.services.guard_ready() && self.remaining_wait().is_none()
+    }
+
+    /// The app locked while this screen was open (F13): wipe what was typed, and make an
+    /// attempt in flight throw its result away (the gate was cancelled by the caller).
+    pub fn on_lock(&mut self, cx: &mut Context<Self>) {
+        self.wipe(cx);
+        self.message = None;
+        cx.notify();
     }
 
     /// Re-renders every second while a wait is running, for the live countdown.
@@ -193,25 +203,11 @@ impl UnlockView {
             return;
         }
         self.ticking = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let still_waiting = this
-                    .update(cx, |this, cx| {
-                        cx.notify();
-                        let waiting = this.remaining_wait().is_some();
-                        if !waiting {
-                            this.ticking = false;
-                        }
-                        waiting
-                    })
-                    .unwrap_or(false);
-                if !still_waiting {
-                    break;
-                }
-            }
-        })
-        .detach();
+        super::tick_every_second(cx, |this: &mut Self, _| {
+            let waiting = this.remaining_wait().is_some();
+            this.ticking = waiting;
+            waiting
+        });
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,15 +267,22 @@ impl UnlockView {
         self.message = None;
         self.set_fields_enabled(false, cx);
         cx.notify();
+        let ticket = self.services.gate.borrow().begin();
         let slot = self.services.vault.clone();
+        let services = self.services.clone();
         cx.spawn_in(window, async move |this, cx| {
+            // N3: a save still queued (for example right after a password change, then a
+            // quick lock and unlock) must reach the disk before the files are read.
+            let _ = services.writer.flush().await;
+            drop(services);
             let outcome = cx.background_spawn(async move { work() }).await;
             let opened = match &outcome {
                 Attempt::Opened { generation, .. } => Some(*generation),
                 _ => None,
             };
             let handled = this.update_in(cx, |this, window, cx| {
-                this.finish(mode, outcome, window, cx);
+                let verdict = this.services.gate.borrow().finish(ticket);
+                this.finish(mode, outcome, verdict, window, cx);
             });
             if handled.is_err()
                 && let Some(generation) = opened
@@ -301,20 +304,36 @@ impl UnlockView {
         &mut self,
         mode: Mode,
         outcome: Attempt,
+        verdict: Verdict,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
         self.set_fields_enabled(true, cx);
+        if verdict == Verdict::Discard {
+            // The app locked during the attempt (F1): count the result, open nothing.
+            match outcome {
+                Attempt::Opened { generation, .. } => {
+                    self.services.record_success(cx);
+                    let slot = self.services.vault.clone();
+                    cx.background_spawn(async move { slot.clear_if(generation) })
+                        .detach();
+                    log::info!("unlock attempt finished after a lock; result discarded");
+                }
+                Attempt::Wrong => self.services.record_failure(cx),
+                Attempt::Problem(_) => {}
+            }
+            self.wipe(cx);
+            self.ensure_ticking(cx);
+            cx.notify();
+            return;
+        }
         match outcome {
             Attempt::Opened {
                 generation,
                 from_backup,
             } => {
-                if let Some(guard) = self.guard.as_mut() {
-                    guard.record_success();
-                    self.services.save_guard(guard.clone(), cx);
-                }
+                self.services.record_success(cx);
                 log::info!(
                     "vault unlocked with the {}{}",
                     if mode == Mode::Password {
@@ -341,11 +360,7 @@ impl UnlockView {
                 });
             }
             Attempt::Wrong => {
-                if let Some(guard) = self.guard.as_mut() {
-                    guard.record_failure(SystemTime::now());
-                    log::info!("wrong unlock attempt ({} in a row)", guard.failures());
-                    self.services.save_guard(guard.clone(), cx);
-                }
+                self.services.record_failure(cx);
                 self.message = Some(
                     match mode {
                         Mode::Password => "That password is not correct. Try again.",

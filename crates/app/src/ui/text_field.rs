@@ -451,7 +451,8 @@ impl EntityInputHandler for TextField {
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
-        let display_index = layout.index_for_x(point.x - line_point.x)?;
+        // `line_point` is already relative to the field's bounds.
+        let display_index = layout.index_for_x(line_point.x)?;
         Some(
             self.buffer
                 .to_ime(self.buffer.byte_from_display(display_index)),

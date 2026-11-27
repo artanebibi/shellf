@@ -34,3 +34,58 @@ pub fn centered_card(body: Div, width: Pixels) -> Div {
                 .child(body),
         )
 }
+
+/// Plain words for a vault error that reaches the screen.
+pub fn plain_vault_error(err: &shellf_vault::VaultError) -> String {
+    use shellf_vault::VaultError;
+    match err {
+        VaultError::WeakPassword => "That password is too weak. Use at least 12 characters, \
+            rated Good or better."
+            .to_string(),
+        VaultError::Io(_) => "shellf could not read or write your vault file. Another program \
+            (antivirus, backup or sync software) may be using it."
+            .to_string(),
+        VaultError::Damaged => "The vault file is damaged.".to_string(),
+        VaultError::TooNew => "This vault was created by a newer version of shellf.".to_string(),
+        other => format!("Something went wrong: {other}."),
+    }
+}
+
+/// Re-renders `view` every second while `keep_going` says so (live countdowns).
+/// `keep_going` runs on the UI thread after each tick.
+pub fn tick_every_second<V: 'static>(
+    cx: &mut gpui::Context<V>,
+    keep_going: impl Fn(&mut V, &mut gpui::Context<V>) -> bool + 'static,
+) {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let go = this
+                .update(cx, |view, cx| {
+                    cx.notify();
+                    keep_going(view, cx)
+                })
+                .unwrap_or(false);
+            if !go {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_errors_in_plain_words() {
+        use shellf_vault::VaultError;
+        let weak = plain_vault_error(&VaultError::WeakPassword);
+        assert!(weak.contains("12 characters"), "{weak}");
+        let io = plain_vault_error(&VaultError::Io(std::io::Error::other("x")));
+        assert!(io.contains("Another program"), "{io}");
+    }
+}
