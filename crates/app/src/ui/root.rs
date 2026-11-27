@@ -1,0 +1,381 @@
+//! The root view: picks the one screen to show, and locks (spec F9, threading rule 7,
+//! decision 009).
+//!
+//! Locking drops the unlocked vault (the slot in `Services`), the workspace view with all
+//! its state and the settings panel, after wiping every text field that holds a secret.
+//! It happens on Lock, Ctrl+Shift+L, after the chosen idle time, and when Windows locks,
+//! disconnects the session or goes to sleep.
+
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
+
+use futures::StreamExt as _;
+use gpui::{
+    ClickEvent, Context, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*, px,
+};
+use shellf_vault::StoreState;
+use shellf_win::events::{SystemEvent, SystemEventListener};
+
+use super::new_password::{NewPasswordSaved, NewPasswordView};
+use super::setup::{SetupFinished, SetupView};
+use super::theme;
+use super::unlock::{UnlockEvent, UnlockView, VaultProblem};
+use super::widgets::{ButtonKind, button, heading, paragraph};
+use super::workspace::{LockRequested, WorkspaceView};
+use crate::actions::{FocusNext, FocusPrev, LockNow};
+use crate::logic::format::millis;
+use crate::logic::slot::Generation;
+use crate::services::Services;
+
+/// How often the idle time is checked.
+const IDLE_POLL: Duration = Duration::from_secs(5);
+
+enum Screen {
+    Setup(Entity<SetupView>),
+    Unlock(Entity<UnlockView>),
+    NewPassword {
+        view: Entity<NewPasswordView>,
+        generation: Generation,
+        from_backup: bool,
+    },
+    Problem(VaultProblem),
+    Workspace(Entity<WorkspaceView>),
+}
+
+pub struct Root {
+    services: Rc<Services>,
+    screen: Screen,
+    focus_handle: FocusHandle,
+    /// A lock arrived while first-run setup was saving; lock as soon as it is done.
+    lock_pending: bool,
+    cold_start_recorded: bool,
+    _screen_subscriptions: Vec<Subscription>,
+    _system_events: Option<SystemEventListener>,
+}
+
+impl Root {
+    pub fn new(
+        services: Rc<Services>,
+        state: StoreState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            services,
+            screen: Screen::Problem(VaultProblem::Other(String::new())),
+            focus_handle: cx.focus_handle(),
+            lock_pending: false,
+            cold_start_recorded: false,
+            _screen_subscriptions: Vec::new(),
+            _system_events: None,
+        };
+        match state {
+            StoreState::Missing => this.show_setup(window, cx),
+            StoreState::Present => this.show_unlock(window, cx),
+        }
+        this.start_idle_watch(window, cx);
+        this._system_events = this.start_system_events(window, cx);
+        this
+    }
+
+    // ----- Screens -----
+
+    fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let view = cx.new(|cx| SetupView::new(services, window, cx));
+        self._screen_subscriptions = vec![cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &SetupFinished, window, cx| {
+                let generation = event.generation;
+                if std::mem::take(&mut this.lock_pending) {
+                    this.services.vault.clear();
+                    log::info!("locked (requested while setup was saving)");
+                    this.show_unlock(window, cx);
+                } else {
+                    this.show_workspace(generation, false, window, cx);
+                }
+            },
+        )];
+        window.focus(&self.focus_handle);
+        self.screen = Screen::Setup(view);
+        cx.notify();
+    }
+
+    fn show_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let view = cx.new(|cx| UnlockView::new(services, window, cx));
+        self._screen_subscriptions =
+            vec![
+                cx.subscribe_in(&view, window, |this, _, event: &UnlockEvent, window, cx| {
+                    match event {
+                        UnlockEvent::Unlocked {
+                            generation,
+                            from_backup,
+                        } => this.show_workspace(*generation, *from_backup, window, cx),
+                        UnlockEvent::Recovered {
+                            generation,
+                            from_backup,
+                        } => this.show_new_password(*generation, *from_backup, window, cx),
+                        UnlockEvent::Problem(problem) => {
+                            this._screen_subscriptions.clear();
+                            this.screen = Screen::Problem(problem.clone());
+                            window.focus(&this.focus_handle);
+                            cx.notify();
+                        }
+                    }
+                }),
+            ];
+        view.read(cx).focus(window, cx);
+        self.screen = Screen::Unlock(view);
+        cx.notify();
+    }
+
+    fn show_new_password(
+        &mut self,
+        generation: Generation,
+        from_backup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let services = self.services.clone();
+        let view = cx.new(|cx| NewPasswordView::new(services, generation, window, cx));
+        self._screen_subscriptions = vec![cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &NewPasswordSaved, window, cx| {
+                if let Screen::NewPassword {
+                    generation,
+                    from_backup,
+                    ..
+                } = this.screen
+                {
+                    this.show_workspace(generation, from_backup, window, cx);
+                }
+            },
+        )];
+        view.read(cx).focus(window, cx);
+        self.screen = Screen::NewPassword {
+            view,
+            generation,
+            from_backup,
+        };
+        cx.notify();
+    }
+
+    fn show_workspace(
+        &mut self,
+        generation: Generation,
+        from_backup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let services = self.services.clone();
+        let view = cx.new(|cx| WorkspaceView::new(services, generation, from_backup, cx));
+        self._screen_subscriptions =
+            vec![
+                cx.subscribe_in(&view, window, |this, _, _: &LockRequested, window, cx| {
+                    this.lock("Lock button", window, cx)
+                }),
+            ];
+        let handle = view.read(cx).focus_handle(cx);
+        window.focus(&handle);
+        self.screen = Screen::Workspace(view);
+        cx.notify();
+    }
+
+    // ----- Locking -----
+
+    /// Locks if anything secret is open. `reason` goes to the log.
+    fn lock(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.screen {
+            Screen::Workspace(view) => view.update(cx, |v, cx| v.wipe(cx)),
+            Screen::NewPassword { view, .. } => view.update(cx, |v, cx| v.wipe(cx)),
+            Screen::Setup(view) => {
+                // Decision 025: a lock during first run restarts setup (nothing was saved
+                // yet), except while the vault is being written, when it waits for that.
+                let (saving, secrets) = {
+                    let setup = view.read(cx);
+                    (setup.is_saving(), setup.holds_secrets())
+                };
+                if saving {
+                    log::info!("lock requested ({reason}) while setup is saving; locking after");
+                    self.lock_pending = true;
+                    return;
+                }
+                if secrets {
+                    view.update(cx, |v, cx| v.wipe(cx));
+                    self.services.vault.clear();
+                    log::info!("setup restarted ({reason})");
+                    self.show_setup(window, cx);
+                }
+                return;
+            }
+            Screen::Unlock(_) | Screen::Problem(_) => return,
+        }
+        self.services.vault.clear();
+        log::info!("locked ({reason})");
+        self.show_unlock(window, cx);
+    }
+
+    fn is_unlocked(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Workspace(_) | Screen::NewPassword { .. }
+        )
+    }
+
+    fn lock_now(&mut self, _: &LockNow, window: &mut Window, cx: &mut Context<Self>) {
+        self.lock("Ctrl+Shift+L", window, cx);
+    }
+
+    /// Polls Windows' idle time every 5 s (decision 009). Does nothing while locked.
+    fn start_idle_watch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(IDLE_POLL).await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let watching = this.is_unlocked()
+                        || matches!(&this.screen, Screen::Setup(v) if v.read(cx).holds_secrets());
+                    if !watching {
+                        return;
+                    }
+                    let limit = this.services.settings.borrow().auto_lock_after();
+                    if shellf_win::idle::idle_time() >= limit {
+                        this.lock("idle", window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Windows lock, session disconnect and sleep (spec F9). The listener thread forwards
+    /// events through a channel to a task on the UI thread.
+    fn start_system_events(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SystemEventListener> {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<SystemEvent>();
+        let listener = match SystemEventListener::start(move |event| {
+            // The receiver only goes away when the window closes.
+            let _ = tx.unbounded_send(event);
+        }) {
+            Ok(listener) => listener,
+            Err(err) => {
+                log::warn!("cannot watch for Windows lock and sleep: {err}");
+                return None;
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                let reason = match event {
+                    SystemEvent::SessionLocked => "Windows locked",
+                    SystemEvent::SessionDisconnected => "Windows session disconnected",
+                    SystemEvent::Suspending => "going to sleep",
+                    SystemEvent::SessionUnlocked | SystemEvent::Resumed => continue,
+                };
+                if this
+                    .update_in(cx, |this, window, cx| this.lock(reason, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Some(listener)
+    }
+
+    // ----- Rendering -----
+
+    fn record_cold_start(&mut self) {
+        if self.cold_start_recorded {
+            return;
+        }
+        self.cold_start_recorded = true;
+        match shellf_win::metrics::process_start_time() {
+            Ok(start) => {
+                let elapsed = SystemTime::now()
+                    .duration_since(start)
+                    .unwrap_or(Duration::ZERO);
+                let ms = millis(elapsed);
+                self.services.cold_start_ms.set(Some(ms));
+                log::info!("cold start: {ms} ms");
+            }
+            Err(err) => log::warn!("cannot measure cold start: {err}"),
+        }
+    }
+
+    fn render_problem(&self, problem: &VaultProblem, cx: &mut Context<Self>) -> gpui::Div {
+        let explanation = match problem {
+            VaultProblem::TooNew => "Your vault was created by a newer version of shellf. \
+                Install that version (or a later one) to open it."
+                .to_string(),
+            VaultProblem::Damaged => "Your vault file is damaged, and its backup copy could \
+                not be opened either."
+                .to_string(),
+            VaultProblem::Other(detail) => {
+                format!("shellf could not read your vault files. Details: {detail}")
+            }
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(heading("shellf cannot open your vault"))
+            .child(paragraph(explanation))
+            .child(paragraph("Your files are in this folder:"))
+            .child(
+                div()
+                    .p(px(10.))
+                    .rounded(px(6.))
+                    .bg(theme::field_bg())
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(13.))
+                    .child(self.services.data_dir.path().display().to_string()),
+            )
+            .child(paragraph(
+                "shellf will not create a new vault over these files. Keep a copy of the \
+                 folder before you change anything in it.",
+            ))
+            .child(div().flex().justify_end().child(button(
+                "problem-quit",
+                "Close shellf",
+                ButtonKind::Primary,
+                true,
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.quit()),
+            )));
+        super::centered_card(body, px(560.))
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.record_cold_start();
+        let screen = match &self.screen {
+            Screen::Setup(view) => view.clone().into_any_element(),
+            Screen::Unlock(view) => view.clone().into_any_element(),
+            Screen::NewPassword { view, .. } => view.clone().into_any_element(),
+            Screen::Workspace(view) => view.clone().into_any_element(),
+            Screen::Problem(problem) => {
+                let problem = problem.clone();
+                self.render_problem(&problem, cx).into_any_element()
+            }
+        };
+        let _ = window;
+        div()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::lock_now))
+            .on_action(cx.listener(|_, _: &FocusNext, window, _| window.focus_next()))
+            .on_action(cx.listener(|_, _: &FocusPrev, window, _| window.focus_prev()))
+            .font_family(theme::UI_FONT)
+            .bg(theme::bg())
+            .child(screen)
+    }
+}

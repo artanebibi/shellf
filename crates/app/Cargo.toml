@@ -12,6 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 shellf-core.workspace = true
+# Pure helpers in `src/logic` (text buffer, log file names...) build everywhere so their unit
+# tests also run on a Linux dev box; they use zeroizing buffers for typed secrets.
+zeroize.workspace = true
 
 # The app is Windows-only (hard rule 1). On other systems the binary only prints a notice,
 # so `cargo test --workspace` still works on a Linux dev box.
