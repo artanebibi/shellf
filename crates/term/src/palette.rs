@@ -114,15 +114,54 @@ mod tests {
         assert_eq!(p.indexed(16), Rgb { r: 0, g: 0, b: 0 });
         assert_eq!(p.indexed(196), Rgb { r: 255, g: 0, b: 0 });
         assert_eq!(p.indexed(21), Rgb { r: 0, g: 0, b: 255 });
-        assert_eq!(p.indexed(110), Rgb { r: 135, g: 175, b: 215 });
-        assert_eq!(p.indexed(231), Rgb { r: 255, g: 255, b: 255 });
+        assert_eq!(
+            p.indexed(110),
+            Rgb {
+                r: 135,
+                g: 175,
+                b: 215
+            }
+        );
+        assert_eq!(
+            p.indexed(231),
+            Rgb {
+                r: 255,
+                g: 255,
+                b: 255
+            }
+        );
         assert_eq!(p.indexed(232), Rgb { r: 8, g: 8, b: 8 });
-        assert_eq!(p.indexed(244), Rgb { r: 128, g: 128, b: 128 });
-        assert_eq!(p.indexed(255), Rgb { r: 238, g: 238, b: 238 });
+        assert_eq!(
+            p.indexed(244),
+            Rgb {
+                r: 128,
+                g: 128,
+                b: 128
+            }
+        );
+        assert_eq!(
+            p.indexed(255),
+            Rgb {
+                r: 238,
+                g: 238,
+                b: 238
+            }
+        );
     }
 
     #[test]
     fn dim_is_two_thirds() {
-        assert_eq!(dim(Rgb { r: 255, g: 30, b: 0 }), Rgb { r: 170, g: 20, b: 0 });
+        assert_eq!(
+            dim(Rgb {
+                r: 255,
+                g: 30,
+                b: 0
+            }),
+            Rgb {
+                r: 170,
+                g: 20,
+                b: 0
+            }
+        );
     }
 }

@@ -58,12 +58,18 @@ pub fn term_with(cols: u16, rows: u16, config: TermConfig) -> (Terminal, Arc<Rec
 
 /// The text of one frame line (runs joined).
 pub fn line_text(frame: &Frame, row: usize) -> String {
-    frame.lines[row].runs.iter().map(|r| r.text.as_str()).collect()
+    frame.lines[row]
+        .runs
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect()
 }
 
 /// The screen as text, one string per row.
 pub fn screen(frame: &Frame) -> Vec<String> {
-    (0..frame.lines.len()).map(|r| line_text(frame, r)).collect()
+    (0..frame.lines.len())
+        .map(|r| line_text(frame, r))
+        .collect()
 }
 
 /// The run covering `col` on `row`.

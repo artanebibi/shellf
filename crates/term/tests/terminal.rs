@@ -38,8 +38,14 @@ fn wide_characters_get_their_own_run() {
     check_runs(&f);
     let runs = &f.lines[0].runs;
     assert_eq!(runs[0].text, "a");
-    assert_eq!((runs[1].start_col, runs[1].width, runs[1].text.as_str()), (1, 2, "日"));
-    assert_eq!((runs[2].start_col, runs[2].width, runs[2].text.as_str()), (3, 2, "本"));
+    assert_eq!(
+        (runs[1].start_col, runs[1].width, runs[1].text.as_str()),
+        (1, 2, "日")
+    );
+    assert_eq!(
+        (runs[2].start_col, runs[2].width, runs[2].text.as_str()),
+        (3, 2, "本")
+    );
     assert_eq!(runs[3].start_col, 5);
     assert!(runs[3].text.starts_with('b'));
 }
@@ -66,7 +72,10 @@ fn colours_named_indexed_truecolour_and_defaults() {
     assert_eq!(run_at(&f, 0, 4).fg, pal.ansi[12]);
     assert_eq!(run_at(&f, 0, 5).fg, pal.foreground);
     assert_eq!(run_at(&f, 0, 5).bg, pal.background);
-    assert_eq!((f.default_fg, f.default_bg), (pal.foreground, pal.background));
+    assert_eq!(
+        (f.default_fg, f.default_bg),
+        (pal.foreground, pal.background)
+    );
 }
 
 #[test]
@@ -140,7 +149,10 @@ fn cursor_position_shape_focus_and_hiding() {
     assert_eq!((c.col, c.row, c.shape), (2, 1, CursorShape::Block));
     assert_eq!(c.color, Palette::campbell().cursor);
     assert!(!c.wide);
-    assert_eq!(t.frame(false).cursor.unwrap().shape, CursorShape::HollowBlock);
+    assert_eq!(
+        t.frame(false).cursor.unwrap().shape,
+        CursorShape::HollowBlock
+    );
     // DECSCUSR 6: steady bar; 4: steady underline.
     t.feed(b"\x1b[6 q");
     assert_eq!(t.frame(true).cursor.unwrap().shape, CursorShape::Beam);
@@ -214,6 +226,8 @@ fn simple_selection_both_directions() {
     t.feed(b"hello world");
     t.start_selection(p(0, 0), SelectionKind::Simple);
     assert_eq!(t.selected_text(), None, "a click alone selects nothing");
+    t.extend_selection(p(0, 0));
+    assert_eq!(t.selected_text(), None, "nor a drag that stays in the first cell");
     t.extend_selection(p(4, 0));
     assert_eq!(t.selected_text().as_deref(), Some("hello"));
     t.start_selection(p(10, 0), SelectionKind::Simple);
@@ -259,6 +273,18 @@ fn selection_is_painted_and_uses_visible_coordinates() {
 }
 
 #[test]
+fn resize_to_a_new_width_ends_the_selection() {
+    let (t, _) = term(20, 3);
+    t.feed(b"hello world");
+    t.start_selection(p(0, 0), SelectionKind::Simple);
+    t.extend_selection(p(4, 0));
+    t.resize(size(15, 3));
+    assert_eq!(t.selected_text(), None);
+    t.extend_selection(p(8, 0));
+    assert_eq!(t.selected_text(), None, "the old drag does not continue");
+}
+
+#[test]
 fn selection_follows_output_while_dragging() {
     let (t, _) = term(10, 3);
     t.feed(b"aaaa\r\nbbbb\r\ncccc");
@@ -283,14 +309,18 @@ fn search_finds_highlights_and_scrolls() {
 
     assert_eq!(t.search("needle", SearchDirection::Backward), Ok(true));
     let f = t.frame(true);
-    let row = (0..4).find(|&r| line_text(&f, r).starts_with("needle two")).unwrap();
+    let row = (0..4)
+        .find(|&r| line_text(&f, r).starts_with("needle two"))
+        .unwrap();
     assert_eq!(run_at(&f, row, 0).bg, pal.search_match_background);
     assert_eq!(run_at(&f, row, 7).bg, pal.background);
 
     assert_eq!(t.search("needle", SearchDirection::Backward), Ok(true));
     let f = t.frame(true);
     assert!(f.display_offset > 0, "scrolled back to the older match");
-    let row = (0..4).find(|&r| line_text(&f, r).starts_with("needle one")).unwrap();
+    let row = (0..4)
+        .find(|&r| line_text(&f, r).starts_with("needle one"))
+        .unwrap();
     assert_eq!(run_at(&f, row, 0).bg, pal.search_match_background);
 
     assert_eq!(t.search("needle", SearchDirection::Forward), Ok(true));
@@ -301,14 +331,22 @@ fn search_finds_highlights_and_scrolls() {
     t.search("needle", SearchDirection::Backward).unwrap();
     t.clear_search();
     let f = t.frame(true);
-    assert!(f.lines.iter().flat_map(|l| &l.runs).all(|r| r.bg != pal.search_match_background));
+    assert!(
+        f.lines
+            .iter()
+            .flat_map(|l| &l.runs)
+            .all(|r| r.bg != pal.search_match_background)
+    );
 }
 
 #[test]
 fn invalid_search_pattern_gives_plain_words() {
     let (t, _) = term(20, 2);
     let err = t.search("(abc", SearchDirection::Forward).unwrap_err();
-    assert!(err.to_string().contains("not a valid search pattern"), "{err}");
+    assert!(
+        err.to_string().contains("not a valid search pattern"),
+        "{err}"
+    );
     assert_eq!(t.search("", SearchDirection::Forward), Ok(false));
 }
 
@@ -375,10 +413,30 @@ fn title_and_bell_events() {
         *host.titles.lock().unwrap(),
         [Some("my title".to_owned()), Some("second".to_owned())]
     );
-    assert_eq!(*host.bells.lock().unwrap(), 1, "bells in one chunk ring once");
+    assert_eq!(
+        *host.bells.lock().unwrap(),
+        1,
+        "bells in one chunk ring once"
+    );
     // Pop of an empty title stack does nothing; a reset gives None via XTWINOPS 23 after 22.
     t.feed(b"\x1b[22t\x1b]2;tmp\x07\x1b[23t");
-    assert_eq!(host.titles.lock().unwrap().last().cloned(), Some(Some("second".into())));
+    assert_eq!(
+        host.titles.lock().unwrap().last().cloned(),
+        Some(Some("second".into()))
+    );
+}
+
+#[test]
+fn title_reset_is_reported_as_none() {
+    let (t, host) = term(10, 2);
+    // XTWINOPS 22 pushes the (unset) title, OSC 2 sets one, XTWINOPS 23 pops back to unset.
+    t.feed(b"\x1b[22t\x1b]2;tmp\x07");
+    t.feed(b"\x1b[23t");
+    assert_eq!(*host.titles.lock().unwrap(), [Some("tmp".to_owned()), None]);
+    // Within one chunk only the last title is reported.
+    t.feed(b"\x1b]2;a\x07\x1b]2;b\x07");
+    assert_eq!(host.titles.lock().unwrap().last().cloned(), Some(Some("b".to_owned())));
+    assert_eq!(host.titles.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -422,7 +480,10 @@ fn modes_follow_the_program() {
     t.feed(b"\x1b[?1003h\x1b[?1005h");
     assert_eq!(t.modes().mouse, shellf_term::input::MouseReporting::Motion);
     t.feed(b"\x1b[?1006l");
-    assert_eq!(t.modes().mouse_encoding, shellf_term::input::MouseEncoding::Utf8);
+    assert_eq!(
+        t.modes().mouse_encoding,
+        shellf_term::input::MouseEncoding::Utf8
+    );
     t.feed(b"\x1b[?1003l\x1b[?1007l");
     assert_eq!(t.modes().mouse, shellf_term::input::MouseReporting::Off);
     assert!(!t.modes().alternate_scroll);

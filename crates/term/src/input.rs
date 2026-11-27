@@ -352,5 +352,9 @@ pub fn encode_focus(focused: bool, modes: &Modes) -> Option<Vec<u8>> {
     if !modes.focus_reporting {
         return None;
     }
-    Some(if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() })
+    Some(if focused {
+        b"\x1b[I".to_vec()
+    } else {
+        b"\x1b[O".to_vec()
+    })
 }

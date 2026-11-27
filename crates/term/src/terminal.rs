@@ -31,7 +31,8 @@ pub struct TermSize {
 }
 
 /// What the terminal asks its owner to do. Called from the thread that runs
-/// [`Terminal::feed`] (while the grid lock is held), so every method must return quickly:
+/// [`Terminal::feed`], right after each parsed chunk (the grid lock is already released;
+/// events come in order, with one `reply` per chunk), so every method must return quickly:
 /// queue the work, never block, never call back into the `Terminal`.
 pub trait TermHost: Send + Sync + 'static {
     /// Bytes the terminal must send back to the server (answers to status and colour
@@ -176,7 +177,10 @@ struct Queue(Arc<Mutex<Vec<Pending>>>);
 
 impl Queue {
     fn push(&self, item: Pending) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(item);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(item);
     }
 
     fn take(&self) -> Vec<Pending> {
@@ -339,13 +343,22 @@ impl Terminal {
     /// When a synchronized update (mode 2026) is holding back output, the time after which
     /// the session task should call `feed(&[])` to show it anyway. `None` when nothing waits.
     pub fn sync_deadline(&self) -> Option<Instant> {
-        self.shared.inner.lock().parser.sync_timeout().sync_timeout()
+        self.shared
+            .inner
+            .lock()
+            .parser
+            .sync_timeout()
+            .sync_timeout()
     }
 
     /// Changes the grid size (lines reflow; history is kept).
     pub fn resize(&self, size: TermSize) {
         let size = clamp_size(size);
         let mut inner = self.shared.inner.lock();
+        if size.cols != inner.size.cols {
+            // alacritty drops the selection when the width changes; stop the drag too.
+            inner.drag = None;
+        }
         inner.size = size;
         inner.term.resize(dims(size));
     }
@@ -381,11 +394,7 @@ impl Terminal {
 
     /// Scrolls one screen up (`true`) or down.
     pub fn scroll_page(&self, up: bool) {
-        let scroll = if up {
-            Scroll::PageUp
-        } else {
-            Scroll::PageDown
-        };
+        let scroll = if up { Scroll::PageUp } else { Scroll::PageDown };
         self.shared.inner.lock().term.scroll_display(scroll);
     }
 
@@ -444,7 +453,13 @@ impl Terminal {
             (Side::Right, Side::Left)
         };
         let mut selection = Selection::new(drag.ty, anchor, anchor_side);
-        selection.update(end, end_side);
+        // Without sub-cell positions, a drag that stays in the first cell selects nothing
+        // (so a slightly shaky click does not select a character).
+        let in_first_cell =
+            end == anchor && matches!(drag.ty, SelectionType::Simple | SelectionType::Block);
+        if !in_first_cell {
+            selection.update(end, end_side);
+        }
         drag.last_range = selection.to_range(&inner.term);
         inner.term.selection = Some(selection);
     }
@@ -500,9 +515,11 @@ impl Terminal {
                 Direction::Left,
                 Side::Right,
             ),
-            (None, SearchDirection::Forward) => {
-                (Point::new(Line(-offset), Column(0)), Direction::Right, Side::Left)
-            }
+            (None, SearchDirection::Forward) => (
+                Point::new(Line(-offset), Column(0)),
+                Direction::Right,
+                Side::Left,
+            ),
             (None, SearchDirection::Backward) => (
                 Point::new(
                     Line(term.screen_lines() as i32 - 1 - offset),
@@ -538,9 +555,7 @@ impl Terminal {
     pub fn set_config(&self, config: TermConfig) {
         let mut inner = self.shared.inner.lock();
         inner.palette = config.palette;
-        inner
-            .term
-            .set_options(term_config(config.scrollback_lines));
+        inner.term.set_options(term_config(config.scrollback_lines));
         // `set_options` repeats the current title; the host already knows it.
         let _ = inner.queue.take();
     }

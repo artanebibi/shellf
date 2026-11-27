@@ -52,7 +52,10 @@ fn vim_start_screen() {
     assert!(f.alt_screen, "vim uses the alternate screen (1049)");
     assert!(t.modes().alt_screen && t.modes().bracketed_paste && t.modes().focus_reporting);
     assert_eq!(row(&f, 0).trim_end(), "Hello from shellf.");
-    assert_eq!(row(&f, 1).trim_end(), "This is a short file for the vim replay test.");
+    assert_eq!(
+        row(&f, 1).trim_end(),
+        "This is a short file for the vim replay test."
+    );
     // The wide characters: one run each, two cells wide, at columns 6, 8 and 10.
     for (col, ch) in [(6, "日"), (8, "本"), (10, "語")] {
         let run = run_at(&f, 2, col);
@@ -70,8 +73,14 @@ fn vim_start_screen() {
     // vim asked for the cursor position, the secondary DA and the colours (OSC 10/11).
     let replies = host.replies();
     assert!(replies.contains("\x1b[>0;"), "{replies:?}");
-    assert!(replies.contains("\x1b]10;rgb:cccc/cccc/cccc"), "{replies:?}");
-    assert!(replies.contains("\x1b]11;rgb:0c0c/0c0c/0c0c"), "{replies:?}");
+    assert!(
+        replies.contains("\x1b]10;rgb:cccc/cccc/cccc"),
+        "{replies:?}"
+    );
+    assert!(
+        replies.contains("\x1b]11;rgb:0c0c/0c0c/0c0c"),
+        "{replies:?}"
+    );
     assert!(replies.contains('R'), "cursor position report");
 }
 
@@ -97,7 +106,10 @@ fn htop_start_screen() {
     assert_eq!(cell(&f, 4, 48), ']');
     // The column header, with the sort arrow (U+25BD) as one cell.
     let header = row(&f, 9);
-    assert!(header.starts_with("  PID USER       PRI  NI  VIRT"), "{header:?}");
+    assert!(
+        header.starts_with("  PID USER       PRI  NI  VIRT"),
+        "{header:?}"
+    );
     assert_eq!(cell(&f, 9, 50), '▽');
     assert_eq!(cell(&f, 9, 51), 'M');
     // Header in black on green (SGR 30;42), the function key bar on cyan (46).
@@ -129,7 +141,10 @@ fn tmux_start_screen() {
     // tmux asked for DA1, DA2 and the colours.
     let replies = host.replies();
     assert!(replies.contains("\x1b[?6c"), "{replies:?}");
-    assert!(replies.contains("\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\"), "{replies:?}");
+    assert!(
+        replies.contains("\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\"),
+        "{replies:?}"
+    );
 }
 
 #[test]
@@ -137,7 +152,10 @@ fn mc_start_screen() {
     // mc -u in a directory with two folders and two files
     let (t, f, _) = replay("mc");
     assert!(f.alt_screen);
-    assert_eq!(t.modes().mouse_encoding, shellf_term::input::MouseEncoding::Sgr);
+    assert_eq!(
+        t.modes().mouse_encoding,
+        shellf_term::input::MouseEncoding::Sgr
+    );
     assert!(row(&f, 0).starts_with("  Left     File     Command     Options     Right"));
     // Two panels drawn with box-drawing characters, corners in the right columns.
     for (col, ch) in [(0, '┌'), (49, '┐'), (50, '┌'), (99, '┐')] {

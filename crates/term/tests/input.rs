@@ -149,7 +149,11 @@ fn function_keys() {
     let codes = [15, 17, 18, 19, 20, 21, 23, 24];
     for (i, code) in codes.iter().enumerate() {
         let f = 5 + i as u8;
-        assert_eq!(key(Key::F(f), NONE), format!("\x1b[{code}~").into_bytes(), "F{f}");
+        assert_eq!(
+            key(Key::F(f), NONE),
+            format!("\x1b[{code}~").into_bytes(),
+            "F{f}"
+        );
     }
     assert_eq!(key(Key::F(5), ALT), b"\x1b[15;3~");
     assert_eq!(key(Key::F(12), CTRL), b"\x1b[24;5~");
@@ -159,8 +163,14 @@ fn function_keys() {
     assert_eq!(key(Key::F(24), NONE), b"\x1b[24;2~");
     assert_eq!(key(Key::F(13), CTRL), b"\x1b[1;6P");
     let modes = Modes::default();
-    assert_eq!(encode_key(Key::F(0), NONE, &modes, BackspaceMode::Delete), None);
-    assert_eq!(encode_key(Key::F(25), NONE, &modes, BackspaceMode::Delete), None);
+    assert_eq!(
+        encode_key(Key::F(0), NONE, &modes, BackspaceMode::Delete),
+        None
+    );
+    assert_eq!(
+        encode_key(Key::F(25), NONE, &modes, BackspaceMode::Delete),
+        None
+    );
 }
 
 #[test]
@@ -234,12 +244,18 @@ fn mouse_x10_encoding() {
         ctrl: true,
         alt: false,
     };
-    assert_eq!(encode_mouse(&right, &m).unwrap(), [0x1b, b'[', b'M', 22 + 32, 34, 34]);
+    assert_eq!(
+        encode_mouse(&right, &m).unwrap(),
+        [0x1b, b'[', b'M', 22 + 32, 34, 34]
+    );
     // Positions beyond 223 cannot be sent.
     let far = mouse(Some(MouseButton::Left), MouseAction::Press, 223, 0);
     assert_eq!(encode_mouse(&far, &m), None);
     let edge = mouse(Some(MouseButton::Left), MouseAction::Press, 222, 0);
-    assert_eq!(encode_mouse(&edge, &m).unwrap(), [0x1b, b'[', b'M', 32, 255, 33]);
+    assert_eq!(
+        encode_mouse(&edge, &m).unwrap(),
+        [0x1b, b'[', b'M', 32, 255, 33]
+    );
 }
 
 #[test]
@@ -274,7 +290,10 @@ fn mouse_wheel() {
     let down = mouse(Some(MouseButton::WheelDown), MouseAction::Press, 0, 0);
     assert_eq!(encode_mouse(&down, &m).unwrap(), b"\x1b[<65;1;1M");
     let x10 = modes(MouseReporting::Click, MouseEncoding::Default);
-    assert_eq!(encode_mouse(&up, &x10).unwrap(), [0x1b, b'[', b'M', 96, 33, 33]);
+    assert_eq!(
+        encode_mouse(&up, &x10).unwrap(),
+        [0x1b, b'[', b'M', 96, 33, 33]
+    );
     let release = mouse(Some(MouseButton::WheelUp), MouseAction::Release, 0, 0);
     assert_eq!(encode_mouse(&release, &m), None);
 }
@@ -295,7 +314,10 @@ fn mouse_motion_by_mode() {
     let all = modes(MouseReporting::Motion, MouseEncoding::Sgr);
     assert_eq!(encode_mouse(&hover, &all).unwrap(), b"\x1b[<35;3;4M");
     let x10 = modes(MouseReporting::Motion, MouseEncoding::Default);
-    assert_eq!(encode_mouse(&hover, &x10).unwrap(), [0x1b, b'[', b'M', 67, 35, 36]);
+    assert_eq!(
+        encode_mouse(&hover, &x10).unwrap(),
+        [0x1b, b'[', b'M', 67, 35, 36]
+    );
 }
 
 #[test]

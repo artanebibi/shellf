@@ -33,7 +33,13 @@ fn sample() -> Vec<u8> {
                 (i * 13) % 256
             ),
             4 => format!("wide 日本語の文字 and ünïcödé {i}\r\n"),
-            _ => format!("{:>8} {:>8} {:>8} \x1b[32mok\x1b[m {:<40}\r\n", i, i * 3, i * 7, "x"),
+            _ => format!(
+                "{:>8} {:>8} {:>8} \x1b[32mok\x1b[m {:<40}\r\n",
+                i,
+                i * 3,
+                i * 7,
+                "x"
+            ),
         };
         out.extend_from_slice(line.as_bytes());
         i += 1;
