@@ -1,0 +1,182 @@
+//! Acceptance test (hard rule 5): nothing about the user's machines is readable in
+//! `vault.bin` or `vault.bin.bak`, in UTF-8 or UTF-16LE, in any letter case.
+
+use shellf_core::paths::DataDir;
+use shellf_core::{
+    Auth, CountryCode, Folder, FolderId, KeyId, KeyKind, KeyRef, KnownHost, Location, SecretString,
+    Session, SessionId, StoredKey, VaultData,
+};
+use shellf_vault::{BackupPolicy, KdfParams, UnlockedVault, VaultStore};
+
+const PASSWORD: &str = "Saved-Pa55word-Quetzal";
+const PRIVATE_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+    b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n\
+    -----END OPENSSH PRIVATE KEY-----\n";
+
+fn session(name: &str, host: &str, user: &str, city: &str, auth: Auth) -> Session {
+    Session {
+        id: SessionId::new(),
+        folder: None,
+        name: name.into(),
+        host: host.into(),
+        port: 22,
+        user: user.into(),
+        tags: vec!["zanzibar-tag".into()],
+        location: Location {
+            country: CountryCode::parse("IS").expect("valid"),
+            city: Some(city.into()),
+            geonames_id: Some(3_413_829),
+            coordinates: None,
+        },
+        auth,
+    }
+}
+
+fn data() -> VaultData {
+    let key_id = KeyId::new();
+    let folder = Folder {
+        id: FolderId::new(),
+        name: "Hyperion-Racks".into(),
+        parent: None,
+    };
+    let mut first = session(
+        "orchid-gateway",
+        "orchid-gw.fjordnet.example",
+        "svc-marmoset",
+        "Reykjavik",
+        Auth::Password {
+            saved: Some(SecretString::from(PASSWORD)),
+        },
+    );
+    first.folder = Some(folder.id);
+    VaultData {
+        folders: vec![folder],
+        sessions: vec![
+            first,
+            session(
+                "kestrel-db",
+                "203.0.113.77",
+                "dba-pelican",
+                "Akureyri",
+                Auth::Key {
+                    key: KeyRef::Vault(key_id),
+                    use_agent: false,
+                },
+            ),
+            session(
+                "lynx-backup",
+                "2001:db8::4242",
+                "backup-wombat",
+                "Hafnarfjordur",
+                Auth::Agent,
+            ),
+        ],
+        keys: vec![StoredKey {
+            id: key_id,
+            name: "kestrel deploy key".into(),
+            kind: KeyKind::Ed25519,
+            private_key: SecretString::from(PRIVATE_KEY),
+            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQuokka quokka@laptop".into(),
+        }],
+        known_hosts: vec![KnownHost {
+            host: "orchid-gw.fjordnet.example".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            public_key: "AAAAC3NzaC1lZDI1NTE5AAAAIKnownHostKeyZebu".into(),
+        }],
+    }
+}
+
+/// Strings that must never be readable in the files.
+fn needles() -> Vec<String> {
+    [
+        "orchid-gateway",
+        "orchid-gw.fjordnet.example",
+        "fjordnet",
+        "kestrel-db",
+        "203.0.113.77",
+        "lynx-backup",
+        "2001:db8::4242",
+        "svc-marmoset",
+        "dba-pelican",
+        "backup-wombat",
+        "Reykjavik",
+        "Akureyri",
+        "Hafnarfjordur",
+        "Hyperion-Racks",
+        "zanzibar-tag",
+        "kestrel deploy key",
+        "quokka",
+        "KnownHostKeyZebu",
+        PASSWORD,
+        "BEGIN OPENSSH PRIVATE KEY",
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+fn encodings(text: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for variant in [text.to_owned(), text.to_lowercase(), text.to_uppercase()] {
+        out.push(variant.as_bytes().to_vec());
+        out.push(
+            variant
+                .encode_utf16()
+                .flat_map(|unit| unit.to_le_bytes())
+                .collect(),
+        );
+    }
+    out
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn vault_files_contain_no_machine_data() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = DataDir::at(dir.path());
+    let store = VaultStore::new(&data_dir);
+    let mut vault = UnlockedVault::create(
+        &SecretString::from("master password for the test"),
+        KdfParams::insecure_for_tests(),
+        data(),
+    )
+    .expect("create");
+
+    store
+        .save(&vault.seal().expect("seal"), BackupPolicy::KeepPrevious)
+        .expect("first save");
+    vault.data_mut().sessions[0].port = 2222;
+    store
+        .save(&vault.seal().expect("seal"), BackupPolicy::KeepPrevious)
+        .expect("second save");
+
+    let files = [data_dir.vault_file(), data_dir.vault_backup_file()];
+    let phrase = vault.recovery_phrase().words().join(" ");
+    let mut all = needles();
+    all.push(phrase);
+    for path in &files {
+        let bytes = std::fs::read(path).expect("both files exist");
+        for needle in &all {
+            for encoded in encodings(needle) {
+                assert!(
+                    !contains(&bytes, &encoded),
+                    "{} contains a plaintext string",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    // Sanity check that the search works and the data really is in there.
+    let locked = store.load().expect("load");
+    let opened = locked
+        .unlock_with_password(&SecretString::from("master password for the test"))
+        .expect("unlock");
+    assert_eq!(opened.data().sessions[0].host, "orchid-gw.fjordnet.example");
+    assert!(contains(b"xx orchid-gateway xx", b"orchid-gateway"));
+}
