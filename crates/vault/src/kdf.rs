@@ -28,8 +28,9 @@ pub(crate) const MAX_OPEN_ITERATIONS: u32 = 64;
 /// Largest number of lanes accepted from a file header.
 pub(crate) const MAX_OPEN_PARALLELISM: u32 = 16;
 
-/// Calibration never picks more memory than this (1 GiB).
-const CALIBRATE_MAX_MEMORY_KIB: u32 = 1024 * 1024;
+/// Calibration never picks more memory than this (512 MiB, decision 036), so a vault made
+/// on a big PC still opens on a small laptop; beyond it, calibration raises passes.
+const CALIBRATE_MAX_MEMORY_KIB: u32 = 512 * 1024;
 /// Calibration never picks more passes than this.
 const CALIBRATE_MAX_ITERATIONS: u32 = 16;
 /// Calibration aims below this, so an unlock stays under the spec's 2 s.
@@ -135,7 +136,7 @@ pub(crate) fn derive_key(
 
 /// The calibration search, with the timing function passed in so it can be tested.
 ///
-/// Phase 1 raises memory (proportionally to the measured time) up to 1 GiB; phase 2 raises
+/// Phase 1 raises memory (proportionally to the measured time) up to 512 MiB; phase 2 raises
 /// passes if memory is maxed out and the target is still not reached. A trial is kept only
 /// if it took at most 15 % more than the target (and the target is capped at 1.6 s).
 fn calibrate_with(target: Duration, mut measure: impl FnMut(KdfParams) -> Duration) -> KdfParams {
@@ -345,8 +346,8 @@ mod tests {
 
     #[test]
     fn calibrate_fast_pc_raises_memory_first() {
-        // Minimum takes 0.1 s: memory should grow to about 10×.
-        let ns = 0.1 / (65_536.0 * 3.0) * 1e9;
+        // Minimum takes 0.2 s: memory should grow to about 5× (320 MiB, under the cap).
+        let ns = 0.2 / (65_536.0 * 3.0) * 1e9;
         let p = calibrate_with(Duration::from_secs(1), linear(ns));
         assert_eq!(p.iterations, 3);
         assert!(p.memory_kib > KdfParams::MINIMUM.memory_kib);
@@ -356,7 +357,7 @@ mod tests {
 
     #[test]
     fn calibrate_very_fast_pc_raises_passes_after_memory() {
-        // Minimum takes 5 ms: 1 GiB is not enough, so passes go up too.
+        // Minimum takes 5 ms: 512 MiB is not enough, so passes go up too.
         let ns = 0.005 / (65_536.0 * 3.0) * 1e9;
         let p = calibrate_with(Duration::from_secs(1), linear(ns));
         assert_eq!(p.memory_kib, CALIBRATE_MAX_MEMORY_KIB);

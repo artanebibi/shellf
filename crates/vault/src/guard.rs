@@ -5,10 +5,9 @@
 //! for every later one. Wrong recovery keys count too. The state is saved in
 //! `unlock-guard.toml` (no machine data), so restarting the app does not reset it.
 //!
-//! If the clock moves back to before the last failure, the wait is the full current wait
-//! when the jump is at most [`UnlockGuard::MAX_WAIT`], and none for a bigger jump (the
-//! stored time can no longer be trusted, and the file is not a security boundary: Argon2id
-//! is). Either way a single answer is never more than 60 s and the total stays bounded.
+//! If the clock moves back to before the last failure, the wait restarts from the new time
+//! (decision 036): moving the clock back never skips a wait, and a clock that was wrong and
+//! then corrected never locks anyone out for longer than one wait (at most 60 s).
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -105,20 +104,22 @@ impl UnlockGuard {
     }
 
     /// How long the user must still wait before the next attempt, if at all. Never more
-    /// than [`Self::MAX_WAIT`], even if the clock was moved back.
-    pub fn remaining_wait(&self, now: SystemTime) -> Option<Duration> {
+    /// than [`Self::MAX_WAIT`].
+    ///
+    /// Takes `&mut self` because a clock that moved back to before the last wrong attempt
+    /// re-anchors that attempt at `now`, so the wait restarts instead of being skipped (or
+    /// lasting until the clock catches up). Save the guard after changes as usual.
+    pub fn remaining_wait(&mut self, now: SystemTime) -> Option<Duration> {
         let wait = Self::wait_after(self.failures);
         if wait.is_zero() {
             return None;
         }
-        let last = UNIX_EPOCH + Duration::from_millis(self.last_failure_ms?);
-        let remaining = match now.duration_since(last) {
-            Ok(elapsed) => wait.saturating_sub(elapsed),
-            // The clock moved back: a small jump keeps the full wait, a big one ends it.
-            Err(err) if err.duration() <= Self::MAX_WAIT => wait,
-            Err(_) => Duration::ZERO,
-        };
-        (!remaining.is_zero()).then_some(remaining.min(Self::MAX_WAIT))
+        let now_ms = unix_ms(now);
+        let last_ms = self.last_failure_ms?.min(now_ms);
+        self.last_failure_ms = Some(last_ms);
+        let elapsed = Duration::from_millis(now_ms - last_ms);
+        let remaining = wait.saturating_sub(elapsed).min(Self::MAX_WAIT);
+        (!remaining.is_zero()).then_some(remaining)
     }
 
     /// Records a wrong password or recovery key.
@@ -189,27 +190,47 @@ mod tests {
     }
 
     #[test]
-    fn clock_moved_back_is_capped() {
+    fn clock_moved_back_restarts_the_wait() {
         let mut guard = UnlockGuard::default();
         for _ in 0..20 {
             guard.record_failure(at(10_000));
         }
-        for back in [1, 30, 59, 60, 61, 3600, 10_000] {
-            let wait = guard.remaining_wait(at(10_000 - back));
-            assert!(
-                wait.is_none_or(|w| w <= UnlockGuard::MAX_WAIT),
-                "{back}: {wait:?}"
-            );
-        }
+        // Moving the clock back never skips the wait...
         assert_eq!(
             guard.remaining_wait(at(10_000 - 30)),
             Some(Duration::from_secs(60))
         );
-        // Far in the past (even before 1970): no wait rather than a huge one.
-        assert_eq!(guard.remaining_wait(UNIX_EPOCH), None);
-        // A new failure with the moved clock restarts the count from the new time.
-        guard.record_failure(at(0));
+        // ...it restarts from the new time and then counts down normally.
+        assert_eq!(
+            guard.remaining_wait(at(10_000 - 30 + 59)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(guard.remaining_wait(at(10_000 - 30 + 60)), None);
+
+        // A big jump back (a corrected clock) costs one wait, not hours.
+        let mut guard = UnlockGuard::default();
+        for _ in 0..20 {
+            guard.record_failure(at(100_000));
+        }
         assert_eq!(guard.remaining_wait(at(0)), Some(Duration::from_secs(60)));
+        assert_eq!(guard.remaining_wait(at(60)), None);
+        // Even a time before 1970 never gives more than one wait.
+        let mut guard = UnlockGuard::default();
+        for _ in 0..20 {
+            guard.record_failure(at(5));
+        }
+        assert_eq!(
+            guard.remaining_wait(UNIX_EPOCH),
+            Some(Duration::from_secs(60))
+        );
+        for back in [1, 30, 59, 60, 61, 3600, 10_000] {
+            let mut guard = UnlockGuard::default();
+            for _ in 0..20 {
+                guard.record_failure(at(10_000));
+            }
+            let wait = guard.remaining_wait(at(10_000 - back));
+            assert_eq!(wait, Some(UnlockGuard::MAX_WAIT), "{back}");
+        }
     }
 
     #[test]
@@ -222,7 +243,7 @@ mod tests {
             guard.record_failure(at(5));
         }
         guard.save(&path).expect("save");
-        let back = UnlockGuard::load(&path);
+        let mut back = UnlockGuard::load(&path);
         assert_eq!(back, guard);
         assert_eq!(back.remaining_wait(at(6)), Some(Duration::from_secs(3)));
         assert!(!dir.path().join("unlock-guard.toml.tmp").exists());
