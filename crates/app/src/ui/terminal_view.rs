@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClickEvent, ClipboardItem, Context, ElementId, ElementInputHandler,
+    App, Bounds, ClickEvent, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     KeyDownEvent, LayoutId, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString,
@@ -19,14 +19,19 @@ use shellf_term::input::{
     self, BackspaceMode, Key, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseReporting,
 };
 use shellf_term::{
-    CursorShape, Frame, GridPoint, Rgb, Run, SelectionKind, TermSize, Terminal, Underline,
+    CursorShape, Frame, GridPoint, Rgb, Run, SearchDirection, SelectionKind, TermSize, Terminal,
+    Underline,
 };
 use zeroize::Zeroizing;
 
 use super::terminal_font::FAMILY;
+use super::text_field::{ShiftSubmitted, TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{ButtonKind, button, heading, paragraph};
-use crate::actions::{CopySelection, PasteClipboard, SendBackTab, SendTab, ZoomIn, ZoomOut};
+use crate::actions::{
+    CloseOverlay, CopySelection, PasteClipboard, SearchScrollback, SendBackTab, SendTab, ZoomIn,
+    ZoomOut,
+};
 use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
 use crate::logic::tabs::TabState;
 use crate::logic::term_geometry::{
@@ -63,6 +68,10 @@ pub struct TerminalView {
     wheel: WheelAccumulator,
     /// Multi-line text waiting for "Paste" in the confirmation dialog.
     pending_paste: Option<Zeroizing<String>>,
+    /// The scrollback search bar (Ctrl+Shift+F), while open.
+    search: Option<Entity<TextField>>,
+    search_message: Option<SharedString>,
+    _search_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,6 +134,9 @@ impl TerminalView {
             drag: Drag::None,
             wheel: WheelAccumulator::default(),
             pending_paste: None,
+            search: None,
+            search_message: None,
+            _search_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -326,6 +338,108 @@ impl TerminalView {
 
     fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
         self.change_zoom(-1.0, cx);
+    }
+
+    // ----- Search in scrollback (Ctrl+Shift+F) -----
+
+    fn open_search(&mut self, _: &SearchScrollback, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = &self.search {
+            field.read(cx).focus(window);
+            return;
+        }
+        let field = cx.new(|cx| TextField::new(cx, "Search", false, 1));
+        self._search_subscriptions = vec![
+            cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, _, cx| {
+                match event {
+                    // Enter: the next match going back into older output.
+                    TextFieldEvent::Submitted => this.run_search(SearchDirection::Backward, cx),
+                    TextFieldEvent::Changed => {
+                        this.search_message = None;
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.subscribe_in(&field, window, |this, _, _: &ShiftSubmitted, _, cx| {
+                // Shift+Enter: the previous match, towards newer output.
+                this.run_search(SearchDirection::Forward, cx)
+            }),
+        ];
+        field.read(cx).focus(window);
+        self.search = Some(field);
+        cx.notify();
+    }
+
+    fn run_search(&mut self, direction: SearchDirection, cx: &mut Context<Self>) {
+        let Some(field) = &self.search else {
+            return;
+        };
+        let pattern = field.read(cx).text().to_string();
+        let Some((_, terminal, _)) = self.active() else {
+            return;
+        };
+        if pattern.is_empty() {
+            terminal.clear_search();
+            self.search_message = None;
+        } else {
+            self.search_message = match terminal.search(&pattern, direction) {
+                Ok(true) => None,
+                Ok(false) => Some("No more matches.".into()),
+                Err(err) => Some(SharedString::from(err.to_string())),
+            };
+        }
+        cx.notify();
+    }
+
+    fn close_search(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.search.take() {
+            field.update(cx, |f, cx| f.clear(cx));
+        }
+        self._search_subscriptions.clear();
+        self.search_message = None;
+        if let Some((_, terminal, _)) = self.active() {
+            terminal.clear_search();
+        }
+        self.focus(window);
+        cx.notify();
+    }
+
+    fn render_search(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let field = self.search.clone()?;
+        Some(
+            div()
+                .id("search-bar")
+                .key_context("Overlay")
+                .on_action(cx.listener(Self::close_search))
+                .absolute()
+                .top(px(6.))
+                .right(px(16.))
+                .w(px(320.))
+                .p(px(8.))
+                .rounded(px(6.))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border())
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(field)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("Enter: older match \u{b7} Shift+Enter: newer \u{b7} Esc: close"),
+                )
+                .when_some(self.search_message.clone(), |d, m| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::warning())
+                            .child(m),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     // ----- Mouse -----
@@ -722,6 +836,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::paste_action))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::open_search))
             .on_mouse_down(GpuiButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(GpuiButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(GpuiButton::Middle, cx.listener(Self::mouse_down))
@@ -733,13 +848,14 @@ impl Render for TerminalView {
             .on_scroll_wheel(cx.listener(Self::scroll))
             .cursor_text()
             .child(TerminalElement { view: cx.entity() })
+            .children(self.render_search(cx))
             .children(self.render_paste_confirm(cx))
     }
 }
 
 /// Paints one frame of the active session.
 struct TerminalElement {
-    view: gpui::Entity<TerminalView>,
+    view: Entity<TerminalView>,
 }
 
 struct Painted {

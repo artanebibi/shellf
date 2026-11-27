@@ -37,6 +37,7 @@ actions!(
         SelectEnd,
         Paste,
         Submit,
+        SubmitBack,
     ]
 );
 
@@ -63,6 +64,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, ctx),
         KeyBinding::new("shift-insert", Paste, ctx),
         KeyBinding::new("enter", Submit, ctx),
+        KeyBinding::new("shift-enter", SubmitBack, ctx),
     ]);
 }
 
@@ -88,6 +90,12 @@ pub struct TextField {
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
+
+/// Shift+Enter was pressed (the scrollback search uses it for "previous").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShiftSubmitted;
+
+impl EventEmitter<ShiftSubmitted> for TextField {}
 
 impl TextField {
     /// A field; `masked` for passwords. `tab_index` orders Tab and Shift+Tab on a screen.
@@ -278,6 +286,10 @@ impl TextField {
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TextFieldEvent::Submitted);
+    }
+
+    fn submit_back(&mut self, _: &SubmitBack, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(ShiftSubmitted);
     }
 
     fn on_mouse_down(
@@ -507,6 +519,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_back))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

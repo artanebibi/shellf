@@ -128,15 +128,23 @@ impl UnlockView {
         let password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
         let phrase = cx.new(|cx| TextField::new(cx, "word word word \u{2026}", false, 1));
         let subscriptions = vec![
-            cx.subscribe_in(&password, window, |this, _, event, window, cx| {
-                if *event == TextFieldEvent::Submitted {
-                    this.submit_password(window, cx);
-                }
-            }),
-            cx.subscribe_in(&phrase, window, |this, _, event, window, cx| match event {
-                TextFieldEvent::Submitted => this.submit_phrase(window, cx),
-                TextFieldEvent::Changed => {}
-            }),
+            cx.subscribe_in(
+                &password,
+                window,
+                |this, _, event: &TextFieldEvent, window, cx| {
+                    if *event == TextFieldEvent::Submitted {
+                        this.submit_password(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &phrase,
+                window,
+                |this, _, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submitted => this.submit_phrase(window, cx),
+                    TextFieldEvent::Changed => {}
+                },
+            ),
         ];
 
         if !services.guard_ready() {

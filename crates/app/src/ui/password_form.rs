@@ -44,14 +44,20 @@ impl PasswordForm {
         let password = cx.new(|cx| TextField::new(cx, "New master password", true, first_tab));
         let confirm = cx.new(|cx| TextField::new(cx, "Type it again", true, first_tab + 1));
         let subscriptions = vec![
-            cx.subscribe(&password, |this, _, event, cx| match event {
-                TextFieldEvent::Changed => this.password_changed(cx),
-                TextFieldEvent::Submitted => this.try_submit(cx),
-            }),
-            cx.subscribe(&confirm, |this, _, event, cx| match event {
-                TextFieldEvent::Changed => cx.notify(),
-                TextFieldEvent::Submitted => this.try_submit(cx),
-            }),
+            cx.subscribe(
+                &password,
+                |this, _, event: &TextFieldEvent, cx| match event {
+                    TextFieldEvent::Changed => this.password_changed(cx),
+                    TextFieldEvent::Submitted => this.try_submit(cx),
+                },
+            ),
+            cx.subscribe(
+                &confirm,
+                |this, _, event: &TextFieldEvent, cx| match event {
+                    TextFieldEvent::Changed => cx.notify(),
+                    TextFieldEvent::Submitted => this.try_submit(cx),
+                },
+            ),
         ];
         Self {
             password,
