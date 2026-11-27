@@ -5,40 +5,50 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 
 ## Current milestone: M0 Foundation and vault
 
+**Status:** built, reviewed and fixed. Everything that can be checked on the Linux dev box
+passes. Waiting for the owner's Windows test (`docs/testing/M0-manual-tests.md`) and the
+first CI run (needs the GitHub repository).
+
 ### Plan
 
 | # | Task | Crate / files | Owner | Status |
 | --- | --- | --- | --- | --- |
 | M0.1 | Workspace, CLAUDE.md, SPEC.md, decisions, `core` data model, interface contracts for `vault` and `win` | root, `crates/core` | lead | done |
-| M0.2 | Vault: Argon2id + calibration, XChaCha20-Poly1305, file format, atomic save with backup, recovery key, strength meter, unlock delay, writer thread | `crates/vault` | vault worker | merged (95 tests); lead fixes in decision 036; security review running |
-| M0.3 | Windows wrappers: VirtualLock memory, idle time, lock/disconnect/sleep events, AppData folder, process/GPU metrics, message box | `crates/win` | win worker | merged; tests link for Windows, run only on Windows CI |
-| M0.4 | App: window with the empty six-region layout, first-run setup, unlock screen, recovery-key unlock, wrong-password delay, auto-lock, lock now, Settings (auto-lock, diagnostics, About) | `crates/app` | app worker | in progress |
-| M0.5 | CI on `windows-latest` (fmt, clippy, build, test, deny), `deny.toml`, toolchain pin, dev scripts, README | `.github/`, `deny.toml`, `scripts/` | CI worker | merged; lead added `scripts/hard-rule-checks.sh` |
-| M0.6 | Integration, fresh-context review, vault security review, tester run, owner test list | all | lead, reviewers, tester | pending |
-
-Parallel: M0.2, M0.3, M0.4 and M0.5 run at the same time (spec Roadmap). The app codes
-against the `vault` and `win` contracts written in M0.1.
+| M0.2 | Vault: Argon2id + calibration, XChaCha20-Poly1305, file format, atomic save with backup, recovery key, strength meter, unlock delay, writer thread | `crates/vault` | vault worker | done: 98 tests; security review fixed (decisions 015–017, 036, 037) |
+| M0.3 | Windows wrappers: VirtualLock memory, idle time, lock/disconnect/sleep events, AppData folder, process/GPU metrics, message box | `crates/win` | win worker | done; tests build and link for Windows, first run on Windows CI |
+| M0.4 | App: window with the empty six-region layout, first-run setup, unlock screen, recovery-key unlock, wrong-password delay, auto-lock, lock now, Settings (auto-lock, change password, show recovery key, diagnostics, About), `--stress-tabs` | `crates/app` | app worker | done: 38 logic tests; milestone review fixed (decisions 025–028) |
+| M0.5 | CI on `windows-latest` (fmt, clippy, release build, test, deny, exe artifact), `deny.toml`, toolchain pin, scripts, README | `.github/`, `deny.toml`, `scripts/` | CI worker | done; the workflow has not run yet (no GitHub repository) |
+| M0.6 | Integration, fresh-context milestone review, vault security review, tester runs, owner test list | all | lead, reviewers, tester | done: 153 tests pass, every Linux check green |
 
 ### Acceptance criteria (Roadmap "Done when")
 
-- [ ] Fresh install → set password → confirm recovery key → restart → unlock works
-- [ ] The recovery key unlocks too
-- [ ] The wrong-password delay works
-- [ ] A test proves `vault.bin` contains no readable host or user strings
-- [ ] Cold start < 300 ms (measured on the owner's PC)
-- [ ] GPU memory measured and recorded (owner's PC; see Measurements)
-- [ ] Workspace, `CLAUDE.md`, `PROGRESS.md`, `deny.toml`, CI on `windows-latest` (build, clippy, fmt, test, deny)
-- [ ] GPUI window with the empty layout
-- [ ] Vault crate complete (F9 storage)
-- [ ] First-run setup, unlock screen, auto-lock, lock now
+`[x]` = verified here (Linux dev box, automated). `[ ]` = needs Windows; the number is the
+step in `docs/testing/M0-manual-tests.md`.
+
+- [ ] Fresh install → set password → confirm recovery key → restart → unlock works (code done; owner tests 1–6)
+- [x] The recovery key unlocks too (vault tests `save_load_unlock_with_password_and_phrase`, `tamper.rs`; the UI flow is owner test 8)
+- [x] The wrong-password delay works (guard tests `exact_wait_sequence`, `clock_moved_back_restarts_the_wait`, `missing_timestamp_still_waits`; the countdown UI is owner test 7)
+- [x] A test proves `vault.bin` contains no readable host or user strings (`crates/vault/tests/no_plaintext.rs`: `vault.bin` and `.bak`, UTF-8 and UTF-16LE, any case)
+- [ ] Cold start < 300 ms (measured by the app and shown in Diagnostics; owner test 10)
+- [ ] GPU memory measured and recorded (measured by the app; owner tests 10–11; record below)
+- [x] Workspace, `CLAUDE.md`, `PROGRESS.md`, `deny.toml`
+- [ ] CI on `windows-latest` green (build, clippy, fmt, test, deny): workflow written; first run needs the GitHub repository
+- [ ] GPUI window with the empty layout (compiles and links for Windows; its look is owner test 5)
+- [x] Vault crate complete (F9 storage)
+- [ ] First-run setup, unlock screen, auto-lock, lock now (code done and reviewed; owner tests 1–9)
 
 ### Definition of done
 
-- [ ] `cargo build --release` with zero warnings (Windows)
-- [ ] `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check`
-- [ ] `cargo test` (Linux: logic crates; Windows CI: everything)
-- [ ] `cargo deny check`
-- [ ] No `TODO` without an entry in the register below
+- [ ] `cargo build --release` with zero warnings: Windows only (GPUI compiles its shaders with `fxc.exe`, decision 003); runs in CI
+- [x] `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` (native, and for the Windows target via cargo-xwin)
+- [x] `cargo test`: 153 pass natively (app 38, core 17, vault 98). Windows-only tests (`crates/win`, one app test) build and link; they first run in CI
+- [x] `cargo deny check` (licences, advisories, bans, sources)
+- [x] No `TODO` without an entry in the register below (`scripts/hard-rule-checks.sh`)
+
+### Reviews in M0
+
+- **Vault security review** (fresh agent): no critical findings. F1 (High: an old file plus the old password decrypted later files) was fixed by a new data key on every credential change (decision 037). F2–F9, and the re-check findings N1–N3, are fixed, apart from the items in the register.
+- **Milestone review** (fresh agent): no High findings. F1 (Medium: a lock during an unlock attempt was lost) was fixed with an attempt gate (decision 028). F2–F17 are fixed, documented (decision 038) or registered.
 
 ## TODO register
 
@@ -48,8 +58,8 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | --- | --- | --- | --- |
 | P-001 | "Export unencrypted": toml's serializer keeps unwiped copies of the plaintext in freed memory; serialize into a zeroizing buffer when the export UI is built | `crates/vault/src/vault.rs` (`export_plaintext`) | M6 |
 | P-002 | Durable rename on Windows (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, through `shellf-win`), so a save survives a power cut right after the rename | `crates/vault/src/store.rs` | M6 |
-| P-004 | If Modern Standby laptops send no suspend event, also lock on the console display turning off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
+| P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 
 ## Measurements
 
@@ -57,10 +67,10 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 
 | Metric | Target | Measured | Notes |
 | --- | --- | --- | --- |
-| Cold start to unlock screen | < 300 ms | not yet | Owner; shown in Settings → Diagnostics |
-| Unlock (Argon2id + decrypt) | about 1 s, never over 2 s | not yet | Owner |
+| Cold start to unlock screen | < 300 ms | not yet | Owner; Settings → Diagnostics, also in the log |
+| Unlock (Argon2id + decrypt) | about 1 s, never over 2 s | 1.1 s per derivation on the Linux dev box (calibrated to 416 MiB, 3 passes) | Calibrated per PC at first run; owner's laptop not yet |
 | Idle memory, unlocked, no sessions | < 80 MB | not yet | Owner; Settings → Diagnostics |
-| GPU memory, 30 open tabs | < 150 MB | not yet | Owner; placeholder tabs until M1 |
+| GPU memory, 30 open tabs | < 150 MB | not yet | Owner; `shellf.exe --stress-tabs 30` (placeholder tabs until M1) |
 
 ## Later milestones
 
@@ -78,3 +88,5 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 - [ ] Code signing certificate before v1.0, or accept the SmartScreen warning?
 - [ ] Windows Hello unlock after v1.0?
 - [ ] Which of our own features come first after v1.0?
+- [ ] Where should the code live on GitHub (needed for CI and the downloadable `shellf.exe`)?
+- [ ] Decision 037 changes one spec sentence ("changing the password never re-encrypts the data"): every password or recovery-key change now also replaces the data key. OK to keep?
