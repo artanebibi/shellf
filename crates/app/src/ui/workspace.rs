@@ -347,6 +347,9 @@ impl WorkspaceView {
 
     /// Shows the first queued question of the active session, if any.
     fn sync_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() || self.connect_form.is_some() {
+            return;
+        }
         let front = {
             let sessions = self.services.sessions.borrow();
             sessions
@@ -370,9 +373,7 @@ impl WorkspaceView {
             None => {
                 if let Some(old) = self.prompt.take() {
                     old.update(cx, |p, cx| p.wipe(cx));
-                    if self.connect_form.is_none() && self.settings.is_none() {
-                        self.terminal.read(cx).focus(window);
-                    }
+                    self.terminal.read(cx).focus(window);
                 }
             }
         }

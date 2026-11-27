@@ -517,6 +517,15 @@ impl SessionManager {
         true
     }
 
+    /// Marks a tab whose session never started as disconnected.
+    pub fn mark_closed(&mut self, id: SessionId, reason: &str) {
+        if let Some(session) = self.get_mut(id) {
+            session.state = TabState::Disconnected {
+                reason: reason.to_string(),
+            };
+        }
+    }
+
     /// Ctrl+Shift+W: closes the session and removes its tab.
     pub fn close_tab(&mut self, id: SessionId) {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else {

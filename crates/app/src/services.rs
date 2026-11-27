@@ -195,6 +195,13 @@ impl Services {
         cx.spawn(async move |cx| {
             let Some(known_hosts) = snapshot.await else {
                 log::warn!("session s{id}: not started, the vault is locked");
+                let _ = cx.update(|cx| {
+                    services
+                        .sessions
+                        .borrow_mut()
+                        .mark_closed(id, "shellf locked before the session could start.");
+                    services.notify_sessions(cx);
+                });
                 return;
             };
             let _ = cx.update(|cx| {

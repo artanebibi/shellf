@@ -11,7 +11,7 @@ use gpui::{
 
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, CONTROL_TAB_INDEX, button, error_text, heading, paragraph};
+use super::widgets::{ButtonKind, button, error_text, heading, paragraph};
 use crate::actions::CloseOverlay;
 use crate::services::Services;
 use crate::sessions::{Answer, DialogId, DialogInfo, SessionId};
@@ -22,7 +22,7 @@ pub struct PromptView {
     dialog: DialogId,
     info: DialogInfo,
     fields: Vec<Entity<TextField>>,
-    /// The main button, focused when the dialog has no fields.
+    /// The card itself, focused when the dialog has no fields (Tab reaches the buttons).
     main_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -66,10 +66,7 @@ impl PromptView {
                 },
             ));
         }
-        let main_focus = cx
-            .focus_handle()
-            .tab_index(CONTROL_TAB_INDEX)
-            .tab_stop(true);
+        let main_focus = cx.focus_handle();
         match fields.first() {
             Some(first) => first.read(cx).focus(window),
             None => window.focus(&main_focus),
@@ -176,11 +173,6 @@ impl PromptView {
             true,
             cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx)),
         );
-        let main_button = if self.fields.is_empty() {
-            main_button.track_focus(&self.main_focus)
-        } else {
-            main_button
-        };
         row.child(main_button)
     }
 
@@ -299,6 +291,7 @@ impl Render for PromptView {
             .id("prompt-card")
             .key_context("Overlay")
             .on_action(cx.listener(Self::close_action))
+            .when(self.fields.is_empty(), |d| d.track_focus(&self.main_focus))
             .w(px(480.))
             .p(px(20.))
             .rounded(px(8.))

@@ -191,11 +191,30 @@ impl TerminalView {
         if !self.focus_handle.is_focused(window) {
             return;
         }
+        let ks = &event.keystroke;
+        let m = &ks.modifiers;
+        if self.pending_paste.is_some() {
+            // The paste confirmation owns the keyboard: Enter pastes, Esc cancels, and
+            // nothing reaches the shell meanwhile.
+            cx.stop_propagation();
+            match ks.key.as_str() {
+                "enter" => {
+                    if let Some(text) = self.pending_paste.take() {
+                        self.paste_now(&text);
+                    }
+                    cx.notify();
+                }
+                "escape" => {
+                    self.pending_paste = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some((id, terminal, state)) = self.active() else {
             return;
         };
-        let ks = &event.keystroke;
-        let m = &ks.modifiers;
         let plain = !(m.control || m.alt || m.shift || m.platform || m.function);
         if state.can_reconnect() {
             // "Press R to reconnect" (spec F4).
@@ -697,6 +716,7 @@ impl TerminalView {
                             "The text has {lines} lines. Each line break works like pressing \
                              Enter, so the shell may run every line as a command."
                         )))
+                        .child(paragraph("Enter pastes, Esc cancels."))
                         .child(
                             div()
                                 .flex()
@@ -770,7 +790,7 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if text.is_empty() {
+        if text.is_empty() || self.pending_paste.is_some() {
             return;
         }
         if let Some((id, terminal, state)) = self.active()
