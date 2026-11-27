@@ -30,6 +30,7 @@ step "test (native)" cargo test -j "$JOBS" --workspace
 step "clippy (windows, xwin)" cargo xwin clippy -j "$JOBS" --target "$WIN_TARGET" --workspace --all-targets -- -D warnings
 step "test build (windows, xwin)" cargo xwin test -j "$JOBS" --target "$WIN_TARGET" --workspace --no-run
 step "cargo deny" cargo deny check
+step "hard-rule checks" scripts/hard-rule-checks.sh
 
 echo
 echo "==> Summary"

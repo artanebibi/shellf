@@ -56,6 +56,13 @@ wildcards = "deny"
 # Path dependencies between our own crates are not wildcards we need to worry about.
 allow-wildcard-paths = true
 highlight = "all"
+# Hard rule 2: no web views or Electron-style shells.
+deny = [
+    { name = "wry", reason = "web view (hard rule 2)" },
+    { name = "tauri", reason = "web view framework (hard rule 2)" },
+    { name = "webview2-com", reason = "web view (hard rule 2)" },
+    { name = "webview2-com-sys", reason = "web view (hard rule 2)" },
+]
 
 [sources]
 unknown-registry = "deny"
