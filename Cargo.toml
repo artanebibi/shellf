@@ -16,7 +16,8 @@ shellf-vault = { path = "crates/vault" }
 shellf-win = { path = "crates/win" }
 
 # UI framework. Exact pin (hard rule 3). Default features only add Linux backends, so they are off.
-gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+# Its `windows-manifest` feature is off too: the app embeds its own manifest (decision 040).
+gpui = { version = "=0.2.2", default-features = false }
 
 # Windows API. Same major version as GPUI uses, so only one copy is built.
 windows = "0.61"
@@ -45,6 +46,9 @@ anyhow = "1.0"
 thiserror = "2.0"
 log = "0.4"
 futures = "0.3"
+
+# Build scripts.
+embed-resource = "3.0"
 
 # Tests only.
 tempfile = "3"

@@ -10,6 +10,9 @@ publish.workspace = true
 name = "shellf"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [dependencies]
 shellf-core.workspace = true
 # Pure helpers in `src/logic` (text buffer, log file names...) build everywhere so their unit

@@ -1,0 +1,5 @@
+# 039 Ready-to-run test builds from the Linux dev box
+
+- **Context:** The owner needs a `shellf.exe` to download and run, without installing developer tools. GPUI precompiles its shaders with `fxc.exe`, which only runs on Windows (decision 003), and running downloaded Windows tools under Wine is not allowed in the agent's environment.
+- **Decision:** `scripts/build-windows-exe-on-linux.sh` builds a release `shellf.exe` against a copy of GPUI 0.2.2 patched by `scripts/cross/patch_gpui.py`: the shader source is embedded and compiled at start-up with Windows' own `d3dcompiler_47.dll` (same compiler, `/O3` level). The patch only switches GPUI's existing run-time shader path on; official builds (CI on `windows-latest`, a Windows PC) use the unpatched crate.
+- **Why:** It gives the owner a working exe now. The cost is a slower first frame (shaders compile at start), so cold-start numbers from these test builds are an upper bound; the CI build is the one that counts for the performance targets.
