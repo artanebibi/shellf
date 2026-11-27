@@ -55,7 +55,9 @@ jobs:
       - name: Release build (zero warnings)
         run: cargo build --release --workspace
         env:
-          RUSTFLAGS: -D warnings
+          # RUSTFLAGS replaces .cargo/config.toml rustflags, so repeat the static C runtime
+          # (decision 041) here.
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
 
       - name: Tests
         run: cargo test --workspace
