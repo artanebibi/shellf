@@ -1,0 +1,71 @@
+# cargo-deny configuration (hard rule 9). Run with `cargo deny check`.
+
+[graph]
+# The app is Windows-only: Linux/macOS-only dependencies of GPUI do not count.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+no-default-features = false
+
+[advisories]
+# Vulnerabilities and yanked crates are always errors (cargo-deny's fixed behaviour for
+# vulnerabilities); yanked crates are denied explicitly. Unmaintained advisories are reported
+# for every crate in the graph.
+yanked = "deny"
+unmaintained = "all"
+# Unmaintained (not vulnerable) crates that come only from GPUI 0.2.2's own dependency tree.
+# GPUI is pinned exactly (hard rule 3, decision 002), so we cannot replace them. Review these
+# whenever GPUI is upgraded.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste: gpui -> image -> ravif -> rav1e (proc-macro, build time only)" },
+    { id = "RUSTSEC-2025-0052", reason = "async-std: gpui -> gpui_http_client -> zed-async-tar" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile: gpui -> gpui_http_client -> zed-reqwest" },
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2: gpui -> stacksafe -> stacksafe-macro (build time only)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser: gpui -> usvg / resvg -> fontdb, rustybuzz" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz: gpui -> usvg / resvg" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils: gpui -> gpui_http_client -> zed-async-tar -> async-std" },
+]
+
+[licenses]
+# Exactly the licences hard rule 9 allows.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "Unlicense",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# Our own crates are `publish = false` and carry no licence yet.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between our own crates are not wildcards we need to worry about.
+allow-wildcard-paths = true
+highlight = "all"
+# Hard rule 2: no web views or Electron-style shells.
+deny = [
+    { name = "wry", reason = "web view (hard rule 2)" },
+    { name = "tauri", reason = "web view framework (hard rule 2)" },
+    { name = "webview2-com", reason = "web view (hard rule 2)" },
+    { name = "webview2-com-sys", reason = "web view (hard rule 2)" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

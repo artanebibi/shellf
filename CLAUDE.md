@@ -44,3 +44,15 @@ Ask only about: the app name, the licence, anything that weakens the security mo
 ## Reporting
 
 The owner wants everything clear and understandable. At the end of each milestone, report in plain language: what works now, how to try it (steps), what is next, and any open questions. No jargon without a one-line explanation.
+
+## Project notes (kept current by the lead agent)
+
+These notes are not part of the spec; they record how this repository works today.
+
+- **Name:** the app is `shellf` (owner, 27 Nov 2026). The name lives in `shellf_core::APP_NAME`; crates are `shellf-*`, the binary is `shellf.exe`, data lives in `%APPDATA%\shellf\` (or `data\` next to the exe, decision 012).
+- **Crates (M0):** `crates/core` (data model, `Secret`, settings, paths), `crates/vault` (encryption and file format), `crates/win` (the only crate with `unsafe`), `crates/app` (GPUI UI; Windows-only, a notice stub elsewhere). Later crates from the spec's project structure are added in the milestone that needs them.
+- **GPUI:** pinned `=0.2.2` (decision 002). Source with examples: `~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2/`.
+- **On a Linux dev box (decision 003):** logic crates build and test natively; the Windows build is checked with `cargo xwin check/clippy --target x86_64-pc-windows-msvc`. A Linux-built `shellf.exe` cannot be shipped (GPUI compiles its shaders with `fxc.exe` only on Windows). Runnable builds come from CI on `windows-latest` or `cargo build --release` on Windows.
+- **Code TODOs** must name an entry in the `PROGRESS.md` register, like `// TODO(P-001): ...`.
+- **Logging:** never log secrets, hosts or users; log session ids instead.
+- **Subagents:** the owner asked that subagents run Claude Opus 5.5 at medium effort or lower.

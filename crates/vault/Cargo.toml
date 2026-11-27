@@ -28,6 +28,8 @@ zxcvbn.workspace = true
 shellf-win.workspace = true
 
 [dev-dependencies]
+# Integration tests need `KdfParams::insecure_for_tests`.
+shellf-vault = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 
 [lints]

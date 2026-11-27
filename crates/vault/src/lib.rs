@@ -20,9 +20,11 @@
 //! freely; do not change or remove these signatures without telling the lead.
 
 mod error;
+mod format;
 pub mod guard;
 pub mod kdf;
 mod key;
+mod random;
 pub mod recovery;
 mod store;
 pub mod strength;
