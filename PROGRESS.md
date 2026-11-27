@@ -10,6 +10,10 @@ passes. A ready-to-run test `shellf.exe` is made on Linux (decisions 039–041: 
 shader compilation, own manifest, static C runtime). Waiting for the owner's Windows test
 (`docs/testing/M0-manual-tests.md`) and the first CI run (needs the GitHub repository).
 
+**27 Nov 2026, owner:** the Linux-made test build (`shellf-0.1.0-7ae4d23-test.exe`, delivered
+as a zip because the chat app blocks `.exe` downloads) opens on the owner's Windows PC. First
+real run of the GPUI window and the run-time shader compilation (decision 039).
+
 ### Plan
 
 | # | Task | Crate / files | Owner | Status |
