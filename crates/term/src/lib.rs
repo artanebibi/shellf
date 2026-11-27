@@ -17,6 +17,7 @@ mod frame;
 pub mod input;
 pub mod palette;
 mod terminal;
+mod url;
 
 pub use frame::{Cursor, CursorShape, Frame, FrameLine, Rgb, Run, Underline};
 pub use palette::Palette;
