@@ -75,3 +75,30 @@ jobs:
           path: target/release/shellf.exe
           retention-days: 14
           if-no-files-found: error
+
+  ssh-integration:
+    name: SSH integration tests (real OpenSSH server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # rustup reads rust-toolchain.toml and installs the pinned toolchain on first use.
+      - name: Show toolchain
+        run: rustup show active-toolchain && cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install OpenSSH server
+        run: sudo apt-get update && sudo apt-get install -y openssh-server
+
+      # Starts sshd on 127.0.0.1:2222 with a test user and keys (decision 043) and passes the
+      # SHELLF_TEST_SSH_* variables it prints on to the next steps.
+      - name: Start the test SSH server
+        shell: bash
+        run: sudo scripts/ssh-test-server.sh | sed -n 's/^export //p' >> "$GITHUB_ENV"
+
+      - name: SSH tests
+        run: cargo test -p shellf-ssh -- --nocapture
+        env:
+          # A missing server must fail here, never skip.
+          SHELLF_TEST_SSH_REQUIRED: "1"

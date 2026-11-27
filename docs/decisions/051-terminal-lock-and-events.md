@@ -1,0 +1,5 @@
+# 051 One terminal lock; host callbacks after it is released
+
+- **Context:** Spec threading rules 4 and 5: the parser writes the grid under a lock, the view holds it only while copying a frame, and the UI is woken at most once per frame. alacritty sends its events (replies, title, bell) from inside the parser.
+- **Decision:** `Terminal` keeps alacritty's `Term` and its `Processor` in one `FairMutex`. `feed` parses in 64 KiB slices; the listener only queues events, and after each slice the queue is answered in order (colour queries from the palette plus colours the program set, pixel size from `TermSize`) and handed to `TermHost` after the lock is released: one `reply` per slice, the last title, one bell. `wake` is coalesced with an atomic flag that `frame()` re-arms. Synchronized updates (mode 2026) are honoured; `sync_deadline()` says when the session task should call `feed(&[])` to show a stalled one.
+- **Why:** The UI never waits more than one slice (under a millisecond) for the lock, the host can never deadlock by calling back, and a flood of bells or titles cannot flood the UI.
