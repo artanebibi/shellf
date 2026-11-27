@@ -1,0 +1,5 @@
+# 046 SSH login: order, retries and cancel
+
+- **Context:** Spec F2 "Auth" lists password, key, agent and keyboard-interactive; quick connect needs OpenSSH-like behaviour; prompts can be cancelled.
+- **Decision:** The session first sends `none` (free in OpenSSH) to learn the server's methods and skips steps it does not offer. Auto tries agent keys, `id_ed25519`, `id_ecdsa`, `id_rsa`, keyboard-interactive, then a password prompt. Passwords, passphrases and keyboard-interactive rounds get 3 tries; a cancelled passphrase skips that key, a cancelled password or keyboard-interactive prompt ends the login. After a partial success the remaining methods (keyboard-interactive, password) are added. RSA signs with SHA-512/256 per `server-sig-algs` (SHA-256 when the server sends none), SHA-1 only with "allow legacy". Off Windows the agent is `SSH_AUTH_SOCK` and keys come from `$HOME/.ssh`, for tests only (decision 004).
+- **Why:** Matches what users know from OpenSSH, never spends server attempts on methods it will refuse, and keeps every secret behind a prompt the user can cancel.
