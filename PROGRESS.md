@@ -16,9 +16,9 @@ first CI run (needs the GitHub repository).
 | M0.1 | Workspace, CLAUDE.md, SPEC.md, decisions, `core` data model, interface contracts for `vault` and `win` | root, `crates/core` | lead | done |
 | M0.2 | Vault: Argon2id + calibration, XChaCha20-Poly1305, file format, atomic save with backup, recovery key, strength meter, unlock delay, writer thread | `crates/vault` | vault worker | done: 98 tests; security review fixed (decisions 015–017, 036, 037) |
 | M0.3 | Windows wrappers: VirtualLock memory, idle time, lock/disconnect/sleep events, AppData folder, process/GPU metrics, message box | `crates/win` | win worker | done; tests build and link for Windows, first run on Windows CI |
-| M0.4 | App: window with the empty six-region layout, first-run setup, unlock screen, recovery-key unlock, wrong-password delay, auto-lock, lock now, Settings (auto-lock, change password, show recovery key, diagnostics, About), `--stress-tabs` | `crates/app` | app worker | done: 38 logic tests; milestone review fixed (decisions 025–028) |
+| M0.4 | App: window with the empty six-region layout, first-run setup, unlock screen, recovery-key unlock, wrong-password delay, auto-lock, lock now, Settings (auto-lock, change password, show recovery key, diagnostics, About), `--stress-tabs` | `crates/app` | app worker | done: 39 logic tests; milestone review fixed (decisions 025–028) |
 | M0.5 | CI on `windows-latest` (fmt, clippy, release build, test, deny, exe artifact), `deny.toml`, toolchain pin, scripts, README | `.github/`, `deny.toml`, `scripts/` | CI worker | done; the workflow has not run yet (no GitHub repository) |
-| M0.6 | Integration, fresh-context milestone review, vault security review, tester runs, owner test list | all | lead, reviewers, tester | done: 153 tests pass, every Linux check green |
+| M0.6 | Integration, fresh-context milestone review, vault security review, tester runs, owner test list | all | lead, reviewers, tester | done: 154 tests pass, every Linux check green |
 
 ### Acceptance criteria (Roadmap "Done when")
 
@@ -41,7 +41,7 @@ step in `docs/testing/M0-manual-tests.md`.
 
 - [ ] `cargo build --release` with zero warnings: Windows only (GPUI compiles its shaders with `fxc.exe`, decision 003); runs in CI
 - [x] `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` (native, and for the Windows target via cargo-xwin)
-- [x] `cargo test`: 153 pass natively (app 38, core 17, vault 98). Windows-only tests (`crates/win`, one app test) build and link; they first run in CI
+- [x] `cargo test`: 154 pass natively (app 39, core 17, vault 98). Windows-only tests (`crates/win`, one app test) build and link; they first run in CI
 - [x] `cargo deny check` (licences, advisories, bans, sources)
 - [x] No `TODO` without an entry in the register below (`scripts/hard-rule-checks.sh`)
 
