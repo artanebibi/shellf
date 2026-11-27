@@ -6,8 +6,9 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 ## Current milestone: M0 Foundation and vault
 
 **Status:** built, reviewed and fixed. Everything that can be checked on the Linux dev box
-passes. Waiting for the owner's Windows test (`docs/testing/M0-manual-tests.md`) and the
-first CI run (needs the GitHub repository).
+passes. A ready-to-run test `shellf.exe` is made on Linux (decisions 039–041: run-time
+shader compilation, own manifest, static C runtime). Waiting for the owner's Windows test
+(`docs/testing/M0-manual-tests.md`) and the first CI run (needs the GitHub repository).
 
 ### Plan
 
@@ -67,7 +68,7 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 
 | Metric | Target | Measured | Notes |
 | --- | --- | --- | --- |
-| Cold start to unlock screen | < 300 ms | not yet | Owner; Settings → Diagnostics, also in the log |
+| Cold start to unlock screen | < 300 ms | not yet | Owner; Settings → Diagnostics, also in the log. A Linux-made test exe compiles its shaders at start-up, so its number is an upper bound; the CI build counts |
 | Unlock (Argon2id + decrypt) | about 1 s, never over 2 s | 1.1 s per derivation on the Linux dev box (calibrated to 416 MiB, 3 passes) | Calibrated per PC at first run; owner's laptop not yet |
 | Idle memory, unlocked, no sessions | < 80 MB | not yet | Owner; Settings → Diagnostics |
 | GPU memory, 30 open tabs | < 150 MB | not yet | Owner; `shellf.exe --stress-tabs 30` (placeholder tabs until M1) |

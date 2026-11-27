@@ -54,6 +54,7 @@ These notes are not part of the spec; they record how this repository works toda
 - **GPUI:** pinned `=0.2.2` (decision 002). Source with examples: `~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2/`.
 - **On a Linux dev box (decisions 003, 039):** logic crates build and test natively; the Windows build is checked with `cargo xwin check/clippy --target x86_64-pc-windows-msvc` (`scripts/check-linux.sh` runs everything). A ready-to-run test exe comes from `scripts/build-windows-exe-on-linux.sh` (patched GPUI copy that compiles shaders at start-up). Official builds come from CI on `windows-latest` or `cargo build --release` on Windows. Running downloaded Windows tools under Wine is not allowed in the agent environment.
 - **Manifest (decision 040):** the app embeds `crates/app/resources/shellf.manifest`; GPUI's `windows-manifest` feature stays off.
+- **C runtime (decision 041):** Windows builds link it statically (`.cargo/config.toml`; CI repeats it because it sets `RUSTFLAGS`), so `shellf.exe` needs nothing installed.
 - **Code TODOs** must name an entry in the `PROGRESS.md` register, like `// TODO(P-001): ...`.
 - **Logging:** never log secrets, hosts or users; log session ids instead. The panic hook logs
   panic messages, so `expect(...)`/`panic!` texts and error `Display` strings must never contain
