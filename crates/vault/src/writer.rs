@@ -19,7 +19,10 @@ struct Job {
 }
 
 /// Handle to the writer thread. Saves run one at a time, in the order they were queued.
-/// Dropping the handle finishes the queued saves, then stops the thread.
+///
+/// Dropping the handle **blocks** until every queued save is on disk, then joins the
+/// thread. Drop it only at exit (or from a background thread), never where a wait would
+/// freeze the UI.
 pub struct VaultWriter {
     jobs: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<()>>,

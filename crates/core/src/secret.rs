@@ -55,6 +55,12 @@ impl<T: Zeroize> Drop for Secret<T> {
 
 impl<T: Zeroize> ZeroizeOnDrop for Secret<T> {}
 
+impl<T: Zeroize> Zeroize for Secret<T> {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl<T: Zeroize> fmt::Debug for Secret<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret([redacted])")
@@ -91,6 +97,13 @@ mod tests {
         assert_eq!(secret.expose(), "abc");
         secret.expose_mut().push('d');
         assert_eq!(secret.expose(), "abcd");
+    }
+
+    #[test]
+    fn zeroize_clears_the_value() {
+        let mut secret = SecretString::from("wipe me");
+        secret.zeroize();
+        assert_eq!(secret.expose(), "");
     }
 
     #[test]

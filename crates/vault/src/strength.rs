@@ -45,8 +45,14 @@ pub fn label(score: u8) -> &'static str {
 
 /// Rates a candidate master password. Fast enough to call on every keystroke; only the
 /// first 100 characters are rated, so very long input cannot stall the caller.
+///
+/// Our copy of the rated text is wiped. zxcvbn itself keeps internal copies (its own
+/// truncated string and the matched pieces in its result), which are freed without being
+/// wiped; that is outside this crate's control.
 pub fn evaluate(password: &str) -> StrengthReport {
-    let rated: Zeroizing<String> = Zeroizing::new(password.chars().take(RATED_CHARS).collect());
+    // Pre-sized to the whole input, so it never reallocates and leaves no copy behind.
+    let mut rated = Zeroizing::new(String::with_capacity(password.len()));
+    rated.extend(password.chars().take(RATED_CHARS));
     let entropy = zxcvbn::zxcvbn(&rated, &[]);
     let score = u8::from(entropy.score()).min(4);
     let long_enough = password.chars().count() >= MIN_PASSWORD_CHARS;

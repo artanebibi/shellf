@@ -115,7 +115,8 @@ impl UnlockGuard {
             return None;
         }
         let now_ms = unix_ms(now);
-        let last_ms = self.last_failure_ms?.min(now_ms);
+        // No stored time (an edited file) anchors at `now`, like a clock that moved back.
+        let last_ms = self.last_failure_ms.unwrap_or(now_ms).min(now_ms);
         self.last_failure_ms = Some(last_ms);
         let elapsed = Duration::from_millis(now_ms - last_ms);
         let remaining = wait.saturating_sub(elapsed).min(Self::MAX_WAIT);
@@ -231,6 +232,21 @@ mod tests {
             let wait = guard.remaining_wait(at(10_000 - back));
             assert_eq!(wait, Some(UnlockGuard::MAX_WAIT), "{back}");
         }
+    }
+
+    #[test]
+    fn missing_timestamp_still_waits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("unlock-guard.toml");
+        std::fs::write(&path, "failures = 7\n").expect("write");
+        let mut guard = UnlockGuard::load(&path);
+        assert_eq!(guard.failures(), 7);
+        assert_eq!(guard.remaining_wait(at(0)), Some(Duration::from_secs(8)));
+        assert_eq!(guard.remaining_wait(at(3)), Some(Duration::from_secs(5)));
+        assert_eq!(guard.remaining_wait(at(8)), None);
+        // Few failures and no time: no wait.
+        std::fs::write(&path, "failures = 2\n").expect("write");
+        assert_eq!(UnlockGuard::load(&path).remaining_wait(at(0)), None);
     }
 
     #[test]
