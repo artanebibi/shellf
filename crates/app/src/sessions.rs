@@ -13,6 +13,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -172,12 +173,51 @@ impl TermHost for Link {
 /// Feeds server output into the terminal, on the session's task.
 struct Sink {
     terminal: Terminal,
+    runtime: tokio::runtime::Handle,
+    /// A timer for a held-back synchronized update is running.
+    sync_timer: Arc<AtomicBool>,
 }
 
 impl OutputSink for Sink {
     fn output(&self, data: &[u8]) {
         self.terminal.feed(data);
+        arm_sync_timer(&self.terminal, &self.runtime, &self.sync_timer);
     }
+}
+
+/// Synchronized updates (mode 2026): a program may hold back output and never release it.
+/// Once `sync_deadline` has passed, `feed(&[])` shows it anyway. The timer runs on the
+/// runtime (the parser never runs on the UI thread); at most one per terminal.
+fn arm_sync_timer(terminal: &Terminal, runtime: &tokio::runtime::Handle, armed: &Arc<AtomicBool>) {
+    if terminal.sync_deadline().is_none() || armed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let terminal = terminal.clone();
+    let armed = armed.clone();
+    runtime.spawn(async move {
+        loop {
+            while let Some(deadline) = terminal.sync_deadline() {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                terminal.feed(&[]);
+                if terminal
+                    .sync_deadline()
+                    .is_some_and(|d| d <= std::time::Instant::now())
+                {
+                    // Not released by the empty feed: stop rather than spin.
+                    break;
+                }
+            }
+            armed.store(false, Ordering::SeqCst);
+            // Output that arrived while finishing may have started a new held-back update.
+            if terminal
+                .sync_deadline()
+                .is_none_or(|d| d <= std::time::Instant::now())
+                || armed.swap(true, Ordering::SeqCst)
+            {
+                break;
+            }
+        }
+    });
 }
 
 /// One tab.
@@ -400,6 +440,8 @@ impl SessionManager {
         };
         let sink = Arc::new(Sink {
             terminal: session.terminal.clone(),
+            runtime: runtime.clone(),
+            sync_timer: Arc::new(AtomicBool::new(false)),
         });
         let (handle, mut events) = shellf_ssh::start(&runtime, params, sink);
         session.link.set_handle(Some(handle.clone()));
