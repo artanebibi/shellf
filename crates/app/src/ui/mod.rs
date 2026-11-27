@@ -6,6 +6,8 @@ pub mod password_form;
 pub mod root;
 pub mod settings;
 pub mod setup;
+pub mod terminal_font;
+pub mod terminal_view;
 pub mod text_field;
 pub mod theme;
 pub mod unlock;

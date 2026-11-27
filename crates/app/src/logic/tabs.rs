@@ -8,7 +8,9 @@ pub enum TabState {
     Authenticating,
     Connected,
     /// Over; `reason` is one plain sentence (for example "The remote shell ended.").
-    Disconnected { reason: String },
+    Disconnected {
+        reason: String,
+    },
 }
 
 impl TabState {
@@ -82,7 +84,10 @@ mod tests {
     fn labels() {
         assert_eq!(tab_label("deploy", "web-01", 22), "deploy@web-01");
         assert_eq!(tab_label("deploy", "web-01", 2222), "deploy@web-01:2222");
-        assert_eq!(tab_label("root", "2001:db8::1", 2222), "root@[2001:db8::1]:2222");
+        assert_eq!(
+            tab_label("root", "2001:db8::1", 2222),
+            "root@[2001:db8::1]:2222"
+        );
         assert_eq!(tab_label("root", "2001:db8::1", 22), "root@2001:db8::1");
     }
 
@@ -92,10 +97,11 @@ mod tests {
             status_line("a@b", &TabState::Connected, 120, 32),
             "a@b \u{b7} Connected \u{b7} 120\u{d7}32"
         );
-        assert_eq!(status_line("a@b", &TabState::Connecting, 1, 1), "a@b \u{b7} Connecting");
-        let gone = TabState::Disconnected {
-            reason: "x".into(),
-        };
+        assert_eq!(
+            status_line("a@b", &TabState::Connecting, 1, 1),
+            "a@b \u{b7} Connecting"
+        );
+        let gone = TabState::Disconnected { reason: "x".into() };
         assert_eq!(status_line("a@b", &gone, 1, 1), "a@b \u{b7} Disconnected");
         assert!(gone.can_reconnect());
         assert!(!TabState::Connected.can_reconnect());

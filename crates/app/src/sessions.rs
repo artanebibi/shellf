@@ -145,7 +145,12 @@ impl Link {
 
 impl TermHost for Link {
     fn reply(&self, bytes: Vec<u8>) {
-        if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(handle) = self
+            .handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             handle.send(bytes);
         }
     }
@@ -434,7 +439,8 @@ impl SessionManager {
     /// Feeds a short note into a terminal, on the runtime.
     fn note(&self, terminal: &Terminal, text: &'static str) {
         let terminal = terminal.clone();
-        self.runtime.spawn(async move { terminal.feed(text.as_bytes()) });
+        self.runtime
+            .spawn(async move { terminal.feed(text.as_bytes()) });
     }
 
     /// R on a disconnected tab: same parameters, same terminal. Returns true if a
@@ -471,13 +477,10 @@ impl SessionManager {
         }
         session.link.set_handle(None);
         log::info!("session {}: tab closed", session.label);
-        self.active = crate::logic::tabs::active_after_close(
-            active_index,
-            index,
-            self.sessions.len() + 1,
-        )
-        .and_then(|i| self.sessions.get(i))
-        .map(|s| s.id);
+        self.active =
+            crate::logic::tabs::active_after_close(active_index, index, self.sessions.len() + 1)
+                .and_then(|i| self.sessions.get(i))
+                .map(|s| s.id);
     }
 
     /// Keyboard input, paste and mouse reports. Nothing reaches a session while locked.
@@ -615,7 +618,9 @@ impl SessionManager {
                             log::info!("session {}: prompt cancelled (locked)", session.label);
                             drop(prompt);
                         } else {
-                            session.dialogs.push_back((next_dialog, Dialog::Prompt(prompt)));
+                            session
+                                .dialogs
+                                .push_back((next_dialog, Dialog::Prompt(prompt)));
                             used_dialog_id = true;
                         }
                         None
@@ -651,7 +656,11 @@ impl SessionManager {
                         None
                     }
                     Event::Closed(reason) => {
-                        log::info!("session {}: closed ({})", session.label, close_kind(&reason));
+                        log::info!(
+                            "session {}: closed ({})",
+                            session.label,
+                            close_kind(&reason)
+                        );
                         session.state = TabState::Disconnected {
                             reason: reason.to_string(),
                         };

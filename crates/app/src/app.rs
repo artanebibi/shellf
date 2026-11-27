@@ -117,7 +117,16 @@ pub fn run() {
     Application::new().run(move |cx: &mut App| {
         crate::actions::bind_keys(cx);
         let saved = settings.window;
-        let services = Services::new(data_dir, store, settings, stress_tabs);
+        crate::ui::terminal_font::load(cx);
+        let services = match Services::new(data_dir, store, settings, stress_tabs, cx) {
+            Ok(services) => services,
+            Err(err) => {
+                log::error!("cannot start the SSH runtime: {err}");
+                shellf_win::dialog::show_error(APP_NAME, &format!("shellf cannot start: {err}"));
+                cx.quit();
+                return;
+            }
+        };
         if let Err(err) = open_main_window(services, state, saved, cx) {
             log::error!("cannot open the main window: {err}");
             shellf_win::dialog::show_error(

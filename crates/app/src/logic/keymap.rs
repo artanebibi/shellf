@@ -100,14 +100,13 @@ pub fn decide(
     let (Some(base), None) = (chars.next(), chars.next()) else {
         return KeyDecision::Ignore;
     };
-    let typed = key_char
-        .and_then(|t| {
-            let mut c = t.chars();
-            match (c.next(), c.next()) {
-                (Some(ch), None) if !ch.is_control() => Some(ch),
-                _ => None,
-            }
-        });
+    let typed = key_char.and_then(|t| {
+        let mut c = t.chars();
+        match (c.next(), c.next()) {
+            (Some(ch), None) if !ch.is_control() => Some(ch),
+            _ => None,
+        }
+    });
     match (ctrl, alt) {
         // AltGr is Ctrl+Alt on Windows: when it types a character (@, €, {...), that
         // character is what the user wants.
@@ -151,17 +150,38 @@ mod tests {
 
     #[test]
     fn plain_typing_goes_through_text_input() {
-        assert_eq!(d("a", Some("a"), false, false, false), KeyDecision::TextInput);
-        assert_eq!(d("a", Some("A"), true, false, false), KeyDecision::TextInput);
-        assert_eq!(d("space", None, false, false, false), KeyDecision::TextInput);
-        assert_eq!(d("2", Some("\""), true, false, false), KeyDecision::TextInput);
+        assert_eq!(
+            d("a", Some("a"), false, false, false),
+            KeyDecision::TextInput
+        );
+        assert_eq!(
+            d("a", Some("A"), true, false, false),
+            KeyDecision::TextInput
+        );
+        assert_eq!(
+            d("space", None, false, false, false),
+            KeyDecision::TextInput
+        );
+        assert_eq!(
+            d("2", Some("\""), true, false, false),
+            KeyDecision::TextInput
+        );
     }
 
     #[test]
     fn ctrl_keys_reach_the_shell() {
-        assert_eq!(d("c", None, false, true, false), KeyDecision::Encode(TermKey::Char('c'), CTRL));
-        assert_eq!(d("r", None, false, true, false), KeyDecision::Encode(TermKey::Char('r'), CTRL));
-        assert_eq!(d("b", None, false, true, false), KeyDecision::Encode(TermKey::Char('b'), CTRL));
+        assert_eq!(
+            d("c", None, false, true, false),
+            KeyDecision::Encode(TermKey::Char('c'), CTRL)
+        );
+        assert_eq!(
+            d("r", None, false, true, false),
+            KeyDecision::Encode(TermKey::Char('r'), CTRL)
+        );
+        assert_eq!(
+            d("b", None, false, true, false),
+            KeyDecision::Encode(TermKey::Char('b'), CTRL)
+        );
         assert_eq!(
             d("space", None, false, true, false),
             KeyDecision::Encode(TermKey::Char(' '), CTRL)
@@ -187,7 +207,10 @@ mod tests {
 
     #[test]
     fn alt_prefixes() {
-        assert_eq!(d("b", None, false, false, true), KeyDecision::Encode(TermKey::Char('b'), ALT));
+        assert_eq!(
+            d("b", None, false, false, true),
+            KeyDecision::Encode(TermKey::Char('b'), ALT)
+        );
         assert_eq!(
             d("b", None, true, false, true),
             KeyDecision::Encode(
@@ -203,8 +226,14 @@ mod tests {
 
     #[test]
     fn named_keys() {
-        assert_eq!(d("enter", None, false, false, false), KeyDecision::Encode(TermKey::Enter, NONE));
-        assert_eq!(d("f12", None, false, false, false), KeyDecision::Encode(TermKey::F(12), NONE));
+        assert_eq!(
+            d("enter", None, false, false, false),
+            KeyDecision::Encode(TermKey::Enter, NONE)
+        );
+        assert_eq!(
+            d("f12", None, false, false, false),
+            KeyDecision::Encode(TermKey::F(12), NONE)
+        );
         assert_eq!(d("f25", None, false, false, false), KeyDecision::Ignore);
         assert_eq!(
             d("up", None, true, false, false),
@@ -218,6 +247,9 @@ mod tests {
             )
         );
         assert_eq!(d("menu", None, false, false, false), KeyDecision::Ignore);
-        assert_eq!(decide("a", Some("a"), false, false, false, true), KeyDecision::Ignore);
+        assert_eq!(
+            decide("a", Some("a"), false, false, false, true),
+            KeyDecision::Ignore
+        );
     }
 }

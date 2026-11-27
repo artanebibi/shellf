@@ -133,7 +133,11 @@ pub fn ansi_pattern(seed: u64, rows: usize, cols: usize) -> Vec<u8> {
         let mut at = 0;
         for (range, colour) in &row.spans {
             out.extend_from_slice(row.text[at..range.start].as_bytes());
-            let sgr = if colour % 2 == 0 { 31 + colour / 2 } else { 91 + colour / 2 };
+            let sgr = if colour % 2 == 0 {
+                31 + colour / 2
+            } else {
+                91 + colour / 2
+            };
             out.extend_from_slice(format!("\x1b[{sgr}m").as_bytes());
             out.extend_from_slice(row.text[range.clone()].as_bytes());
             out.extend_from_slice(b"\x1b[0m");

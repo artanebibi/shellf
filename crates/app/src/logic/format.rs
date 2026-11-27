@@ -55,9 +55,7 @@ pub fn date_from_unix_ms(ms: u64) -> String {
     if ms == 0 {
         return "unknown".to_string();
     }
-    let t = super::time::utc_parts(
-        std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms),
-    );
+    let t = super::time::utc_parts(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
     format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
 }
 

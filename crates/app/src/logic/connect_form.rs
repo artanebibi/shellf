@@ -44,7 +44,11 @@ pub fn check(host: &str, port: &str, user: &str) -> Result<FormTarget, FormError
         "" => 22,
         text => match text.parse::<u16>() {
             Ok(p) if p > 0 => p,
-            _ => return Err(FormError::Port("The port must be a number from 1 to 65535.".into())),
+            _ => {
+                return Err(FormError::Port(
+                    "The port must be a number from 1 to 65535.".into(),
+                ));
+            }
         },
     };
     let user = user.trim();
@@ -81,7 +85,10 @@ mod tests {
     #[test]
     fn good_forms() {
         let t = check(" web-01 ", "", "deploy").expect("valid");
-        assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("web-01", 22, "deploy"));
+        assert_eq!(
+            (t.host.as_str(), t.port, t.user.as_str()),
+            ("web-01", 22, "deploy")
+        );
         let t = check("[2001:db8::1]", "2222", "root").expect("valid");
         assert_eq!((t.host.as_str(), t.port), ("2001:db8::1", 2222));
     }
@@ -90,7 +97,10 @@ mod tests {
     fn bad_forms() {
         assert!(matches!(check("", "22", "u"), Err(FormError::Host(_))));
         assert!(matches!(check("a@b", "22", "u"), Err(FormError::Host(_))));
-        assert!(matches!(check("bad host", "22", "u"), Err(FormError::Host(_))));
+        assert!(matches!(
+            check("bad host", "22", "u"),
+            Err(FormError::Host(_))
+        ));
         assert!(matches!(check("h", "0", "u"), Err(FormError::Port(_))));
         assert!(matches!(check("h", "70000", "u"), Err(FormError::Port(_))));
         assert!(matches!(check("h", "x", "u"), Err(FormError::Port(_))));
@@ -100,7 +110,10 @@ mod tests {
 
     #[test]
     fn sentences() {
-        assert_eq!(sentence("the port must be a number"), "The port must be a number.");
+        assert_eq!(
+            sentence("the port must be a number"),
+            "The port must be a number."
+        );
         assert_eq!(sentence("Done."), "Done.");
         assert_eq!(sentence(""), "");
     }

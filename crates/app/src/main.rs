@@ -13,6 +13,8 @@ mod logger;
 #[cfg(windows)]
 mod services;
 #[cfg(windows)]
+mod sessions;
+#[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]

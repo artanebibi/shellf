@@ -22,6 +22,30 @@ actions!(
         FocusNext,
         /// Move focus to the previous field (Shift+Tab).
         FocusPrev,
+        /// Open the connect form (Ctrl+Shift+N).
+        NewSession,
+        /// Focus the quick connect box (Ctrl+Shift+K).
+        FocusQuickConnect,
+        /// Close the active tab (Ctrl+Shift+W).
+        CloseTab,
+        /// Close a dialog or overlay in the workspace (Esc).
+        CloseOverlay,
+    ]
+);
+
+actions!(
+    terminal,
+    [
+        /// Tab and Shift+Tab go to the shell while the terminal has focus.
+        SendTab,
+        SendBackTab,
+        /// Ctrl+Shift+C.
+        CopySelection,
+        /// Ctrl+Shift+V.
+        PasteClipboard,
+        /// Ctrl+= and Ctrl+-.
+        ZoomIn,
+        ZoomOut,
     ]
 );
 
@@ -36,6 +60,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
         KeyBinding::new("ctrl-shift-tab", PrevTab, Some("Workspace")),
         KeyBinding::new("escape", CloseSettings, Some("Settings")),
+        KeyBinding::new("ctrl-shift-n", NewSession, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-k", FocusQuickConnect, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-w", CloseTab, Some("Workspace")),
+        KeyBinding::new("escape", CloseOverlay, Some("Overlay")),
+        KeyBinding::new("tab", SendTab, Some("Terminal")),
+        KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-v", PasteClipboard, Some("Terminal")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("Terminal")),
+        KeyBinding::new("ctrl-+", ZoomIn, Some("Terminal")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("Terminal")),
     ]);
     crate::ui::text_field::bind_keys(cx);
 }

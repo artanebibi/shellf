@@ -9,14 +9,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui::{App, AppContext as _, Task};
+use futures::StreamExt as _;
+use gpui::{App, AppContext as _, Entity, Task};
+use shellf_core::KnownHost;
 use shellf_core::paths::DataDir;
 use shellf_core::settings::Settings;
 use shellf_vault::{UnlockGuard, UnlockedVault, VaultStore, VaultWriter};
 
 use crate::logic::gate::AttemptGate;
 use crate::logic::sequencer::Sequencer;
-use crate::logic::slot::Slot;
+use crate::logic::slot::{Generation, Slot};
+use crate::sessions::{SessionId, SessionManager, Target, UiMsg};
+
+/// Views observe this entity; it is notified whenever any session changed (new output,
+/// status, prompts). Carries no data.
+pub struct SessionsChanged;
 
 /// Everything the views share.
 pub struct Services {
@@ -42,6 +49,14 @@ pub struct Services {
     pub stress_tabs: Option<usize>,
     settings_saves: Arc<Sequencer>,
     guard_saves: Arc<Sequencer>,
+    /// The tokio runtime for SSH sessions (2 named worker threads).
+    runtime: tokio::runtime::Runtime,
+    /// Every session; survives locks (decision 044).
+    pub sessions: RefCell<SessionManager>,
+    /// Notified when sessions change.
+    pub sessions_changed: Entity<SessionsChanged>,
+    /// The generation of the unlocked vault while unlocked, for saving known hosts.
+    unlocked: Cell<Option<Generation>>,
 }
 
 impl Services {
@@ -50,9 +65,18 @@ impl Services {
         store: VaultStore,
         settings: Settings,
         stress_tabs: Option<usize>,
-    ) -> Rc<Self> {
+        cx: &mut App,
+    ) -> anyhow::Result<Rc<Self>> {
         let writer = VaultWriter::spawn(store.clone());
-        Rc::new(Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("shellf-ssh")
+            .enable_all()
+            .build()?;
+        let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
+        let sessions = RefCell::new(SessionManager::new(runtime.handle().clone(), ui_tx));
+        let sessions_changed = cx.new(|_| SessionsChanged);
+        let services = Rc::new(Self {
             data_dir,
             store,
             writer,
@@ -65,6 +89,212 @@ impl Services {
             stress_tabs,
             settings_saves: Arc::new(Sequencer::new()),
             guard_saves: Arc::new(Sequencer::new()),
+            runtime,
+            sessions,
+            sessions_changed,
+            unlocked: Cell::new(None),
+        });
+        services.clone().start_pump(ui_rx, cx);
+        Ok(services)
+    }
+
+    /// The one UI-thread task that applies session messages. It drains everything queued,
+    /// then notifies the views once (wake-ups are coalesced).
+    fn start_pump(
+        self: Rc<Self>,
+        mut rx: futures::channel::mpsc::UnboundedReceiver<UiMsg>,
+        cx: &mut App,
+    ) {
+        cx.spawn(async move |cx| {
+            while let Some(first) = rx.next().await {
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    batch.push(more);
+                }
+                let applied = cx.update(|cx| {
+                    let mut trusted = Vec::new();
+                    {
+                        let mut sessions = self.sessions.borrow_mut();
+                        for message in batch {
+                            trusted.extend(sessions.apply(message));
+                        }
+                    }
+                    for known in trusted {
+                        self.save_known_host(known, cx);
+                    }
+                    self.notify_sessions(cx);
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Tells the views that sessions changed.
+    pub fn notify_sessions(&self, cx: &mut App) {
+        self.sessions_changed.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Terminal options from the settings.
+    pub fn term_config(&self) -> shellf_term::TermConfig {
+        let settings = self.settings.borrow();
+        shellf_term::TermConfig {
+            scrollback_lines: settings.terminal.scrollback_lines() as usize,
+            palette: shellf_term::Palette::campbell(),
+        }
+    }
+
+    /// The vault was unlocked (generation `generation`): sessions take input again.
+    pub fn on_unlock(&self, generation: Generation) {
+        self.unlocked.set(Some(generation));
+        self.sessions.borrow_mut().unlock();
+    }
+
+    /// The app locks: no input reaches sessions, open prompts are cancelled, and with
+    /// "Disconnect SSH sessions when shellf locks" every session is closed.
+    pub fn on_lock(&self, cx: &mut App) {
+        self.unlocked.set(None);
+        let disconnect = self.settings.borrow().disconnect_on_lock;
+        self.sessions.borrow_mut().lock(disconnect);
+        self.notify_sessions(cx);
+    }
+
+    /// A copy of the vault's known hosts, read on a background thread.
+    pub fn known_hosts(&self, cx: &App) -> Task<Option<Vec<KnownHost>>> {
+        let slot = self.vault.clone();
+        let generation = self.unlocked.get();
+        cx.background_spawn(async move { slot.with(generation?, |v| v.data().known_hosts.clone()) })
+    }
+
+    /// Opens a tab and connects (quick connect or the connect form).
+    pub fn connect(self: &Rc<Self>, target: Target, cx: &mut App) {
+        let id = self.sessions.borrow_mut().open(target, self.term_config());
+        self.notify_sessions(cx);
+        self.start_session(id, cx);
+    }
+
+    /// R on a disconnected tab: reconnect with the same parameters.
+    pub fn reconnect(self: &Rc<Self>, id: SessionId, cx: &mut App) {
+        if self.sessions.borrow_mut().prepare_reconnect(id) {
+            self.notify_sessions(cx);
+            self.start_session(id, cx);
+        }
+    }
+
+    fn start_session(self: &Rc<Self>, id: SessionId, cx: &mut App) {
+        let snapshot = self.known_hosts(cx);
+        let services = self.clone();
+        cx.spawn(async move |cx| {
+            let Some(known_hosts) = snapshot.await else {
+                log::warn!("session s{id}: not started, the vault is locked");
+                return;
+            };
+            let _ = cx.update(|cx| {
+                services.sessions.borrow_mut().start(id, known_hosts);
+                services.notify_sessions(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `--stress-tabs N`: local demo terminals fed with a colourful test pattern.
+    pub fn open_demo_tabs(&self, count: usize, cx: &mut App) {
+        {
+            let mut sessions = self.sessions.borrow_mut();
+            for n in 1..=count {
+                let pattern = crate::logic::stress::ansi_pattern(n as u64, 50, 160);
+                sessions.open_demo(format!("Test tab {n}"), self.term_config(), pattern);
+            }
+        }
+        log::info!("GPU stress mode: {count} demo terminals");
+        self.notify_sessions(cx);
+    }
+
+    /// Saves a host key the user trusted (Event::NewHostKey) in the vault.
+    fn save_known_host(self: &Rc<Self>, known: KnownHost, cx: &mut App) {
+        let Some(generation) = self.unlocked.get() else {
+            log::warn!("a trusted host key could not be saved: the vault is locked");
+            return;
+        };
+        self.edit_known_hosts(
+            generation,
+            move |hosts| {
+                hosts.retain(|k| {
+                    !(k.host.eq_ignore_ascii_case(&known.host)
+                        && k.port == known.port
+                        && k.key_type == known.key_type)
+                });
+                hosts.push(known);
+            },
+            cx,
+        )
+        .detach();
+    }
+
+    /// Removes one known host (Settings → Known hosts). Resolves to `Err` with plain words.
+    pub fn remove_known_host(
+        self: &Rc<Self>,
+        host: String,
+        port: u16,
+        key_type: String,
+        public_key: String,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let Some(generation) = self.unlocked.get() else {
+            return Task::ready(Err("The vault is locked.".to_string()));
+        };
+        self.edit_known_hosts(
+            generation,
+            move |hosts| {
+                hosts.retain(|k| {
+                    !(k.host == host
+                        && k.port == port
+                        && k.key_type == key_type
+                        && k.public_key == public_key)
+                })
+            },
+            cx,
+        )
+    }
+
+    /// Changes the known hosts list, seals in the background and saves (`KeepPrevious`).
+    fn edit_known_hosts(
+        self: &Rc<Self>,
+        generation: Generation,
+        edit: impl FnOnce(&mut Vec<KnownHost>) + Send + 'static,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let services = self.clone();
+        let slot = self.vault.clone();
+        cx.spawn(async move |cx| {
+            let sealed = cx
+                .background_spawn(async move {
+                    slot.with(generation, |v| {
+                        edit(&mut v.data_mut().known_hosts);
+                        v.seal()
+                    })
+                })
+                .await;
+            let result = match sealed {
+                None => Err("The vault is locked.".to_string()),
+                Some(Err(err)) => Err(crate::ui::plain_vault_error(&err)),
+                Some(Ok(sealed)) => match services
+                    .writer
+                    .save(sealed, shellf_vault::BackupPolicy::KeepPrevious)
+                    .await
+                {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(err)) => Err(crate::ui::plain_vault_error(&err)),
+                    Err(_) => Err("The vault writer stopped.".to_string()),
+                },
+            };
+            match &result {
+                Ok(()) => log::info!("known hosts saved"),
+                Err(err) => log::error!("could not save the known hosts: {err}"),
+            }
+            result
         })
     }
 
