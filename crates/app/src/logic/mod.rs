@@ -4,12 +4,16 @@
 //! compiled for the tests only, which is why unused-code warnings are silenced there.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod connect_form;
 pub mod format;
 pub mod gate;
+pub mod keymap;
 pub mod logfile;
 pub mod sequencer;
 pub mod slot;
 pub mod stress;
+pub mod tabs;
+pub mod term_geometry;
 pub mod text_buffer;
 pub mod time;
 pub mod window;

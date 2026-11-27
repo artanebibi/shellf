@@ -50,6 +50,17 @@ pub fn strength_fraction(score: u8) -> f32 {
     f32::from(score.min(4) + 1) / 5.0
 }
 
+/// A date as `2026-11-27` (UTC) from milliseconds since the Unix epoch; "unknown" for 0.
+pub fn date_from_unix_ms(ms: u64) -> String {
+    if ms == 0 {
+        return "unknown".to_string();
+    }
+    let t = super::time::utc_parts(
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms),
+    );
+    format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
+}
+
 /// Elapsed time in whole milliseconds.
 pub fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
@@ -102,6 +113,12 @@ mod tests {
         assert!((strength_fraction(0) - 0.2).abs() < 1e-6);
         assert!((strength_fraction(4) - 1.0).abs() < 1e-6);
         assert!((strength_fraction(9) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date_from_unix_ms(0), "unknown");
+        assert_eq!(date_from_unix_ms(1_795_787_109_000), "2026-11-27");
     }
 
     #[test]
