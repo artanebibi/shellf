@@ -227,7 +227,11 @@ fn simple_selection_both_directions() {
     t.start_selection(p(0, 0), SelectionKind::Simple);
     assert_eq!(t.selected_text(), None, "a click alone selects nothing");
     t.extend_selection(p(0, 0));
-    assert_eq!(t.selected_text(), None, "nor a drag that stays in the first cell");
+    assert_eq!(
+        t.selected_text(),
+        None,
+        "nor a drag that stays in the first cell"
+    );
     t.extend_selection(p(4, 0));
     assert_eq!(t.selected_text().as_deref(), Some("hello"));
     t.start_selection(p(10, 0), SelectionKind::Simple);
@@ -435,7 +439,10 @@ fn title_reset_is_reported_as_none() {
     assert_eq!(*host.titles.lock().unwrap(), [Some("tmp".to_owned()), None]);
     // Within one chunk only the last title is reported.
     t.feed(b"\x1b]2;a\x07\x1b]2;b\x07");
-    assert_eq!(host.titles.lock().unwrap().last().cloned(), Some(Some("b".to_owned())));
+    assert_eq!(
+        host.titles.lock().unwrap().last().cloned(),
+        Some(Some("b".to_owned()))
+    );
     assert_eq!(host.titles.lock().unwrap().len(), 3);
 }
 
