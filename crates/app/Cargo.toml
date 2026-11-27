@@ -26,8 +26,11 @@ anyhow.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+shellf-ssh.workspace = true
+shellf-term.workspace = true
 shellf-vault.workspace = true
 shellf-win.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

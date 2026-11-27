@@ -83,6 +83,7 @@ fn data() -> VaultData {
             port: 22,
             key_type: "ssh-ed25519".into(),
             public_key: "AAAAC3NzaC1lZDI1NTE5AAAAIKnownHostKeyZebu".into(),
+            added_unix_ms: 0,
         }],
     }
 }

@@ -3,7 +3,29 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M0 Foundation and vault
+## Current milestone: M1 First SSH session
+
+**Started 27 Nov 2026** (the owner moved on before finishing the M0 Windows tests; those
+boxes stay open below).
+
+### Plan
+
+| # | Task | Crate / files | Owner | Status |
+| --- | --- | --- | --- | --- |
+| M1.1 | Plan, decisions 042–044, core additions (terminal settings, disconnect on lock, quick connect parser, known-host date), `ssh` and `term` contracts, workspace wiring | root, `crates/core`, `crates/ssh`, `crates/term` | lead | done |
+| M1.2 | SSH sessions: connect, host-key check, password / key / agent (Windows OpenSSH agent, Pageant) / keyboard-interactive / auto auth, PTY, resize, keepalive, legacy switch; integration tests against real OpenSSH; test server script; Linux CI job | `crates/ssh`, `scripts/`, `.github/` | ssh worker | in progress |
+| M1.3 | Terminal: alacritty_terminal wrapper, frames, scrollback, selection, search, URLs, input encoding (keys, mouse, paste, focus), Campbell palette; replay tests with vim/htop/tmux/mc output; throughput test | `crates/term` | term worker | in progress |
+| M1.4 | App: tokio runtime, session manager (survives lock), tabs, terminal view, quick connect and connect form, prompts (host key, password, passphrase, 2FA), known hosts in the vault and Settings, terminal settings, copy/paste, zoom, bundled font | `crates/app`, `assets/fonts` | app worker | in progress |
+| M1.5 | Integration, fresh milestone review, SSH security review, tester run, test exe, owner test list | all | lead, reviewers, tester | pending |
+
+### Acceptance criteria (Roadmap "Done when")
+
+- [ ] vim, htop, tmux and mc render correctly (replay tests here; owner checks on Windows)
+- [ ] `cat` of a 100 MB file keeps the UI responsive (throughput tests here; owner checks on Windows)
+- [ ] Integration tests pass against a real OpenSSH server
+- [ ] Password, key, agent and keyboard-interactive auth; PTY; terminal view (F3); resize; host-key prompt with known hosts in the vault
+
+## Previous milestone: M0 Foundation and vault (waiting for the owner's Windows test)
 
 **Status:** built, reviewed and fixed. Everything that can be checked on the Linux dev box
 passes. A ready-to-run test `shellf.exe` is made on Linux (decisions 039–041: run-time

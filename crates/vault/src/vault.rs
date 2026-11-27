@@ -460,6 +460,7 @@ pub(crate) mod tests {
                 port: 2222,
                 key_type: "ssh-ed25519".into(),
                 public_key: "AAAAC3NzaC1lZDI1NTE5".into(),
+                added_unix_ms: 0,
             }],
         }
     }

@@ -5,6 +5,7 @@
 
 pub mod model;
 pub mod paths;
+pub mod quick_connect;
 pub mod secret;
 pub mod settings;
 

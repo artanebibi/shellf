@@ -27,6 +27,11 @@ pub struct Settings {
     pub auto_lock_minutes: u32,
     /// Main window size from the last run, if known.
     pub window: Option<WindowSize>,
+    /// Terminal options (spec F3).
+    pub terminal: TerminalSettings,
+    /// Close every SSH session when shellf locks. Off by default: sessions keep running
+    /// while locked (spec F9 "Auto-lock").
+    pub disconnect_on_lock: bool,
 }
 
 impl Default for Settings {
@@ -34,7 +39,65 @@ impl Default for Settings {
         Self {
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             window: None,
+            terminal: TerminalSettings::default(),
+            disconnect_on_lock: false,
         }
+    }
+}
+
+/// Terminal font size in points used when the user has not chosen one.
+pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+/// Smallest and largest terminal font size (zoom limits).
+pub const FONT_SIZE_RANGE: (f32, f32) = (6.0, 48.0);
+/// Scrollback lines used when the user has not chosen a number (spec F3).
+pub const DEFAULT_SCROLLBACK_LINES: u32 = 10_000;
+/// The most scrollback lines allowed per terminal (memory budget, spec "Performance").
+pub const MAX_SCROLLBACK_LINES: u32 = 100_000;
+
+/// Terminal options (spec F3 and F2 "Keys"). No machine data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// Font size in points; Ctrl+= / Ctrl+- / Ctrl+scroll change it.
+    pub font_size: f32,
+    /// Lines kept above the visible screen.
+    pub scrollback_lines: u32,
+    /// Copy text as soon as it is selected.
+    pub copy_on_select: bool,
+    /// Right-click copies the selection, or pastes when nothing is selected.
+    pub right_click_paste: bool,
+    /// Ask before pasting text with more than one line.
+    pub confirm_multiline_paste: bool,
+    /// Backspace sends Ctrl+H (`^H`) instead of DEL (`^?`).
+    pub backspace_sends_ctrl_h: bool,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            font_size: DEFAULT_FONT_SIZE,
+            scrollback_lines: DEFAULT_SCROLLBACK_LINES,
+            copy_on_select: false,
+            right_click_paste: true,
+            confirm_multiline_paste: true,
+            backspace_sends_ctrl_h: false,
+        }
+    }
+}
+
+impl TerminalSettings {
+    /// The font size, kept within [`FONT_SIZE_RANGE`] whatever the file says.
+    pub fn font_size(&self) -> f32 {
+        if self.font_size.is_finite() {
+            self.font_size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1)
+        } else {
+            DEFAULT_FONT_SIZE
+        }
+    }
+
+    /// The scrollback length, at most [`MAX_SCROLLBACK_LINES`].
+    pub fn scrollback_lines(&self) -> u32 {
+        self.scrollback_lines.min(MAX_SCROLLBACK_LINES)
     }
 }
 
@@ -128,6 +191,15 @@ mod tests {
                 height: 760.0,
                 maximized: false,
             }),
+            terminal: TerminalSettings {
+                font_size: 15.5,
+                scrollback_lines: 2_000,
+                copy_on_select: true,
+                right_click_paste: false,
+                confirm_multiline_paste: false,
+                backspace_sends_ctrl_h: true,
+            },
+            disconnect_on_lock: true,
         };
         assert_eq!(
             Settings::from_toml(&settings.to_toml()).expect("parse"),
@@ -149,10 +221,35 @@ mod tests {
         );
         let settings = Settings {
             auto_lock_minutes: 30,
-            window: None,
+            ..Settings::default()
         };
         settings.save(&path).expect("save");
         assert_eq!(Settings::load(&path).expect("load"), settings);
         assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn terminal_defaults_and_limits() {
+        let terminal = TerminalSettings::default();
+        assert_eq!(terminal.font_size(), 13.0);
+        assert_eq!(terminal.scrollback_lines(), 10_000);
+        assert!(terminal.right_click_paste && terminal.confirm_multiline_paste);
+        assert!(!terminal.copy_on_select && !terminal.backspace_sends_ctrl_h);
+        let silly = TerminalSettings {
+            font_size: 900.0,
+            scrollback_lines: u32::MAX,
+            ..TerminalSettings::default()
+        };
+        assert_eq!(silly.font_size(), 48.0);
+        assert_eq!(silly.scrollback_lines(), MAX_SCROLLBACK_LINES);
+        let nan = TerminalSettings {
+            font_size: f32::NAN,
+            ..TerminalSettings::default()
+        };
+        assert_eq!(nan.font_size(), DEFAULT_FONT_SIZE);
+        // An M0 settings file (no terminal table) still loads with the defaults.
+        let old = Settings::from_toml("auto_lock_minutes = 5\n").expect("parse");
+        assert_eq!(old.terminal, TerminalSettings::default());
+        assert!(!old.disconnect_on_lock);
     }
 }

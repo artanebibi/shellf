@@ -1,0 +1,15 @@
+[package]
+name = "shellf-term"
+description = "shellf terminal emulation for one session (alacritty_terminal): grid, scrollback, input encoding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

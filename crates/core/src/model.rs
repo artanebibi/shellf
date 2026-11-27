@@ -322,6 +322,9 @@ pub struct KnownHost {
     pub key_type: String,
     /// The public key, base64 encoded as in `known_hosts`.
     pub public_key: String,
+    /// When the user trusted this key, in milliseconds since the Unix epoch (0 if unknown).
+    #[serde(default)]
+    pub added_unix_ms: u64,
 }
 
 impl fmt::Debug for KnownHost {
@@ -373,6 +376,7 @@ mod tests {
             port: 22,
             key_type: "ssh-ed25519".into(),
             public_key: "AAAAC3NzaC1lZDI1NTE5AAAAIExample".into(),
+            added_unix_ms: 1_795_780_000_000,
         };
         VaultData {
             folders: vec![folder],
