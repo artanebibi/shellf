@@ -125,6 +125,32 @@ pub fn generate_grid(seed: u64, rows: usize, cols: usize) -> Vec<GridRow> {
         .collect()
 }
 
+/// The same placeholder text as terminal output: SGR colours (palette 31..37 and bright),
+/// CRLF line ends, starting with clear-screen. Fed to local demo terminals in stress mode.
+pub fn ansi_pattern(seed: u64, rows: usize, cols: usize) -> Vec<u8> {
+    let mut out = b"\x1b[2J\x1b[H".to_vec();
+    for (i, row) in generate_grid(seed, rows, cols).iter().enumerate() {
+        let mut at = 0;
+        for (range, colour) in &row.spans {
+            out.extend_from_slice(&row.text.as_bytes()[at..range.start]);
+            let sgr = if colour % 2 == 0 {
+                31 + colour / 2
+            } else {
+                91 + colour / 2
+            };
+            out.extend_from_slice(format!("\x1b[{sgr}m").as_bytes());
+            out.extend_from_slice(&row.text.as_bytes()[range.clone()]);
+            out.extend_from_slice(b"\x1b[0m");
+            at = range.end;
+        }
+        out.extend_from_slice(&row.text.as_bytes()[at..]);
+        if i + 1 < rows {
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+    out
+}
+
 struct XorShift(u64);
 
 impl XorShift {
@@ -171,6 +197,15 @@ mod tests {
         assert_eq!(cycle_index(1, 3, false), 0);
         assert_eq!(cycle_index(0, 0, true), 0);
         assert_eq!(cycle_index(9, 3, true), 0);
+    }
+
+    #[test]
+    fn ansi_pattern_is_coloured_text() {
+        let bytes = ansi_pattern(3, 4, 40);
+        let text = String::from_utf8(bytes).expect("ascii");
+        assert!(text.starts_with("\x1b[2J\x1b[H"));
+        assert_eq!(text.matches("\r\n").count(), 3);
+        assert!(text.contains("\x1b[0m"));
     }
 
     #[test]

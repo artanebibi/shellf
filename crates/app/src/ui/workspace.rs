@@ -1,67 +1,40 @@
-//! The unlocked main window: the six empty regions of spec "UI layout", the settings
-//! overlay and, with `--stress-tabs N`, placeholder terminal tabs for GPU measurements.
+//! The unlocked main window (spec "UI layout"): toolbar with quick connect, sessions
+//! sidebar, tab bar, terminal area, file panel and status bar, plus the settings panel,
+//! the connect form and session prompts as overlays.
 //!
 //! This view exists only while the vault is unlocked; locking drops it with all its state.
+//! The SSH sessions themselves live in `Services` and survive the lock (decision 044).
 
-use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    SharedString, StyledText, Subscription, Window, div, prelude::*, px,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
+use shellf_core::quick_connect;
 use shellf_vault::BackupPolicy;
 
+use super::connect_form::{ConnectForm, ConnectFormEvent};
+use super::prompt::PromptView;
 use super::settings::{SettingsEvent, SettingsView};
+use super::terminal_view::TerminalView;
+use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, disabled_field, tooltip};
-use crate::actions::{NextTab, PrevTab, ToggleFilePanel, ToggleSidebar};
+use super::widgets::{ButtonKind, button, disabled_field, error_text, tooltip};
+use crate::actions::{
+    CloseTab, FocusQuickConnect, NewSession, NextTab, PrevTab, ToggleFilePanel, ToggleSidebar,
+};
+use crate::logic::connect_form::sentence;
 use crate::logic::format::auto_lock_status;
 use crate::logic::slot::Generation;
-use crate::logic::stress::{GRID_COLS, GRID_ROWS, cycle_index, generate_grid};
+use crate::logic::tabs::{TabState, status_line, tab_count};
 use crate::services::Services;
+use crate::sessions::{AuthChoice, Target};
 
 const LATER: &str = "Coming in a later version";
 
 /// The workspace asks the root view to lock.
 pub struct LockRequested;
-
-/// One row of placeholder text with its coloured spans.
-type StressRow = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
-
-/// One placeholder tab of the GPU stress mode.
-struct StressTab {
-    title: SharedString,
-    rows: Vec<StressRow>,
-}
-
-impl StressTab {
-    fn new(number: usize) -> Self {
-        let rows = generate_grid(number as u64, GRID_ROWS, GRID_COLS)
-            .into_iter()
-            .map(|row| {
-                let spans = row
-                    .spans
-                    .into_iter()
-                    .map(|(range, colour)| {
-                        (
-                            range,
-                            HighlightStyle {
-                                color: Some(theme::terminal_palette(colour).into()),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect();
-                (SharedString::from(row.text), spans)
-            })
-            .collect();
-        Self {
-            title: format!("Test tab {number}").into(),
-            rows,
-        }
-    }
-}
 
 pub struct WorkspaceView {
     services: Rc<Services>,
@@ -71,9 +44,13 @@ pub struct WorkspaceView {
     settings: Option<Entity<SettingsView>>,
     show_sidebar: bool,
     show_files: bool,
-    tabs: Vec<StressTab>,
-    active_tab: usize,
+    terminal: Entity<TerminalView>,
+    quick_connect: Entity<TextField>,
+    quick_error: Option<SharedString>,
+    connect_form: Option<Entity<ConnectForm>>,
+    prompt: Option<Entity<PromptView>>,
     _subscriptions: Vec<Subscription>,
+    _overlay_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<LockRequested> for WorkspaceView {}
@@ -89,14 +66,39 @@ impl WorkspaceView {
         services: Rc<Services>,
         generation: Generation,
         from_backup: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tabs = services
-            .stress_tabs
-            .map(|n| (1..=n).map(StressTab::new).collect())
-            .unwrap_or_default();
+        let terminal = {
+            let services = services.clone();
+            cx.new(|cx| TerminalView::new(services, window, cx))
+        };
+        let quick_connect = cx.new(|cx| TextField::new(cx, "user@host:port", false, 1));
+        let subscriptions = vec![
+            cx.observe(&services.sessions_changed, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &quick_connect,
+                window,
+                |this, _, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submitted => this.quick_connect(window, cx),
+                    TextFieldEvent::Changed => {
+                        if this.quick_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                },
+            ),
+        ];
         if let Some(n) = services.stress_tabs {
-            log::info!("GPU stress mode: {n} placeholder tabs");
+            let has_demo = services
+                .sessions
+                .borrow()
+                .sessions()
+                .iter()
+                .any(|s| s.target.is_none());
+            if !has_demo {
+                services.open_demo_tabs(n, cx);
+            }
         }
         let mut this = Self {
             services,
@@ -106,9 +108,13 @@ impl WorkspaceView {
             settings: None,
             show_sidebar: true,
             show_files: true,
-            tabs,
-            active_tab: 0,
-            _subscriptions: Vec::new(),
+            terminal,
+            quick_connect,
+            quick_error: None,
+            connect_form: None,
+            prompt: None,
+            _subscriptions: subscriptions,
+            _overlay_subscription: None,
         };
         if from_backup {
             this.notice = Some(
@@ -119,6 +125,16 @@ impl WorkspaceView {
             this.resave_after_backup(cx);
         }
         this
+    }
+
+    /// Where keyboard focus goes when the workspace opens: the terminal if a session is
+    /// open, else the workspace itself (so the shortcuts work).
+    pub fn initial_focus(&self, window: &mut Window, cx: &gpui::App) {
+        if self.services.sessions.borrow().active().is_some() {
+            self.terminal.read(cx).focus(window);
+        } else {
+            window.focus(&self.focus_handle);
+        }
     }
 
     /// Decision 014: after opening the backup, save at once so both files hold good data.
@@ -174,12 +190,19 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Wipes secrets held by child views (the settings panel) before the workspace goes.
+    /// Wipes secrets held by child views before the workspace goes (on lock).
     pub fn wipe(&mut self, cx: &mut Context<Self>) {
         if let Some(settings) = self.settings.take() {
             settings.update(cx, |s, cx| s.wipe(cx));
         }
-        self._subscriptions.clear();
+        if let Some(form) = self.connect_form.take() {
+            form.update(cx, |f, cx| f.wipe(cx));
+        }
+        if let Some(prompt) = self.prompt.take() {
+            prompt.update(cx, |p, cx| p.wipe(cx));
+        }
+        self.quick_connect.update(cx, |f, cx| f.clear(cx));
+        self._overlay_subscription = None;
     }
 
     fn open_settings(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,7 +212,7 @@ impl WorkspaceView {
         let services = self.services.clone();
         let generation = self.generation;
         let settings = cx.new(|cx| SettingsView::new(services, generation, window, cx));
-        self._subscriptions.push(cx.subscribe_in(
+        self._overlay_subscription = Some(cx.subscribe_in(
             &settings,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
@@ -203,8 +226,11 @@ impl WorkspaceView {
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.wipe(cx);
-        window.focus(&self.focus_handle);
+        if let Some(settings) = self.settings.take() {
+            settings.update(cx, |s, cx| s.wipe(cx));
+        }
+        self._overlay_subscription = None;
+        self.initial_focus(window, cx);
         cx.notify();
     }
 
@@ -218,14 +244,139 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.active_tab = cycle_index(self.active_tab, self.tabs.len(), true);
+    fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.services.sessions.borrow_mut().cycle(true);
+        self.terminal.read(cx).focus(window);
         cx.notify();
     }
 
-    fn prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.active_tab = cycle_index(self.active_tab, self.tabs.len(), false);
+    fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.services.sessions.borrow_mut().cycle(false);
+        self.terminal.read(cx).focus(window);
         cx.notify();
+    }
+
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.services.sessions.borrow().active_id();
+        if let Some(id) = active {
+            self.services.sessions.borrow_mut().close_tab(id);
+            self.services.notify_sessions(cx);
+        }
+        self.initial_focus(window, cx);
+    }
+
+    fn focus_quick_connect(
+        &mut self,
+        _: &FocusQuickConnect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_connect.read(cx).focus(window);
+    }
+
+    fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_connect_form(None, window, cx);
+    }
+
+    fn open_connect_form(
+        &mut self,
+        prefill: Option<(String, u16)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.is_some() {
+            return;
+        }
+        if let Some(old) = self.connect_form.take() {
+            old.update(cx, |f, cx| f.wipe(cx));
+        }
+        let form = cx.new(|cx| ConnectForm::new(prefill, window, cx));
+        self._overlay_subscription = Some(cx.subscribe_in(
+            &form,
+            window,
+            |this, form, event: &ConnectFormEvent, window, cx| {
+                match event {
+                    ConnectFormEvent::Connect(target) => {
+                        this.services.connect(target.clone(), cx);
+                    }
+                    ConnectFormEvent::Cancel => {}
+                }
+                form.update(cx, |f, cx| f.wipe(cx));
+                this.connect_form = None;
+                this._overlay_subscription = None;
+                this.initial_focus(window, cx);
+                cx.notify();
+            },
+        ));
+        self.connect_form = Some(form);
+        cx.notify();
+    }
+
+    /// Enter in the quick connect box (spec F1).
+    fn quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parsed = quick_connect::parse(self.quick_connect.read(cx).text());
+        match parsed {
+            Err(err) => {
+                self.quick_error = Some(sentence(&err.to_string()).into());
+                cx.notify();
+            }
+            Ok(target) => {
+                self.quick_connect.update(cx, |f, cx| f.clear(cx));
+                self.quick_error = None;
+                match target.user {
+                    // No user typed: ask for it in the connect form.
+                    None => self.open_connect_form(Some((target.host, target.port)), window, cx),
+                    Some(user) => {
+                        self.services.connect(
+                            Target {
+                                host: target.host,
+                                port: target.port,
+                                user,
+                                auth: AuthChoice::Auto,
+                                allow_legacy: false,
+                            },
+                            cx,
+                        );
+                        self.terminal.read(cx).focus(window);
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Shows the first queued question of the active session, if any.
+    fn sync_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() || self.connect_form.is_some() {
+            return;
+        }
+        let front = {
+            let sessions = self.services.sessions.borrow();
+            sessions
+                .active()
+                .and_then(|s| s.front_dialog().map(|(d, info)| (s.id, d, info)))
+        };
+        match front {
+            Some((session, dialog, info)) => {
+                let current = self
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|p| p.read(cx).shows(session, dialog));
+                if !current {
+                    let services = self.services.clone();
+                    self.prompt =
+                        Some(cx.new(|cx| {
+                            PromptView::new(services, session, dialog, info, window, cx)
+                        }));
+                }
+            }
+            None => {
+                if let Some(old) = self.prompt.take() {
+                    old.update(cx, |p, cx| p.wipe(cx));
+                    self.terminal.read(cx).focus(window);
+                }
+            }
+        }
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -247,7 +398,18 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(later("tb-new", "New"))
+                    .child(
+                        button(
+                            "tb-new",
+                            "New",
+                            ButtonKind::Normal,
+                            true,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_connect_form(None, window, cx)
+                            }),
+                        )
+                        .tooltip(tooltip("New SSH session (Ctrl+Shift+N)")),
+                    )
                     .child(later("tb-split", "Split"))
                     .child(later("tb-multiexec", "MultiExec"))
                     .child(later("tb-map", "Map"))
@@ -271,9 +433,14 @@ impl WorkspaceView {
                     )),
             )
             .child(
-                disabled_field("quick-connect", "user@host:port")
-                    .w(px(240.))
-                    .tooltip(tooltip(LATER)),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when_some(self.quick_error.clone(), |d, e| {
+                        d.child(error_text(e).max_w(px(360.)))
+                    })
+                    .child(div().w(px(260.)).child(self.quick_connect.clone())),
             )
     }
 
@@ -303,6 +470,8 @@ impl WorkspaceView {
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sessions = self.services.sessions.borrow();
+        let active = sessions.active_id();
         let mut bar = div()
             .id("tab-bar")
             .flex()
@@ -315,30 +484,59 @@ impl WorkspaceView {
             .border_b_1()
             .border_color(theme::border())
             .overflow_x_scroll();
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let active = i == self.active_tab;
+        for session in sessions.sessions() {
+            let id = session.id;
+            let is_active = active == Some(id);
+            let dot = match session.state {
+                TabState::Connected => theme::success(),
+                TabState::Connecting | TabState::Authenticating => theme::warning(),
+                TabState::Disconnected { .. } => theme::error(),
+            };
+            let subtitle = session.remote_title.clone();
+            let bell = session.bell;
+            let asks = session.has_dialog();
             bar = bar.child(
                 div()
-                    .id(("tab", i))
+                    .id(("tab", id as usize))
                     .flex()
                     .flex_none()
                     .items_center()
+                    .gap(px(6.))
                     .h(px(28.))
-                    .px(px(12.))
+                    .px(px(10.))
                     .rounded_t(px(5.))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .map(|t| {
-                        if active {
+                        if is_active {
                             t.bg(theme::bg()).text_color(theme::text())
+                        } else if bell {
+                            t.bg(theme::notice_bg()).text_color(theme::warning())
                         } else {
                             t.text_color(theme::text_muted())
                                 .hover(|s| s.bg(theme::button()))
                         }
                     })
-                    .child(tab.title.clone())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.active_tab = i;
+                    .child(div().size(px(8.)).rounded(px(4.)).bg(dot))
+                    // A per-frame copy for drawing: `user@host` is machine data.
+                    .child(SharedString::from(session.title.clone()))
+                    .when_some(subtitle, |t, sub| {
+                        t.child(
+                            div()
+                                .max_w(px(160.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(11.))
+                                .text_color(theme::text_muted())
+                                .child(SharedString::from(sub)),
+                        )
+                    })
+                    .when(asks, |t| {
+                        t.child(div().text_color(theme::warning()).child("?"))
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.services.sessions.borrow_mut().set_active(id);
+                        this.terminal.read(cx).focus(window);
                         cx.notify();
                     })),
             );
@@ -353,33 +551,29 @@ impl WorkspaceView {
                 .size(px(26.))
                 .rounded(px(5.))
                 .text_size(px(16.))
-                .text_color(theme::text_disabled())
+                .text_color(theme::text_muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::button()))
                 .child("+")
-                .tooltip(tooltip(LATER)),
+                .tooltip(tooltip("New SSH session (Ctrl+Shift+N)"))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_connect_form(None, window, cx)
+                })),
         )
     }
 
-    fn render_terminal_area(&self) -> impl IntoElement {
+    fn render_terminal_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sessions = self.services.sessions.borrow();
         let area = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
+            .min_h(px(0.))
             .overflow_hidden()
             .bg(theme::bg());
-        match self.tabs.get(self.active_tab) {
-            Some(tab) => area
-                .p(px(6.))
-                .font_family(theme::MONO_FONT)
-                .text_size(px(13.))
-                .line_height(px(16.))
-                .text_color(theme::terminal_palette(7))
-                .children(tab.rows.iter().map(|(text, spans)| {
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .child(StyledText::new(text.clone()).with_highlights(spans.clone()))
-                })),
-            None => area.items_center().justify_center().child(
+        let Some(session) = sessions.active() else {
+            return area.items_center().justify_center().child(
                 div()
                     .flex()
                     .flex_col()
@@ -390,16 +584,89 @@ impl WorkspaceView {
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text())
-                            .child("Your vault is unlocked."),
+                            .child("No sessions open"),
                     )
                     .child(
                         div()
                             .text_size(px(14.))
                             .text_color(theme::text_muted())
-                            .child("SSH sessions arrive in the next version."),
+                            .child(
+                                "Type user@host in the quick connect box (Ctrl+Shift+K), \
+                                 or press Ctrl+Shift+N for a new session.",
+                            ),
                     ),
-            ),
-        }
+            );
+        };
+        let id = session.id;
+        let banner = session.banner.clone();
+        let closed = match &session.state {
+            TabState::Disconnected { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        let can_reconnect = session.target.is_some();
+        drop(sessions);
+        area.when_some(banner, |d, banner| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(theme::surface())
+                    .text_size(px(13.))
+                    .text_color(theme::text_muted())
+                    .child(
+                        div()
+                            .font_family(super::terminal_font::FAMILY)
+                            .child(SharedString::from(banner)),
+                    )
+                    .child(button(
+                        "banner-dismiss",
+                        "Dismiss",
+                        ButtonKind::Link,
+                        true,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.services.sessions.borrow_mut().dismiss_banner(id);
+                            cx.notify();
+                        }),
+                    )),
+            )
+        })
+        .when_some(closed, |d, reason| {
+            let text = if can_reconnect {
+                format!("{reason} Press R to reconnect.")
+            } else {
+                reason
+            };
+            d.child(
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .bg(theme::notice_bg())
+                    .text_size(px(13.))
+                    .text_color(theme::warning())
+                    .child(text),
+            )
+        })
+        .child(div().flex_1().min_h(px(0.)).child(self.terminal.clone()))
+        .when_some(self.prompt.clone(), |d, prompt| {
+            d.child(
+                div()
+                    .id("prompt-overlay")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme::overlay_scrim())
+                    .occlude()
+                    .child(prompt),
+            )
+        })
     }
 
     fn render_file_panel(&self) -> impl IntoElement {
@@ -432,6 +699,15 @@ impl WorkspaceView {
     fn render_status_bar(&self) -> impl IntoElement {
         let minutes = self.services.settings.borrow().auto_lock_after().as_secs() / 60;
         let minutes = u32::try_from(minutes).unwrap_or(u32::MAX);
+        let sessions = self.services.sessions.borrow();
+        let left = match sessions.active() {
+            Some(s) => {
+                let size = s.terminal.size();
+                status_line(&s.title, &s.state, size.cols, size.rows)
+            }
+            None => "Not connected".to_string(),
+        };
+        let count = tab_count(sessions.sessions().len());
         div()
             .flex()
             .flex_none()
@@ -444,11 +720,12 @@ impl WorkspaceView {
             .border_color(theme::border())
             .text_size(px(12.))
             .text_color(theme::text_muted())
-            .child("Not connected")
+            .child(SharedString::from(left))
             .child(
                 div()
                     .flex()
                     .gap(px(16.))
+                    .child(count)
                     .child("0 online \u{b7} 0 offline")
                     .child(auto_lock_status(minutes)),
             )
@@ -456,7 +733,8 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_prompt(window, cx);
         let notice = self.notice.clone();
         let main = div()
             .flex()
@@ -470,9 +748,22 @@ impl Render for WorkspaceView {
                     .flex_1()
                     .min_w(px(0.))
                     .child(self.render_tab_bar(cx))
-                    .child(self.render_terminal_area()),
+                    .child(self.render_terminal_area(cx)),
             )
             .when(self.show_files, |d| d.child(self.render_file_panel()));
+
+        let overlay = |id: &'static str, child: gpui::AnyElement| {
+            div()
+                .id(id)
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::overlay_scrim())
+                .occlude()
+                .child(child)
+        };
 
         div()
             .relative()
@@ -485,6 +776,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::toggle_files))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
+            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::focus_quick_connect))
+            .on_action(cx.listener(Self::new_session))
             .bg(theme::bg())
             .text_color(theme::text())
             .child(self.render_toolbar(cx))
@@ -514,19 +808,11 @@ impl Render for WorkspaceView {
             })
             .child(main)
             .child(self.render_status_bar())
+            .when_some(self.connect_form.clone(), |d, form| {
+                d.child(overlay("connect-overlay", form.into_any_element()))
+            })
             .when_some(self.settings.clone(), |d, settings| {
-                d.child(
-                    div()
-                        .id("settings-overlay")
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme::overlay_scrim())
-                        .occlude()
-                        .child(settings),
-                )
+                d.child(overlay("settings-overlay", settings.into_any_element()))
             })
     }
 }

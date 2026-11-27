@@ -1,0 +1,1227 @@
+//! The terminal view (spec F3): a custom GPUI element that paints the active session's
+//! `Frame`, plus keyboard, mouse, focus, copy and paste handling.
+//!
+//! Built from GPUI's own APIs only (Zed's terminal crates are GPL-3.0 and are not used).
+//! The parser runs on the session task; this view only copies one frame per draw.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    App, Bounds, ClickEvent, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
+    KeyDownEvent, LayoutId, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString,
+    StrikethroughStyle, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, div,
+    fill, outline, point, prelude::*, px, relative, rgb, size,
+};
+use shellf_term::input::{
+    self, BackspaceMode, Key, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseReporting,
+};
+use shellf_term::{
+    CursorShape, Frame, GridPoint, Rgb, Run, SearchDirection, SelectionKind, TermSize, Terminal,
+    Underline,
+};
+use zeroize::Zeroizing;
+
+use super::terminal_font::FAMILY;
+use super::text_field::{ShiftSubmitted, TextField, TextFieldEvent};
+use super::theme;
+use super::widgets::{ButtonKind, button, heading, paragraph};
+use crate::actions::{
+    CloseOverlay, CopySelection, PasteClipboard, SearchScrollback, SendBackTab, SendTab, ZoomIn,
+    ZoomOut,
+};
+use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
+use crate::logic::tabs::TabState;
+use crate::logic::term_geometry::{
+    SelectionGrow, WheelAccumulator, cell_at, cell_height, grid_size, selection_grow, zoom,
+};
+use crate::services::Services;
+use crate::sessions::SessionId;
+
+/// Where the grid was drawn last, for mapping mouse positions to cells.
+#[derive(Clone, Copy)]
+struct GridLayout {
+    session: SessionId,
+    origin: Point<Pixels>,
+    cell_w: Pixels,
+    cell_h: Pixels,
+    cols: u16,
+    rows: u16,
+}
+
+/// What the mouse is doing locally.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    None,
+    Selecting,
+    /// A button press was reported to the program; report motion and the release too.
+    Reporting(MouseButton),
+}
+
+pub struct TerminalView {
+    services: Rc<Services>,
+    focus_handle: FocusHandle,
+    layout: Option<GridLayout>,
+    drag: Drag,
+    wheel: WheelAccumulator,
+    /// Multi-line text waiting for "Paste" in the confirmation dialog.
+    pending_paste: Option<Zeroizing<String>>,
+    /// The scrollback search bar (Ctrl+Shift+F), while open.
+    search: Option<Entity<TextField>>,
+    search_message: Option<SharedString>,
+    _search_subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn to_key(key: TermKey) -> Key {
+    match key {
+        TermKey::Char(c) => Key::Char(c),
+        TermKey::Enter => Key::Enter,
+        TermKey::Tab => Key::Tab,
+        TermKey::Backspace => Key::Backspace,
+        TermKey::Escape => Key::Escape,
+        TermKey::Up => Key::Up,
+        TermKey::Down => Key::Down,
+        TermKey::Left => Key::Left,
+        TermKey::Right => Key::Right,
+        TermKey::Home => Key::Home,
+        TermKey::End => Key::End,
+        TermKey::PageUp => Key::PageUp,
+        TermKey::PageDown => Key::PageDown,
+        TermKey::Insert => Key::Insert,
+        TermKey::Delete => Key::Delete,
+        TermKey::F(n) => Key::F(n),
+    }
+}
+
+fn to_mods(m: KeyMods) -> Mods {
+    Mods {
+        shift: m.shift,
+        ctrl: m.ctrl,
+        alt: m.alt,
+    }
+}
+
+fn mods_of(m: &gpui::Modifiers) -> Mods {
+    Mods {
+        shift: m.shift,
+        ctrl: m.control,
+        alt: m.alt,
+    }
+}
+
+fn colour(c: Rgb) -> Hsla {
+    rgb((u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)).into()
+}
+
+impl TerminalView {
+    pub fn new(services: Rc<Services>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let subscriptions = vec![
+            cx.on_focus(&focus_handle, window, |this, _, cx| {
+                this.focus_changed(true, cx)
+            }),
+            cx.on_blur(&focus_handle, window, |this, _, cx| {
+                this.focus_changed(false, cx)
+            }),
+        ];
+        Self {
+            services,
+            focus_handle,
+            layout: None,
+            drag: Drag::None,
+            wheel: WheelAccumulator::default(),
+            pending_paste: None,
+            search: None,
+            search_message: None,
+            _search_subscriptions: Vec::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window) {
+        window.focus(&self.focus_handle);
+    }
+
+    /// The active session: id, terminal and state.
+    fn active(&self) -> Option<(SessionId, Terminal, TabState)> {
+        let sessions = self.services.sessions.borrow();
+        let s = sessions.active()?;
+        Some((s.id, s.terminal.clone(), s.state.clone()))
+    }
+
+    fn send(&self, id: SessionId, bytes: Vec<u8>) {
+        self.services.sessions.borrow().send_input(id, bytes);
+    }
+
+    fn focus_changed(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if let Some((id, terminal, _)) = self.active()
+            && let Some(bytes) = input::encode_focus(focused, &terminal.modes())
+        {
+            self.send(id, bytes);
+        }
+        cx.notify();
+    }
+
+    fn backspace_mode(&self) -> BackspaceMode {
+        if self
+            .services
+            .settings
+            .borrow()
+            .terminal
+            .backspace_sends_ctrl_h
+        {
+            BackspaceMode::CtrlH
+        } else {
+            BackspaceMode::Delete
+        }
+    }
+
+    /// Sends typed bytes: back to live output first, selection gone (spec F3).
+    fn send_typed(&self, id: SessionId, terminal: &Terminal, bytes: Vec<u8>) {
+        terminal.scroll_to_bottom();
+        terminal.clear_selection();
+        self.send(id, bytes);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed into the search box or a dialog inside this view are not for the shell.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        let ks = &event.keystroke;
+        let m = &ks.modifiers;
+        if self.pending_paste.is_some() {
+            // The paste confirmation owns the keyboard: Enter pastes, Esc cancels, and
+            // nothing reaches the shell meanwhile.
+            cx.stop_propagation();
+            match ks.key.as_str() {
+                "enter" => {
+                    if let Some(text) = self.pending_paste.take() {
+                        self.paste_now(&text);
+                    }
+                    cx.notify();
+                }
+                "escape" => {
+                    self.pending_paste = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some((id, terminal, state)) = self.active() else {
+            return;
+        };
+        let plain = !(m.control || m.alt || m.shift || m.platform || m.function);
+        if state.can_reconnect() {
+            // "Press R to reconnect" (spec F4).
+            if plain && ks.key == "r" {
+                cx.stop_propagation();
+                self.services.reconnect(id, cx);
+            }
+            return;
+        }
+        match decide(
+            &ks.key,
+            ks.key_char.as_deref(),
+            m.shift,
+            m.control,
+            m.alt,
+            m.platform,
+        ) {
+            KeyDecision::Encode(key, mods) => {
+                let encoded = input::encode_key(
+                    to_key(key),
+                    to_mods(mods),
+                    &terminal.modes(),
+                    self.backspace_mode(),
+                );
+                if let Some(bytes) = encoded {
+                    cx.stop_propagation();
+                    self.send_typed(id, &terminal, bytes);
+                    cx.notify();
+                }
+            }
+            KeyDecision::TextInput | KeyDecision::Ignore => {}
+        }
+    }
+
+    fn send_key(&mut self, key: Key, mods: Mods) {
+        if let Some((id, terminal, state)) = self.active()
+            && !state.can_reconnect()
+            && let Some(bytes) =
+                input::encode_key(key, mods, &terminal.modes(), self.backspace_mode())
+        {
+            self.send_typed(id, &terminal, bytes);
+        }
+    }
+
+    fn send_tab(&mut self, _: &SendTab, _: &mut Window, _: &mut Context<Self>) {
+        self.send_key(Key::Tab, Mods::default());
+    }
+
+    fn send_back_tab(&mut self, _: &SendBackTab, _: &mut Window, _: &mut Context<Self>) {
+        self.send_key(
+            Key::Tab,
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        );
+    }
+
+    fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+    }
+
+    /// Copies the selection; true if there was one.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some((_, terminal, _)) = self.active() else {
+            return false;
+        };
+        match terminal.selected_text().filter(|t| !t.is_empty()) {
+            Some(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn paste_action(&mut self, _: &PasteClipboard, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste(cx);
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let text = Zeroizing::new(text);
+        if text.is_empty() {
+            return;
+        }
+        if self
+            .services
+            .settings
+            .borrow()
+            .terminal
+            .confirm_multiline_paste
+            && input::is_multiline(&text)
+        {
+            self.pending_paste = Some(text);
+            cx.notify();
+            return;
+        }
+        self.paste_now(&text);
+    }
+
+    fn paste_now(&self, text: &str) {
+        if let Some((id, terminal, state)) = self.active()
+            && !state.can_reconnect()
+        {
+            let bytes = input::encode_paste(text, &terminal.modes());
+            self.send_typed(id, &terminal, bytes);
+        }
+    }
+
+    fn confirm_paste(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.pending_paste.take() {
+            self.paste_now(&text);
+        }
+        self.focus(window);
+        cx.notify();
+    }
+
+    fn cancel_paste(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_paste = None;
+        self.focus(window);
+        cx.notify();
+    }
+
+    fn change_zoom(&mut self, step: f32, cx: &mut Context<Self>) {
+        {
+            let mut settings = self.services.settings.borrow_mut();
+            let size = settings.terminal.font_size();
+            settings.terminal.font_size = zoom(size, step, shellf_core::settings::FONT_SIZE_RANGE);
+        }
+        self.services.save_settings(cx).detach();
+        cx.notify();
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_zoom(1.0, cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_zoom(-1.0, cx);
+    }
+
+    // ----- Search in scrollback (Ctrl+Shift+F) -----
+
+    fn open_search(&mut self, _: &SearchScrollback, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = &self.search {
+            field.read(cx).focus(window);
+            return;
+        }
+        let field = cx.new(|cx| TextField::new(cx, "Search", false, 1));
+        self._search_subscriptions = vec![
+            cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, _, cx| {
+                match event {
+                    // Enter: the next match going back into older output.
+                    TextFieldEvent::Submitted => this.run_search(SearchDirection::Backward, cx),
+                    TextFieldEvent::Changed => {
+                        this.search_message = None;
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.subscribe_in(&field, window, |this, _, _: &ShiftSubmitted, _, cx| {
+                // Shift+Enter: the previous match, towards newer output.
+                this.run_search(SearchDirection::Forward, cx)
+            }),
+        ];
+        field.read(cx).focus(window);
+        self.search = Some(field);
+        cx.notify();
+    }
+
+    fn run_search(&mut self, direction: SearchDirection, cx: &mut Context<Self>) {
+        let Some(field) = &self.search else {
+            return;
+        };
+        let pattern = field.read(cx).text().to_string();
+        let Some((_, terminal, _)) = self.active() else {
+            return;
+        };
+        if pattern.is_empty() {
+            terminal.clear_search();
+            self.search_message = None;
+        } else {
+            self.search_message = match terminal.search(&pattern, direction) {
+                Ok(true) => None,
+                Ok(false) => Some("No more matches.".into()),
+                Err(err) => Some(SharedString::from(err.to_string())),
+            };
+        }
+        cx.notify();
+    }
+
+    fn close_search(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.search.take() {
+            field.update(cx, |f, cx| f.clear(cx));
+        }
+        self._search_subscriptions.clear();
+        self.search_message = None;
+        if let Some((_, terminal, _)) = self.active() {
+            terminal.clear_search();
+        }
+        self.focus(window);
+        cx.notify();
+    }
+
+    fn render_search(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let field = self.search.clone()?;
+        Some(
+            div()
+                .id("search-bar")
+                .key_context("Overlay")
+                .on_action(cx.listener(Self::close_search))
+                .absolute()
+                .top(px(6.))
+                .right(px(16.))
+                .w(px(320.))
+                .p(px(8.))
+                .rounded(px(6.))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border())
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(field)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("Enter: older match \u{b7} Shift+Enter: newer \u{b7} Esc: close"),
+                )
+                .when_some(self.search_message.clone(), |d, m| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::warning())
+                            .child(m),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    // ----- Mouse -----
+
+    fn grid_point(&self, position: Point<Pixels>) -> Option<(SessionId, GridPoint)> {
+        let layout = self.layout?;
+        let (col, row) = cell_at(
+            f32::from(position.x - layout.origin.x),
+            f32::from(position.y - layout.origin.y),
+            f32::from(layout.cell_w),
+            f32::from(layout.cell_h),
+            layout.cols,
+            layout.rows,
+        );
+        Some((layout.session, GridPoint { col, row }))
+    }
+
+    /// The program asked for the mouse, and Shift is not forcing local selection.
+    fn reports_mouse(modes: &Modes, shift: bool) -> bool {
+        modes.mouse != MouseReporting::Off && !shift
+    }
+
+    fn report(&self, id: SessionId, terminal: &Terminal, event: MouseEvent) {
+        if let Some(bytes) = input::encode_mouse(&event, &terminal.modes()) {
+            self.send(id, bytes);
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus(window);
+        let Some((id, point)) = self.grid_point(event.position) else {
+            return;
+        };
+        let Some((active, terminal, _)) = self.active() else {
+            return;
+        };
+        if active != id {
+            return;
+        }
+        let button = match event.button {
+            GpuiButton::Left => MouseButton::Left,
+            GpuiButton::Middle => MouseButton::Middle,
+            GpuiButton::Right => MouseButton::Right,
+            _ => return,
+        };
+        let modes = terminal.modes();
+        if Self::reports_mouse(&modes, event.modifiers.shift) {
+            self.report(
+                id,
+                &terminal,
+                MouseEvent {
+                    button: Some(button),
+                    action: MouseAction::Press,
+                    point,
+                    mods: mods_of(&event.modifiers),
+                },
+            );
+            self.drag = Drag::Reporting(button);
+            return;
+        }
+        match button {
+            MouseButton::Left => {
+                if event.modifiers.control
+                    && let Some(url) = terminal.url_at(point)
+                {
+                    // Opening a link the user Ctrl+clicked is user-initiated (hard rule 4).
+                    cx.open_url(&url);
+                    return;
+                }
+                let kind = match selection_grow(event.click_count, event.modifiers.alt) {
+                    SelectionGrow::Simple => SelectionKind::Simple,
+                    SelectionGrow::Word => SelectionKind::Word,
+                    SelectionGrow::Line => SelectionKind::Line,
+                    SelectionGrow::Block => SelectionKind::Block,
+                };
+                terminal.start_selection(point, kind);
+                self.drag = Drag::Selecting;
+                cx.notify();
+            }
+            MouseButton::Right => {
+                if self.services.settings.borrow().terminal.right_click_paste {
+                    if self.copy_selection(cx) {
+                        terminal.clear_selection();
+                    } else {
+                        self.paste(cx);
+                    }
+                    cx.notify();
+                }
+            }
+            MouseButton::Middle | MouseButton::WheelUp | MouseButton::WheelDown => {}
+        }
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, point)) = self.grid_point(event.position) else {
+            return;
+        };
+        let Some((active, terminal, _)) = self.active() else {
+            return;
+        };
+        if active != id {
+            return;
+        }
+        match self.drag {
+            Drag::Selecting => {
+                terminal.extend_selection(point);
+                cx.notify();
+            }
+            Drag::Reporting(button) => self.report(
+                id,
+                &terminal,
+                MouseEvent {
+                    button: Some(button),
+                    action: MouseAction::Motion,
+                    point,
+                    mods: mods_of(&event.modifiers),
+                },
+            ),
+            Drag::None => {
+                if terminal.modes().mouse == MouseReporting::Motion && !event.modifiers.shift {
+                    self.report(
+                        id,
+                        &terminal,
+                        MouseEvent {
+                            button: None,
+                            action: MouseAction::Motion,
+                            point,
+                            mods: mods_of(&event.modifiers),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        let Some((active, terminal, _)) = self.active() else {
+            return;
+        };
+        match drag {
+            Drag::Reporting(button) => {
+                if let Some((id, point)) = self.grid_point(event.position)
+                    && id == active
+                {
+                    self.report(
+                        id,
+                        &terminal,
+                        MouseEvent {
+                            button: Some(button),
+                            action: MouseAction::Release,
+                            point,
+                            mods: mods_of(&event.modifiers),
+                        },
+                    );
+                }
+            }
+            Drag::Selecting => {
+                if self.services.settings.borrow().terminal.copy_on_select {
+                    self.copy_selection(cx);
+                }
+            }
+            Drag::None => {}
+        }
+    }
+
+    fn scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout else {
+            return;
+        };
+        if event.modifiers.control {
+            // Ctrl+scroll zooms (spec F3).
+            let lines = self.wheel.lines(
+                f32::from(event.delta.pixel_delta(layout.cell_h).y),
+                f32::from(layout.cell_h),
+            );
+            if lines != 0 {
+                self.change_zoom(lines.signum() as f32, cx);
+            }
+            return;
+        }
+        let lines = self.wheel.lines(
+            f32::from(event.delta.pixel_delta(layout.cell_h).y),
+            f32::from(layout.cell_h),
+        );
+        if lines == 0 {
+            return;
+        }
+        let Some((id, terminal, _)) = self.active() else {
+            return;
+        };
+        let modes = terminal.modes();
+        let steps = lines.unsigned_abs().min(10);
+        if Self::reports_mouse(&modes, event.modifiers.shift) {
+            if let Some((_, point)) = self.grid_point(event.position) {
+                let button = if lines > 0 {
+                    MouseButton::WheelUp
+                } else {
+                    MouseButton::WheelDown
+                };
+                for _ in 0..steps {
+                    self.report(
+                        id,
+                        &terminal,
+                        MouseEvent {
+                            button: Some(button),
+                            action: MouseAction::Press,
+                            point,
+                            mods: mods_of(&event.modifiers),
+                        },
+                    );
+                }
+            }
+        } else if modes.alt_screen && modes.alternate_scroll {
+            let key = if lines > 0 { Key::Up } else { Key::Down };
+            for _ in 0..steps {
+                if let Some(bytes) =
+                    input::encode_key(key, Mods::default(), &modes, self.backspace_mode())
+                {
+                    self.send(id, bytes);
+                }
+            }
+        } else {
+            terminal.scroll_lines(lines);
+            cx.notify();
+        }
+    }
+
+    fn render_paste_confirm(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let text = self.pending_paste.as_ref()?;
+        let lines = text.lines().count().max(2);
+        Some(
+            div()
+                .id("paste-confirm")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::overlay_scrim())
+                .occlude()
+                .child(
+                    div()
+                        .w(px(420.))
+                        .p(px(20.))
+                        .rounded(px(8.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .child(heading("Paste several lines?").text_size(px(18.)))
+                        .child(paragraph(format!(
+                            "The text has {lines} lines. Each line break works like pressing \
+                             Enter, so the shell may run every line as a command."
+                        )))
+                        .child(paragraph("Enter pastes, Esc cancels."))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(10.))
+                                .child(button(
+                                    "paste-cancel",
+                                    "Cancel",
+                                    ButtonKind::Normal,
+                                    true,
+                                    cx.listener(Self::cancel_paste),
+                                ))
+                                .child(button(
+                                    "paste-confirm",
+                                    "Paste",
+                                    ButtonKind::Primary,
+                                    true,
+                                    cx.listener(Self::confirm_paste),
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// Typed text (and IME results) arrive here from the platform.
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _actual_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() || self.pending_paste.is_some() {
+            return;
+        }
+        if let Some((id, terminal, state)) = self.active()
+            && !state.can_reconnect()
+        {
+            self.send_typed(id, &terminal, text.as_bytes().to_vec());
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        _new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        // Composition text is shown by the IME's own window; only the result is sent.
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // Place the IME window at the cursor.
+        let layout = self.layout?;
+        let (_, terminal, _) = self.active()?;
+        let cursor = terminal.frame(true).cursor?;
+        Some(Bounds::new(
+            point(
+                layout.origin.x + layout.cell_w * f32::from(cursor.col),
+                layout.origin.y + layout.cell_h * f32::from(cursor.row),
+            ),
+            size(layout.cell_w, layout.cell_h),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .key_context("Terminal")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::send_tab))
+            .on_action(cx.listener(Self::send_back_tab))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste_action))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::open_search))
+            .on_mouse_down(GpuiButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(GpuiButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_down(GpuiButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(GpuiButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(GpuiButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up(GpuiButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(GpuiButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll_wheel(cx.listener(Self::scroll))
+            .cursor_text()
+            .child(TerminalElement { view: cx.entity() })
+            .children(self.render_search(cx))
+            .children(self.render_paste_confirm(cx))
+    }
+}
+
+/// Paints one frame of the active session.
+struct TerminalElement {
+    view: Entity<TerminalView>,
+}
+
+struct Painted {
+    layout: GridLayout,
+    background: Hsla,
+    quads: Vec<PaintQuad>,
+    lines: Vec<(Point<Pixels>, ShapedLine)>,
+    cursor_under: Option<PaintQuad>,
+    cursor_over: Option<PaintQuad>,
+}
+
+impl IntoElement for TerminalElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+fn run_font(base: &Font, run: &Run) -> Font {
+    let mut f = base.clone();
+    if run.bold {
+        f.weight = FontWeight::BOLD;
+    }
+    if run.italic {
+        f.style = FontStyle::Italic;
+    }
+    f
+}
+
+fn text_run(base: &Font, run: &Run) -> TextRun {
+    let fg = colour(run.fg);
+    TextRun {
+        len: run.text.len(),
+        font: run_font(base, run),
+        color: fg,
+        background_color: None,
+        underline: (run.underline != Underline::None).then_some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(fg),
+            wavy: run.underline == Underline::Curly,
+        }),
+        strikethrough: run.strikethrough.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: Some(fg),
+        }),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Segment {
+    start_col: u16,
+    y: Pixels,
+    origin_x: Pixels,
+    cell_w: Pixels,
+    font_size: Pixels,
+}
+
+/// Shapes one stretch of narrow runs on the cell grid.
+fn flush(
+    out: &mut Vec<(Point<Pixels>, ShapedLine)>,
+    text: &mut String,
+    runs: &mut Vec<TextRun>,
+    seg: Segment,
+    window: &mut Window,
+) {
+    if runs.is_empty() {
+        return;
+    }
+    let shaped = window.text_system().shape_line(
+        SharedString::from(std::mem::take(text)),
+        seg.font_size,
+        runs,
+        Some(seg.cell_w),
+    );
+    runs.clear();
+    out.push((
+        point(seg.origin_x + seg.cell_w * f32::from(seg.start_col), seg.y),
+        shaped,
+    ));
+}
+
+/// Shapes the text of a frame: runs with one character per cell are joined into one line
+/// per stretch and laid on the cell grid (`force_width`); wide or combined runs are shaped
+/// alone at their own column, so a wide character always takes exactly two cells.
+fn shape_frame(
+    frame: &Frame,
+    base: &Font,
+    font_size: Pixels,
+    origin: Point<Pixels>,
+    cell_w: Pixels,
+    cell_h: Pixels,
+    window: &mut Window,
+) -> Vec<(Point<Pixels>, ShapedLine)> {
+    let mut out = Vec::new();
+    for (row, line) in frame.lines.iter().enumerate() {
+        let y = origin.y + cell_h * row as f32;
+        let mut text = String::new();
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut start_col = 0u16;
+        for run in &line.runs {
+            let blank = run.text.chars().all(|c| c == ' ')
+                && run.underline == Underline::None
+                && !run.strikethrough;
+            let narrow = run.text.chars().count() == usize::from(run.width);
+            if blank || !narrow {
+                flush(
+                    &mut out,
+                    &mut text,
+                    &mut runs,
+                    Segment {
+                        start_col,
+                        y,
+                        origin_x: origin.x,
+                        cell_w,
+                        font_size,
+                    },
+                    window,
+                );
+                if !blank && !run.text.is_empty() {
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(run.text.clone()),
+                        font_size,
+                        &[text_run(base, run)],
+                        None,
+                    );
+                    out.push((
+                        point(origin.x + cell_w * f32::from(run.start_col), y),
+                        shaped,
+                    ));
+                }
+                continue;
+            }
+            if runs.is_empty() {
+                start_col = run.start_col;
+            }
+            text.push_str(&run.text);
+            runs.push(text_run(base, run));
+        }
+        flush(
+            &mut out,
+            &mut text,
+            &mut runs,
+            Segment {
+                start_col,
+                y,
+                origin_x: origin.x,
+                cell_w,
+                font_size,
+            },
+            window,
+        );
+    }
+    out
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Painted>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let view = self.view.read(cx);
+        let services = view.services.clone();
+        let focused = view.focus_handle.is_focused(window);
+        let font_size = px(services.settings.borrow().terminal.font_size());
+
+        let mut base = gpui::font(FAMILY);
+        base.features = gpui::FontFeatures::disable_ligatures();
+        let font_id = window.text_system().resolve_font(&base);
+        let cell_w = window
+            .text_system()
+            .advance(font_id, font_size, 'm')
+            .map(|s| s.width)
+            .unwrap_or(font_size * 0.6);
+        let cell_h = px(cell_height(f32::from(font_size)));
+
+        let pad = px(4.);
+        let origin = point(bounds.origin.x + pad, bounds.origin.y + pad);
+        let (cols, rows) = grid_size(
+            f32::from(bounds.size.width - pad * 2.),
+            f32::from(bounds.size.height - pad * 2.),
+            f32::from(cell_w),
+            f32::from(cell_h),
+        );
+        let (id, terminal) = {
+            let sessions = services.sessions.borrow();
+            let s = sessions.active()?;
+            (s.id, s.terminal.clone())
+        };
+        let scale = window.scale_factor();
+        let device = |p: Pixels| (f32::from(p) * scale).round().clamp(1.0, 1000.0) as u16;
+        services.sessions.borrow().resize(
+            id,
+            TermSize {
+                cols,
+                rows,
+                cell_width: device(cell_w),
+                cell_height: device(cell_h),
+            },
+        );
+
+        let frame = terminal.frame(focused);
+        let background = colour(frame.default_bg);
+        let mut quads = Vec::new();
+        for (row, line) in frame.lines.iter().enumerate() {
+            for run in &line.runs {
+                if run.bg != frame.default_bg {
+                    quads.push(fill(
+                        Bounds::new(
+                            point(
+                                origin.x + cell_w * f32::from(run.start_col),
+                                origin.y + cell_h * row as f32,
+                            ),
+                            size(cell_w * f32::from(run.width), cell_h),
+                        ),
+                        colour(run.bg),
+                    ));
+                }
+            }
+        }
+        let (cursor_under, cursor_over) = match frame.cursor {
+            Some(c) => {
+                let width = cell_w * if c.wide { 2. } else { 1. };
+                let at = point(
+                    origin.x + cell_w * f32::from(c.col),
+                    origin.y + cell_h * f32::from(c.row),
+                );
+                let colour = colour(c.color);
+                match c.shape {
+                    CursorShape::Block => (
+                        Some(fill(
+                            Bounds::new(at, size(width, cell_h)),
+                            colour.opacity(0.7),
+                        )),
+                        None,
+                    ),
+                    CursorShape::Underline => (
+                        None,
+                        Some(fill(
+                            Bounds::new(point(at.x, at.y + cell_h - px(2.)), size(width, px(2.))),
+                            colour,
+                        )),
+                    ),
+                    CursorShape::Beam => (
+                        None,
+                        Some(fill(Bounds::new(at, size(px(2.), cell_h)), colour)),
+                    ),
+                    CursorShape::HollowBlock => (
+                        None,
+                        Some(outline(
+                            Bounds::new(at, size(width, cell_h)),
+                            colour,
+                            gpui::BorderStyle::Solid,
+                        )),
+                    ),
+                }
+            }
+            None => (None, None),
+        };
+        let lines = shape_frame(&frame, &base, font_size, origin, cell_w, cell_h, window);
+        Some(Painted {
+            layout: GridLayout {
+                session: id,
+                origin,
+                cell_w,
+                cell_h,
+                cols: frame.cols,
+                rows: frame.rows,
+            },
+            background,
+            quads,
+            lines,
+            cursor_under,
+            cursor_over,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.view.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
+        let Some(painted) = prepaint.take() else {
+            window.paint_quad(fill(bounds, theme::bg()));
+            self.view.update(cx, |view, _| view.layout = None);
+            return;
+        };
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            window.paint_quad(fill(bounds, painted.background));
+            for quad in painted.quads {
+                window.paint_quad(quad);
+            }
+            if let Some(cursor) = painted.cursor_under {
+                window.paint_quad(cursor);
+            }
+            for (origin, line) in &painted.lines {
+                if let Err(err) = line.paint(*origin, painted.layout.cell_h, window, cx) {
+                    log::warn!("could not draw terminal text: {err}");
+                    break;
+                }
+            }
+            if let Some(cursor) = painted.cursor_over {
+                window.paint_quad(cursor);
+            }
+        });
+        let layout = painted.layout;
+        self.view.update(cx, |view, _| view.layout = Some(layout));
+    }
+}
