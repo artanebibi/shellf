@@ -51,12 +51,14 @@ step number and what you saw; a screenshot helps.
    - (c) Sleep the PC (Start → Power → Sleep), wake it: shellf is locked. On a laptop,
      also try closing and opening the lid.
    - (d) Type your password, press Enter, and press **Win+L** straight away (within a
-     second): when you come back, shellf must still be locked.
+     second): when you come back, shellf must still be locked, with empty fields. Do the
+     same with **Ctrl+Shift+L** instead of Win+L.
    - (e) In *Settings*, set auto-lock to **1 minute**, then leave the keyboard and mouse
      alone for about 1½ minutes: shellf locks. Restart shellf: the 1-minute setting is
      kept.
-10. **Numbers to send back.** Unlock, open *Settings* → *Diagnostics* and note: cold start
-    (ms), memory, GPU memory (dedicated and shared), and "Keys pinned in memory". Also open
+10. **Numbers to send back.** Unlock, open *Settings* → *Diagnostics* and note: "Cold start
+    to unlock screen (shown)" in ms, memory, GPU memory (dedicated and shared), and "Keys
+    pinned in memory" (should say *Yes*). Also open
     Task Manager → *Details*, right-click a column header → *Select columns* → tick
     *Dedicated GPU memory* and *Shared GPU memory*, and note those values for
     `shellf.exe`. Targets: cold start under 300 ms; memory under 80 MB.
@@ -64,20 +66,36 @@ step number and what you saw; a screenshot helps.
     `.\shellf.exe --stress-tabs 30`. Unlock: 30 coloured test tabs appear. Click through a
     few and press **Ctrl+Tab** / **Ctrl+Shift+Tab**. Note Task Manager's dedicated and
     shared GPU memory again (target: under 150 MB) and whether switching tabs feels instant.
-12. **Settings.** *Change master password* works (it takes about 2 seconds) and the new
-    password is needed after the next lock. *Show recovery key* asks for the password
-    first. A wrong password there 5 times starts the same countdown. *About* shows the
-    version, "Built with GPUI" and the EFF word-list credit.
+12. **Settings.**
+    - (a) *Change master password* works ("Changing your master password…" for a few
+      seconds) and the new password is needed after the next lock.
+    - (b) Change the password again and close shellf straight away: after a restart, the
+      new password works.
+    - (c) Start a password change and press **Ctrl+Shift+L** while "Changing your master
+      password…" shows. Unlock again: either the old or the new password may work, but
+      shellf must not crash or show an error.
+    - (d) *Show recovery key* asks for the password first. In *Show recovery key* and in
+      *Change master password*, type a wrong current password 5 times: a countdown starts
+      and the buttons are greyed out; after a lock the unlock screen continues the same
+      countdown.
+    - (e) *About* shows the version, "Built with GPUI" and the EFF word-list credit.
 13. **One copy only.** With shellf running, start `shellf.exe` again: a box says "shellf is
     already running."
 14. **Keyboard only.** Empty the `data` folder and do the first run without the mouse:
-    **Tab** moves between buttons and fields, **Enter** or **Space** presses the focused
-    button or ticks the box.
+    **Enter** on *Create master password*; type both passwords (**Tab** between fields,
+    **Enter** to continue); on the recovery-key screen **Space** ticks the box and
+    **Tab**, then **Enter**, presses *Continue*. Every button you reach with Tab shows a
+    focus ring.
 15. **Nothing readable on disk.** Open `data\vault.bin` in Notepad: unreadable characters,
     none of your words or settings. `data\settings.toml` holds only the auto-lock minutes
     and the window size. The newest file in `data\logs\` contains no password and no
     recovery words.
-16. **Damaged vault (optional).** Close shellf and copy `vault.bin` somewhere safe. Open
+16. **Vault file in use by another program (optional).** Lock shellf. In PowerShell run
+    `$f = [System.IO.File]::Open("C:\shellf-test\data\vault.bin", 'Open', 'Read', 'None')`
+    (this holds the file the way antivirus or sync software can). Unlock: shellf says
+    another program may be using the file, with *Try again* and *Close shellf*. Run
+    `$f.Close()`, press *Try again*, and unlock normally.
+17. **Damaged vault (optional).** Close shellf and copy `vault.bin` somewhere safe. Open
     `data\vault.bin` in Notepad, delete a few characters in the middle, and save. Start
     shellf and unlock: it opens the backup copy and tells you so. Afterwards, close shellf
     and put your copy back.
