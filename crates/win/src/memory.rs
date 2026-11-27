@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{E_OUTOFMEMORY, ERROR_WORKING_SET_QUOTA};
 use windows::Win32::System::Memory::{
@@ -64,6 +64,9 @@ fn page_size() -> usize {
 fn round_to_pages(len: usize, page: usize) -> Option<usize> {
     len.checked_next_multiple_of(page)
 }
+
+/// Held while the working-set quota is raised and the lock retried (see `LockedBuf::new`).
+static QUOTA_LOCK: Mutex<()> = Mutex::new(());
 
 /// Raises this process's working-set limits by `extra` bytes so `VirtualLock` can pin
 /// more pages. Returns false if Windows refused.
@@ -130,7 +133,11 @@ impl LockedBuf {
         buf.locked = match buf.lock() {
             Ok(()) => true,
             Err(e) if e.code() == HRESULT::from_win32(ERROR_WORKING_SET_QUOTA.0) => {
-                grow_working_set(alloc_len) && buf.lock().is_ok()
+                // Serialise the slow path: growing the working set is a read-then-write,
+                // so two threads racing here could lose one increase.
+                let _guard = QUOTA_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                // Another thread may have grown the quota while we waited.
+                buf.lock().is_ok() || (grow_working_set(alloc_len) && buf.lock().is_ok())
             }
             Err(_) => false,
         };
@@ -257,6 +264,29 @@ mod tests {
         for buf in &mut bufs {
             buf.as_mut_slice()[0] = 0xAA;
             assert_eq!(buf.as_slice()[0], 0xAA);
+        }
+    }
+
+    #[test]
+    fn concurrent_allocations_all_lock() {
+        // Together these exceed the default minimum working set, so several threads hit
+        // the quota path at once; serialising it must not lose any increase.
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
+        let handles: Vec<_> = (0..32)
+            .map(|_| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let buf = LockedBuf::new(64 * 1024).expect("allocate");
+                    let locked = buf.is_locked();
+                    // Keep every buffer alive until all threads have allocated.
+                    barrier.wait();
+                    locked
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert!(handle.join().expect("thread"), "a buffer stayed unlocked");
         }
     }
 
