@@ -26,6 +26,9 @@ pub struct Services {
     pub writer: VaultWriter,
     /// The one place the unlocked vault lives.
     pub vault: Arc<Slot<UnlockedVault>>,
+    /// A vault with a new master password while it is being saved (M0 review N-A): kept
+    /// here, not in a local, so a lock wipes it too. See [`Services::clear_vaults`].
+    pub pending_vault: Arc<Slot<UnlockedVault>>,
     /// Unlock attempts in flight; a lock cancels them.
     pub gate: RefCell<AttemptGate>,
     /// Current settings; saved with [`Services::save_settings`].
@@ -54,6 +57,7 @@ impl Services {
             store,
             writer,
             vault: Arc::new(Slot::new()),
+            pending_vault: Arc::new(Slot::new()),
             gate: RefCell::new(AttemptGate::new()),
             settings: RefCell::new(settings),
             guard: RefCell::new(None),
@@ -156,6 +160,13 @@ pub enum PasswordChange {
 }
 
 impl Services {
+    /// Drops every decrypted vault this app holds: the unlocked one and one still being
+    /// saved after a password change. Never blocks (threading rule 7).
+    pub fn clear_vaults(&self) {
+        self.vault.clear();
+        self.pending_vault.clear();
+    }
+
     /// Changes the master password (F4 in the M0 review): builds a new vault in memory with
     /// `with_new_password`, seals and saves it with `ReplaceWithNew`, and only after the save
     /// succeeded swaps it into the slot. A failed save leaves everything as it was.
@@ -190,15 +201,29 @@ impl Services {
             Some(Err(err)) => return PasswordChange::Failed(crate::ui::plain_vault_error(&err)),
             Some(Ok(Some(pair))) => pair,
         };
-        match self
+        // While the save runs, the new vault waits where a lock can wipe it.
+        let pending = self.pending_vault.clone();
+        let pending_generation = cx.background_spawn(async move { pending.put(next) }).await;
+        let saved = match self
             .writer
             .save(sealed, shellf_vault::BackupPolicy::ReplaceWithNew)
             .await
         {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => return PasswordChange::Failed(crate::ui::plain_vault_error(&err)),
-            Err(_) => return PasswordChange::Failed("The vault writer stopped.".to_string()),
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(crate::ui::plain_vault_error(&err)),
+            Err(_) => Err("The vault writer stopped.".to_string()),
+        };
+        let pending = self.pending_vault.clone();
+        let next = cx
+            .background_spawn(async move { pending.take(pending_generation) })
+            .await;
+        if let Err(message) = saved {
+            return PasswordChange::Failed(message);
         }
+        let Some(next) = next else {
+            // A lock wiped the new vault while it was being saved.
+            return PasswordChange::Locked;
+        };
         let slot = self.vault.clone();
         let swapped = cx
             .background_spawn(async move { slot.replace(generation, next) })

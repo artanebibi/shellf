@@ -129,7 +129,7 @@ impl SetupView {
         self.words.clear();
         if self.generation.take().is_some() {
             // Only setup's own vault can be in the slot now; `clear` never blocks.
-            self.services.vault.clear();
+            self.services.clear_vaults();
         }
     }
 

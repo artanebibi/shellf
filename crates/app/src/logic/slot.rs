@@ -124,6 +124,19 @@ impl<T> Slot<T> {
         }
     }
 
+    /// Takes the value of generation `generation` out, leaving the slot empty. `None` if the
+    /// slot is empty, holds another generation, or was cleared (a pending clear is applied
+    /// first). May wait, like `put`.
+    pub fn take(&self, generation: Generation) -> Option<T> {
+        let mut held = self.hold();
+        let inner = held.inner();
+        if inner.generation == generation {
+            inner.value.take()
+        } else {
+            None
+        }
+    }
+
     /// Drops the value now, or as soon as the task using it releases it. Never blocks.
     pub fn clear(&self) {
         // Set the flag first: a holder that releases from now on will see it.
@@ -288,5 +301,22 @@ mod tests {
         slot.clear_pending.store(true, Ordering::SeqCst);
         let g = slot.put(2);
         assert_eq!(slot.with(g, |v| *v), Some(2));
+    }
+
+    #[test]
+    fn take_respects_generation_and_clears() {
+        let slot = Slot::new();
+        let generation = slot.put(String::from("vault"));
+        assert_eq!(slot.take(generation + 1), None);
+        assert_eq!(slot.take(generation).as_deref(), Some("vault"));
+        assert_eq!(slot.take(generation), None, "taken values are gone");
+
+        let generation = slot.put(String::from("vault"));
+        slot.clear();
+        assert_eq!(
+            slot.take(generation),
+            None,
+            "a cleared value is never handed out"
+        );
     }
 }

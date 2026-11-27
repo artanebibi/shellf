@@ -107,13 +107,13 @@ impl Root {
                         }
                     }
                     AfterSetupSave::Lock => {
-                        this.services.vault.clear();
+                        this.services.clear_vaults();
                         log::info!("locked (requested while setup was saving)");
                         this.show_unlock(window, cx);
                     }
                     AfterSetupSave::RestartSetup => {
                         view.update(cx, |v, cx| v.wipe(cx));
-                        this.services.vault.clear();
+                        this.services.clear_vaults();
                         log::info!("setup restarted (lock requested while saving)");
                         this.show_setup(window, cx);
                     }
@@ -238,7 +238,7 @@ impl Root {
                 }
                 if secrets {
                     view.update(cx, |v, cx| v.wipe(cx));
-                    self.services.vault.clear();
+                    self.services.clear_vaults();
                     log::info!("setup restarted ({reason})");
                     self.show_setup(window, cx);
                 }
@@ -254,7 +254,7 @@ impl Root {
             Screen::Problem(_) => return,
         }
         self.services.gate.borrow_mut().cancel_all();
-        self.services.vault.clear();
+        self.services.clear_vaults();
         log::info!("locked ({reason})");
         self.show_unlock(window, cx);
     }

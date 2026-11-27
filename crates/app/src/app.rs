@@ -176,7 +176,7 @@ fn install_close_handler(services: Rc<Services>, window: &mut gpui::Window, cx: 
         if closing.replace(true) {
             return false;
         }
-        services.vault.clear();
+        services.clear_vaults();
         let window_bounds = window.window_bounds();
         let bounds = window_bounds.get_bounds();
         services.settings.borrow_mut().window = Some(WindowSize {
