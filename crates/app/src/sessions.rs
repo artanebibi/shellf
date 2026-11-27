@@ -200,6 +200,8 @@ pub struct Session {
     pub remote_title: Option<String>,
     /// The bell rang and the tab was not looked at since.
     pub bell: bool,
+    /// Shown instead of the session's own close reason (for example after a lock).
+    close_note: Option<&'static str>,
 }
 
 impl Session {
@@ -366,6 +368,7 @@ impl SessionManager {
             banner: None,
             remote_title: None,
             bell: false,
+            close_note: None,
         });
         self.active = Some(id);
         log::info!("session s{id}: opened");
@@ -402,6 +405,7 @@ impl SessionManager {
         session.link.set_handle(Some(handle.clone()));
         session.handle = Some(handle);
         session.state = TabState::Connecting;
+        session.close_note = None;
         // Forward this session's events to the UI thread, off the UI thread.
         runtime.spawn(async move {
             while let Some(event) = events.recv().await {
@@ -415,7 +419,13 @@ impl SessionManager {
     /// A local terminal with no connection (GPU stress mode), fed with `output`.
     pub fn open_demo(&mut self, title: String, config: TermConfig, output: Vec<u8>) {
         let (id, link) = self.new_link();
-        let terminal = Terminal::new(START_SIZE, config, link.clone());
+        // Sized like the pattern, so it does not wrap before the view measures itself.
+        let size = TermSize {
+            cols: crate::logic::stress::GRID_COLS as u16,
+            rows: crate::logic::stress::GRID_ROWS as u16,
+            ..START_SIZE
+        };
+        let terminal = Terminal::new(size, config, link.clone());
         let feeder = terminal.clone();
         // The parser never runs on the UI thread.
         self.runtime.spawn(async move { feeder.feed(&output) });
@@ -432,6 +442,7 @@ impl SessionManager {
             banner: None,
             remote_title: None,
             bell: false,
+            close_note: None,
         });
         if self.active.is_none() {
             self.active = Some(id);
@@ -522,6 +533,7 @@ impl SessionManager {
         for session in &mut self.sessions {
             session.cancel_prompts();
             if disconnect && let Some(handle) = &session.handle {
+                session.close_note = Some("The session was closed when shellf locked.");
                 handle.close();
             }
         }
@@ -660,7 +672,10 @@ impl SessionManager {
                             close_kind(&reason)
                         );
                         session.state = TabState::Disconnected {
-                            reason: reason.to_string(),
+                            reason: session
+                                .close_note
+                                .take()
+                                .map_or_else(|| reason.to_string(), str::to_string),
                         };
                         session.handle = None;
                         session.link.set_handle(None);

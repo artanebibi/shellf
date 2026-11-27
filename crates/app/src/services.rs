@@ -58,6 +58,9 @@ pub struct Services {
     pub sessions_changed: Entity<SessionsChanged>,
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
+    /// A master password change is running: vault edits wait in `pending_known_hosts`.
+    vault_busy: Cell<bool>,
+    pending_known_hosts: RefCell<Vec<KnownHost>>,
 }
 
 impl Services {
@@ -94,6 +97,8 @@ impl Services {
             sessions,
             sessions_changed,
             unlocked: Cell::new(None),
+            vault_busy: Cell::new(false),
+            pending_known_hosts: RefCell::new(Vec::new()),
         });
         services.clone().start_pump(ui_rx, cx);
         Ok(services)
@@ -120,8 +125,8 @@ impl Services {
                             trusted.extend(sessions.apply(message));
                         }
                     }
-                    for known in trusted {
-                        self.save_known_host(known, cx);
+                    if !trusted.is_empty() {
+                        self.save_known_hosts(trusted, cx);
                     }
                     self.notify_sessions(cx);
                 });
@@ -217,8 +222,12 @@ impl Services {
         self.notify_sessions(cx);
     }
 
-    /// Saves a host key the user trusted (Event::NewHostKey) in the vault.
-    fn save_known_host(self: &Rc<Self>, known: KnownHost, cx: &mut App) {
+    /// Saves host keys the user trusted (Event::NewHostKey) in the vault.
+    fn save_known_hosts(self: &Rc<Self>, trusted: Vec<KnownHost>, cx: &mut App) {
+        if self.vault_busy.get() {
+            self.pending_known_hosts.borrow_mut().extend(trusted);
+            return;
+        }
         let Some(generation) = self.unlocked.get() else {
             log::warn!("a trusted host key could not be saved: the vault is locked");
             return;
@@ -226,16 +235,26 @@ impl Services {
         self.edit_known_hosts(
             generation,
             move |hosts| {
-                hosts.retain(|k| {
-                    !(k.host.eq_ignore_ascii_case(&known.host)
-                        && k.port == known.port
-                        && k.key_type == known.key_type)
-                });
-                hosts.push(known);
+                for known in trusted {
+                    hosts.retain(|k| {
+                        !(k.host.eq_ignore_ascii_case(&known.host)
+                            && k.port == known.port
+                            && k.key_type == known.key_type)
+                    });
+                    hosts.push(known);
+                }
             },
             cx,
         )
         .detach();
+    }
+
+    /// Saves host keys that were trusted while a password change was running.
+    fn flush_pending_known_hosts(self: &Rc<Self>, cx: &mut App) {
+        let pending = std::mem::take(&mut *self.pending_known_hosts.borrow_mut());
+        if !pending.is_empty() {
+            self.save_known_hosts(pending, cx);
+        }
     }
 
     /// Removes one known host (Settings → Known hosts). Resolves to `Err` with plain words.
@@ -250,6 +269,11 @@ impl Services {
         let Some(generation) = self.unlocked.get() else {
             return Task::ready(Err("The vault is locked.".to_string()));
         };
+        if self.vault_busy.get() {
+            return Task::ready(Err(
+                "Wait until the master password change is finished, then try again.".to_string(),
+            ));
+        }
         self.edit_known_hosts(
             generation,
             move |hosts| {
@@ -409,6 +433,26 @@ impl Services {
     /// With `current`, the current password is checked first. *Slow* (up to three Argon2id
     /// runs, on background threads).
     pub async fn change_master_password(
+        self: Rc<Self>,
+        generation: crate::logic::slot::Generation,
+        current: Option<shellf_core::SecretString>,
+        new: shellf_core::SecretString,
+        cx: &gpui::AsyncApp,
+    ) -> PasswordChange {
+        // Other vault edits (trusted host keys) wait until the new vault is in place, so no
+        // save of the old vault can land after the new one (M0 review re-check N-C).
+        self.vault_busy.set(true);
+        let result = self
+            .clone()
+            .change_master_password_inner(generation, current, new, cx)
+            .await;
+        self.vault_busy.set(false);
+        let services = self.clone();
+        let _ = cx.update(|cx| services.flush_pending_known_hosts(cx));
+        result
+    }
+
+    async fn change_master_password_inner(
         self: Rc<Self>,
         generation: crate::logic::slot::Generation,
         current: Option<shellf_core::SecretString>,

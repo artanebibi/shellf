@@ -186,6 +186,8 @@ fn install_close_handler(services: Rc<Services>, window: &mut gpui::Window, cx: 
             return false;
         }
         services.clear_vaults();
+        // Close SSH sessions politely before the process ends.
+        services.sessions.borrow_mut().lock(true);
         let window_bounds = window.window_bounds();
         let bounds = window_bounds.get_bounds();
         services.settings.borrow_mut().window = Some(WindowSize {

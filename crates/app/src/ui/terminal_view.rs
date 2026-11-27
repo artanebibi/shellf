@@ -175,6 +175,10 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed into the search box or a dialog inside this view are not for the shell.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
         let Some((id, terminal, state)) = self.active() else {
             return;
         };
@@ -212,7 +216,6 @@ impl TerminalView {
             }
             KeyDecision::TextInput | KeyDecision::Ignore => {}
         }
-        let _ = window;
     }
 
     fn send_key(&mut self, key: Key, mods: Mods) {
@@ -556,12 +559,14 @@ impl TerminalView {
         let lines = text.lines().count().max(2);
         Some(
             div()
+                .id("paste-confirm")
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(theme::overlay_scrim())
+                .occlude()
                 .child(
                     div()
                         .w(px(420.))
