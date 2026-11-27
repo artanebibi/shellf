@@ -129,6 +129,14 @@ impl TextField {
         SecretString::new(std::mem::take(&mut *taken))
     }
 
+    /// Replaces the content (for example a host typed in quick connect), caret at the end.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buffer.clear();
+        self.buffer.replace(0..0, text);
+        self.forget_layout();
+        cx.notify();
+    }
+
     /// Wipes the content.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.buffer.clear();
