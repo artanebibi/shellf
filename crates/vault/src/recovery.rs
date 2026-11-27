@@ -107,16 +107,23 @@ impl RecoveryPhrase {
     /// The canonical text (12 lower-case words joined by single spaces): the Argon2id input
     /// for the recovery slot and the form stored in the vault body.
     pub(crate) fn canonical(&self) -> Zeroizing<String> {
-        let words = self.words();
-        let len = words.iter().map(|w| w.len()).sum::<usize>() + WORD_COUNT - 1;
+        let words = &list().words;
+        let len = self
+            .indices
+            .iter()
+            .map(|&i| words[usize::from(i)].len())
+            .sum::<usize>()
+            + WORD_COUNT
+            - 1;
         // Reserved up front, so the string never reallocates and leaves no copy behind.
         let mut text = Zeroizing::new(String::with_capacity(len));
-        for (i, word) in words.iter().enumerate() {
-            if i > 0 {
+        for (n, &i) in self.indices.iter().enumerate() {
+            if n > 0 {
                 text.push(' ');
             }
-            text.push_str(word);
+            text.push_str(words[usize::from(i)]);
         }
+        debug_assert_eq!(text.len(), len);
         text
     }
 }

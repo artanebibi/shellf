@@ -20,6 +20,10 @@ pub enum VaultError {
     /// or absurd settings in a file header.
     #[error("the password-hashing settings are not acceptable")]
     BadKdfParams,
+    /// The master password does not meet the policy (decision 007: at least 12 characters
+    /// and a strength score of "Good").
+    #[error("the master password is too weak: use at least 12 characters and a few words")]
+    WeakPassword,
     /// Encryption, decryption or key derivation failed unexpectedly.
     #[error("a cryptographic operation failed")]
     Crypto,

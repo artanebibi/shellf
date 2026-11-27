@@ -7,12 +7,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use shellf_core::SecretString;
 use shellf_core::paths::DataDir;
 
 use crate::error::{UnlockError, VaultError};
-use crate::format::{SlotKind, VaultFile, parse_header};
+use crate::format::{MAX_FILE_LEN, SlotKind, VaultFile};
 use crate::recovery::RecoveryPhrase;
 use crate::vault::{OpenError, SealedVault, UnlockedVault};
 
@@ -39,8 +40,8 @@ pub enum VaultSource {
 /// What happens to `vault.bin.bak` when saving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupPolicy {
-    /// Normal save: the current `vault.bin` (if it is a complete vault file) becomes the
-    /// backup, then the new data replaces `vault.bin`.
+    /// Normal save: the previous vault (the last file known to be good, see
+    /// [`VaultStore`]) becomes the backup, then the new data replaces `vault.bin`.
     KeepPrevious,
     /// The backup also gets the new data. Use after a password change or a new recovery key
     /// (so the old password stops opening the backup) and after opening from the backup
@@ -48,12 +49,35 @@ pub enum BackupPolicy {
     ReplaceWithNew,
 }
 
+/// The bytes of the last vault file known to be good, shared by every clone of a store.
+type LastGood = Arc<Mutex<Option<Vec<u8>>>>;
+
+fn lock(last_good: &LastGood) -> MutexGuard<'_, Option<Vec<u8>>> {
+    // A panic while holding the lock cannot leave the bytes half-written; keep using them.
+    last_good.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The vault files in the data folder.
-#[derive(Debug, Clone)]
+///
+/// Clones share the memory of the last vault file known to be good: the file whose body
+/// authenticated at unlock, or the last file this store saved. `KeepPrevious` saves write
+/// exactly those bytes to `vault.bin.bak`, so a `vault.bin` whose body was damaged on disk
+/// is never copied over the backup.
+#[derive(Clone)]
 pub struct VaultStore {
     dir: PathBuf,
     primary: PathBuf,
     backup: PathBuf,
+    last_good: LastGood,
+}
+
+impl std::fmt::Debug for VaultStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultStore")
+            .field("dir", &self.dir)
+            .field("knows_good_file", &lock(&self.last_good).is_some())
+            .finish()
+    }
 }
 
 /// `path` with `.tmp` appended (`vault.bin` -> `vault.bin.tmp`).
@@ -87,13 +111,36 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Reads and parses a vault file. `Ok(None)` if it does not exist.
+fn not_found() -> VaultError {
+    VaultError::Io(io::Error::from(io::ErrorKind::NotFound))
+}
+
+fn is_not_found(err: &VaultError) -> bool {
+    matches!(err, VaultError::Io(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Reads and parses a vault file. `Ok(None)` if it does not exist; `Err(Io)` if it exists
+/// but could not be read (locked by another program, a folder...), which is not damage;
+/// `Damaged` if it is bigger than [`MAX_FILE_LEN`] (checked before reading) or does not parse.
 fn read_file(path: &Path) -> Result<Option<VaultFile>, VaultError> {
-    match fs::read(path) {
-        Ok(bytes) => VaultFile::parse(bytes).map(Some),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(VaultError::Io(err)),
+    let len = match fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(VaultError::Io(err)),
+    };
+    if len > MAX_FILE_LEN {
+        return Err(VaultError::Damaged);
     }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(VaultError::Io(err)),
+    };
+    // The file could have grown between the two calls.
+    if bytes.len() as u64 > MAX_FILE_LEN {
+        return Err(VaultError::Damaged);
+    }
+    VaultFile::parse(bytes).map(Some)
 }
 
 impl VaultStore {
@@ -103,6 +150,7 @@ impl VaultStore {
             dir: dir.path().to_path_buf(),
             primary: dir.vault_file(),
             backup: dir.vault_backup_file(),
+            last_good: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -116,37 +164,51 @@ impl VaultStore {
     }
 
     /// Reads `vault.bin` and `vault.bin.bak` from disk, without decrypting anything.
-    /// Fails only if neither file can be read as a vault (or `vault.bin` is too new).
+    ///
+    /// The backup is used only if `vault.bin` is missing or damaged (does not parse, too
+    /// big, or its body fails authentication while unlocking). Fails if neither file can be
+    /// used, if `vault.bin` is too new, or if `vault.bin` exists but cannot be read
+    /// (`VaultError::Io`, for example while antivirus or sync software holds it): falling
+    /// back then could let older backup data overwrite a newer `vault.bin`.
     pub fn load(&self) -> Result<LockedVault, VaultError> {
         let primary = match read_file(&self.primary) {
             Ok(Some(file)) => Ok(file),
-            Ok(None) => Err(VaultError::Io(io::Error::from(io::ErrorKind::NotFound))),
+            Ok(None) => Err(not_found()),
+            Err(VaultError::Io(err)) => return Err(VaultError::Io(err)),
             Err(VaultError::TooNew) => return Err(VaultError::TooNew),
             Err(err) => Err(err),
         };
-        let primary_missing =
-            matches!(&primary, Err(VaultError::Io(e)) if e.kind() == io::ErrorKind::NotFound);
-        // A missing or unreadable backup is fine as long as the primary is good.
+        let locked = |primary, backup| LockedVault {
+            primary,
+            backup,
+            source: VaultSource::Primary,
+            last_good: Some(Arc::clone(&self.last_good)),
+        };
         match (primary, read_file(&self.backup)) {
-            (Ok(file), backup) => Ok(LockedVault {
-                primary: Ok(file),
-                backup: backup.ok().flatten(),
-                source: VaultSource::Primary,
-            }),
-            (Err(err), Ok(Some(backup))) => Ok(LockedVault {
-                primary: Err(err),
-                backup: Some(backup),
-                source: VaultSource::Primary,
-            }),
+            // A missing or unreadable backup is fine as long as the primary is good.
+            (Ok(file), backup) => Ok(locked(Ok(file), backup.ok().flatten())),
+            (Err(err), Ok(Some(backup))) => Ok(locked(Err(err), Some(backup))),
             (Err(err), Ok(None)) => Err(err),
-            // Report the backup's problem only if there was no primary at all.
-            (Err(err), Err(backup_err)) => Err(if primary_missing { backup_err } else { err }),
+            (Err(err), Err(backup_err)) => Err(
+                if is_not_found(&err) || matches!(backup_err, VaultError::Io(_)) {
+                    backup_err
+                } else {
+                    err
+                },
+            ),
         }
     }
 
     /// Writes the vault atomically (spec): temp file, flush to disk, rename over
     /// `vault.bin`, keeping the backup as `policy` says. Leftover temp files are removed.
-    /// Never replaces a good backup with a damaged or partial `vault.bin`.
+    ///
+    /// - `KeepPrevious` writes the last vault file known to be good (see [`VaultStore`]) to
+    ///   `vault.bin.bak`, then replaces `vault.bin`. If none is known yet, the backup is left
+    ///   as it is. So a damaged or partial `vault.bin` never replaces a good backup.
+    /// - `ReplaceWithNew` replaces `vault.bin`, then writes the same bytes to the backup. If
+    ///   that second write fails, the stale `vault.bin.bak` is removed if possible (so an old
+    ///   password cannot open it) and the save still succeeds, because the new `vault.bin`
+    ///   is in place.
     pub fn save(&self, sealed: &SealedVault, policy: BackupPolicy) -> Result<(), VaultError> {
         fs::create_dir_all(&self.dir)?;
         let tmp = tmp_path(&self.primary);
@@ -158,38 +220,43 @@ impl VaultStore {
             let _ = fs::remove_file(&tmp);
             let _ = fs::remove_file(&backup_tmp);
         }
-        result.map_err(VaultError::Io)
+        result.map_err(VaultError::Io)?;
+        *lock(&self.last_good) = Some(sealed.as_bytes().to_vec());
+        Ok(())
     }
 
     fn save_inner(&self, bytes: &[u8], policy: BackupPolicy, tmp: &Path) -> io::Result<()> {
         write_synced(tmp, bytes)?;
         match policy {
             BackupPolicy::KeepPrevious => {
-                match fs::read(&self.primary) {
-                    Ok(current) if parse_header(&current).is_ok() => {
-                        write_atomic(&self.backup, &current)?;
-                    }
-                    // Missing, unreadable or not a complete vault file: keep the old backup.
-                    _ => {}
+                let previous = lock(&self.last_good).clone();
+                if let Some(previous) = previous {
+                    write_atomic(&self.backup, &previous)?;
                 }
                 fs::rename(tmp, &self.primary)
             }
             BackupPolicy::ReplaceWithNew => {
                 fs::rename(tmp, &self.primary)?;
-                write_atomic(&self.backup, bytes)
+                if write_atomic(&self.backup, bytes).is_err() {
+                    // Best effort: a stale backup could still open with an old password.
+                    let _ = fs::remove_file(&self.backup);
+                }
+                Ok(())
             }
         }
     }
 
     /// Reads a vault file from any path, to restore an encrypted backup (spec F9 Backup).
+    /// Files over 64 MiB are refused as damaged before reading.
     pub fn load_external(path: &Path) -> Result<LockedVault, VaultError> {
         match read_file(path)? {
             Some(file) => Ok(LockedVault {
                 primary: Ok(file),
                 backup: None,
                 source: VaultSource::External,
+                last_good: None,
             }),
-            None => Err(VaultError::Io(io::Error::from(io::ErrorKind::NotFound))),
+            None => Err(not_found()),
         }
     }
 
@@ -202,11 +269,13 @@ impl VaultStore {
 /// A vault read from disk, still encrypted. Holds the primary file and, if present, the
 /// backup, so unlocking can fall back to the backup when `vault.bin` is damaged.
 pub struct LockedVault {
-    /// `vault.bin` (or the external file), or why it could not be used.
+    /// `vault.bin` (or the external file), or why it could not be used (missing or damaged).
     primary: Result<VaultFile, VaultError>,
     backup: Option<VaultFile>,
     /// What to report when the primary opens.
     source: VaultSource,
+    /// The store's memory of the last good file (`None` for external files).
+    last_good: Option<LastGood>,
 }
 
 impl std::fmt::Debug for LockedVault {
@@ -249,6 +318,14 @@ impl LockedVault {
         self.primary.is_err()
     }
 
+    /// Remembers `file` as the last good vault file of the store it came from.
+    fn opened(&self, file: &VaultFile, vault: UnlockedVault) -> UnlockedVault {
+        if let Some(last_good) = &self.last_good {
+            *lock(last_good) = Some(file.bytes().to_vec());
+        }
+        vault
+    }
+
     fn unlock(&self, kind: SlotKind, secret: &[u8]) -> Result<UnlockedVault, UnlockError> {
         let wrong = || match kind {
             SlotKind::Password => UnlockError::WrongPassword,
@@ -256,7 +333,7 @@ impl LockedVault {
         };
         let primary_error = match &self.primary {
             Ok(file) => match UnlockedVault::open(file, kind, secret, self.source) {
-                Ok(vault) => return Ok(vault),
+                Ok(vault) => return Ok(self.opened(file, vault)),
                 Err(OpenError::WrongSecret) => return Err(wrong()),
                 Err(OpenError::Vault(err)) => return Err(UnlockError::Vault(err)),
                 Err(OpenError::BodyDamaged) => VaultError::Damaged,
@@ -268,7 +345,7 @@ impl LockedVault {
             return Err(UnlockError::Vault(primary_error));
         };
         match UnlockedVault::open(backup, kind, secret, VaultSource::Backup) {
-            Ok(vault) => Ok(vault),
+            Ok(vault) => Ok(self.opened(backup, vault)),
             Err(OpenError::WrongSecret) => Err(wrong()),
             Err(OpenError::BodyDamaged) => Err(UnlockError::Vault(VaultError::Damaged)),
             Err(OpenError::Vault(err)) => Err(UnlockError::Vault(err)),
@@ -495,17 +572,17 @@ mod tests {
         f.store
             .save(&good, BackupPolicy::ReplaceWithNew)
             .expect("save");
-        let good_backup = fs::read(f.data_dir.vault_backup_file()).expect("read");
 
-        // Truncated primary.
+        // Truncated primary: the backup becomes the last good file, never the broken one.
         let bytes = fs::read(f.data_dir.vault_file()).expect("read");
         fs::write(f.data_dir.vault_file(), &bytes[..HEADER_LEN + 3]).expect("write");
+        let second = vault.seal().expect("seal");
         f.store
-            .save(&vault.seal().expect("seal"), BackupPolicy::KeepPrevious)
+            .save(&second, BackupPolicy::KeepPrevious)
             .expect("save");
         assert_eq!(
             fs::read(f.data_dir.vault_backup_file()).expect("read"),
-            good_backup
+            good.as_bytes()
         );
 
         // Garbage primary.
@@ -515,8 +592,133 @@ mod tests {
             .expect("save");
         assert_eq!(
             fs::read(f.data_dir.vault_backup_file()).expect("read"),
-            good_backup
+            second.as_bytes()
         );
+        let backup = VaultStore::load_external(&f.data_dir.vault_backup_file()).expect("load");
+        assert!(backup.unlock_with_password(&pw("pw")).is_ok());
+    }
+
+    #[test]
+    fn keep_previous_never_copies_a_damaged_body_over_backup() {
+        // The reviewer's scenario: vault.bin's body is damaged on disk while unlocked.
+        let f = fixture();
+        let vault = new_vault("pw");
+        f.store
+            .save(&vault.seal().expect("seal"), BackupPolicy::ReplaceWithNew)
+            .expect("save");
+        // A fresh store (app restart) that learns the good file by unlocking it.
+        let store = VaultStore::new(&f.data_dir);
+        let unlocked = store
+            .clone()
+            .load()
+            .expect("load")
+            .unlock_with_password(&pw("pw"))
+            .expect("unlock");
+        let len = fs::read(f.data_dir.vault_file()).expect("read").len();
+        flip(&f.data_dir.vault_file(), len - 5);
+        store
+            .save(&unlocked.seal().expect("seal"), BackupPolicy::KeepPrevious)
+            .expect("save");
+        let backup = VaultStore::load_external(&f.data_dir.vault_backup_file()).expect("load");
+        assert!(backup.unlock_with_password(&pw("pw")).is_ok());
+    }
+
+    #[test]
+    fn keep_previous_without_a_known_good_file_leaves_backup_alone() {
+        let f = fixture();
+        let vault = new_vault("pw");
+        f.store
+            .save(&vault.seal().expect("seal"), BackupPolicy::ReplaceWithNew)
+            .expect("save");
+        let backup = fs::read(f.data_dir.vault_backup_file()).expect("read");
+        // A new store has not unlocked or saved anything yet.
+        let fresh = VaultStore::new(&f.data_dir);
+        fresh
+            .save(&vault.seal().expect("seal"), BackupPolicy::KeepPrevious)
+            .expect("save");
+        assert_eq!(
+            fs::read(f.data_dir.vault_backup_file()).expect("read"),
+            backup
+        );
+        // External files never count as known good.
+        let external = VaultStore::new(&f.data_dir);
+        VaultStore::load_external(&f.data_dir.vault_file())
+            .expect("load")
+            .unlock_with_password(&pw("pw"))
+            .expect("unlock");
+        external
+            .save(&vault.seal().expect("seal"), BackupPolicy::KeepPrevious)
+            .expect("save");
+        assert_eq!(
+            fs::read(f.data_dir.vault_backup_file()).expect("read"),
+            backup
+        );
+    }
+
+    #[test]
+    fn unreadable_primary_is_an_error_not_a_fallback() {
+        let f = fixture();
+        let vault = new_vault("pw");
+        f.store
+            .save(&vault.seal().expect("seal"), BackupPolicy::ReplaceWithNew)
+            .expect("save");
+        // vault.bin exists but cannot be read as a file.
+        fs::remove_file(f.data_dir.vault_file()).expect("rm");
+        fs::create_dir(f.data_dir.vault_file()).expect("mkdir");
+        assert!(matches!(f.store.load(), Err(VaultError::Io(_))));
+    }
+
+    #[test]
+    fn oversized_files_are_damaged_before_reading() {
+        let f = fixture();
+        let vault = new_vault("pw");
+        f.store
+            .save(&vault.seal().expect("seal"), BackupPolicy::ReplaceWithNew)
+            .expect("save");
+        // A sparse file just over 64 MiB.
+        let big = fs::File::options()
+            .write(true)
+            .open(f.data_dir.vault_file())
+            .expect("open");
+        big.set_len(MAX_FILE_LEN + 1).expect("grow");
+        drop(big);
+        assert!(matches!(
+            VaultStore::load_external(&f.data_dir.vault_file()),
+            Err(VaultError::Damaged)
+        ));
+        // As the primary it counts as damaged, so the good backup is used.
+        let locked = f.store.load().expect("load");
+        assert!(locked.primary_damaged());
+        let opened = locked.unlock_with_password(&pw("pw")).expect("unlock");
+        assert_eq!(opened.source(), VaultSource::Backup);
+        // Exactly the limit is still read (and then fails to parse as a vault).
+        let at_limit = fs::File::options()
+            .write(true)
+            .open(f.data_dir.vault_file())
+            .expect("open");
+        at_limit.set_len(MAX_FILE_LEN).expect("shrink");
+        drop(at_limit);
+        assert!(matches!(
+            VaultStore::load_external(&f.data_dir.vault_file()),
+            Err(VaultError::Damaged)
+        ));
+    }
+
+    #[test]
+    fn replace_with_new_survives_a_failed_backup_write() {
+        let f = fixture();
+        let vault = new_vault("pw");
+        fs::create_dir_all(f.data_dir.vault_backup_file()).expect("mkdir");
+        fs::write(f.data_dir.vault_backup_file().join("blocker"), b"x").expect("write");
+        let sealed = vault.seal().expect("seal");
+        f.store
+            .save(&sealed, BackupPolicy::ReplaceWithNew)
+            .expect("the new primary is in place, so the save succeeds");
+        assert_eq!(
+            fs::read(f.data_dir.vault_file()).expect("read"),
+            sealed.as_bytes()
+        );
+        assert!(!f.data_dir.path().join("vault.bin.bak.tmp").exists());
     }
 
     #[test]

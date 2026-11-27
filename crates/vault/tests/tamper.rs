@@ -126,8 +126,8 @@ fn absurd_kdf_settings_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (bytes, _) = sealed_file();
     let path = dir.path().join("absurd.bin");
-    // Password slot memory = 4 GiB + 1 KiB, passes = 1000, lanes = 0.
-    for (offset, value) in [(10, 4 * 1024 * 1024 + 1), (14, 1000), (18, 0u32)] {
+    // Password slot memory = 1 GiB + 1 KiB, passes = 33 or 1000, lanes = 0.
+    for (offset, value) in [(10, 1024 * 1024 + 1), (14, 33), (14, 1000), (18, 0u32)] {
         let mut bad = bytes.clone();
         bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         std::fs::write(&path, &bad).expect("write");

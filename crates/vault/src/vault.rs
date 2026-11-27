@@ -5,9 +5,9 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 use shellf_core::{SCHEMA_VERSION, SecretString, VaultData};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::error::VaultError;
+use crate::error::{UnlockError, VaultError};
 use crate::format::{self, Slot, SlotKind, VaultFile};
 use crate::kdf::{self, KdfParams};
 use crate::key::SecretKey;
@@ -85,21 +85,28 @@ impl io::Write for CountingWriter {
     }
 }
 
-impl UnlockedVault {
-    /// First run: a new vault in memory with a random data key and a new recovery phrase.
-    /// Nothing is written until the app calls [`Self::seal`] and saves the result, which it
-    /// does only after the user confirmed the recovery key.
-    ///
-    /// Refuses `params` below [`KdfParams::MINIMUM`] (unless built with `test-support`).
-    /// *Slow:* two Argon2id derivations (password and recovery phrase). Background only.
-    pub fn create(
+impl Drop for UnlockedVault {
+    fn drop(&mut self) {
+        // Threading rule 7: locking wipes the decrypted model, not only the key.
+        self.data.zeroize();
+    }
+}
+
+/// A fresh data key with both slots wrapping it.
+struct Keys {
+    data_key: SecretKey,
+    password_slot: Slot,
+    recovery_slot: Slot,
+}
+
+impl Keys {
+    /// *Slow:* two Argon2id derivations, each with a fresh salt.
+    fn new(
         password: &SecretString,
+        phrase: &RecoveryPhrase,
         params: KdfParams,
-        data: VaultData,
     ) -> Result<Self, VaultError> {
-        kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
         let data_key = SecretKey::random()?;
-        let phrase = RecoveryPhrase::generate();
         let password_slot = Slot::create(
             SlotKind::Password,
             password.expose().as_bytes(),
@@ -116,6 +123,40 @@ impl UnlockedVault {
             data_key,
             password_slot,
             recovery_slot,
+        })
+    }
+}
+
+/// The master password policy (decision 007), enforced here too, not only in the UI.
+fn check_password(password: &SecretString, weak_allowed: bool) -> Result<(), VaultError> {
+    if weak_allowed || crate::strength::evaluate(password.expose()).acceptable {
+        Ok(())
+    } else {
+        Err(VaultError::WeakPassword)
+    }
+}
+
+impl UnlockedVault {
+    /// First run: a new vault in memory with a random data key and a new recovery phrase.
+    /// Nothing is written until the app calls [`Self::seal`] and saves the result, which it
+    /// does only after the user confirmed the recovery key.
+    ///
+    /// Refuses `params` below [`KdfParams::MINIMUM`] and passwords that
+    /// [`crate::strength::evaluate`] finds not acceptable (unless built with `test-support`).
+    /// *Slow:* two Argon2id derivations (password and recovery phrase). Background only.
+    pub fn create(
+        password: &SecretString,
+        params: KdfParams,
+        data: VaultData,
+    ) -> Result<Self, VaultError> {
+        kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
+        check_password(password, kdf::WEAK_ALLOWED)?;
+        let phrase = RecoveryPhrase::generate();
+        let keys = Keys::new(password, &phrase, params)?;
+        Ok(Self {
+            data_key: keys.data_key,
+            password_slot: keys.password_slot,
+            recovery_slot: keys.recovery_slot,
             phrase,
             data,
             source: VaultSource::Primary,
@@ -193,54 +234,51 @@ impl UnlockedVault {
         )
     }
 
-    /// Sets a new master password: re-wraps the same data key, so the data is not
-    /// re-keyed. Also used right after a recovery-key unlock. Save afterwards with
-    /// `BackupPolicy::ReplaceWithNew`. *Slow* (Argon2id). Background thread only.
+    /// Sets a new master password. Also used right after a recovery-key unlock.
     ///
-    /// If `params` differ from the recovery slot's settings, the recovery slot is re-wrapped
-    /// too (same phrase, new salt), so both slots keep the same cost.
+    /// Generates a **new data key** and re-wraps both slots with fresh salts (decision 037):
+    /// the recovery slot key is derived again from the phrase held in memory. So an old copy
+    /// of the file plus the old password reveals nothing about later files. Save afterwards
+    /// with `BackupPolicy::ReplaceWithNew`. *Slow* (two Argon2id). Background thread only.
+    ///
+    /// Refuses `params` below [`KdfParams::MINIMUM`] and weak passwords (unless built with
+    /// `test-support`). On error the vault is unchanged.
     pub fn change_password(
         &mut self,
         new_password: &SecretString,
         params: KdfParams,
     ) -> Result<(), VaultError> {
         kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
-        let password_slot = Slot::create(
-            SlotKind::Password,
-            new_password.expose().as_bytes(),
-            params,
-            &self.data_key,
-        )?;
-        let recovery_slot = if self.recovery_slot.params == params {
-            None
-        } else {
-            Some(Slot::create(
-                SlotKind::Recovery,
-                self.phrase.canonical().as_bytes(),
-                params,
-                &self.data_key,
-            )?)
-        };
-        self.password_slot = password_slot;
-        if let Some(slot) = recovery_slot {
-            self.recovery_slot = slot;
-        }
+        check_password(new_password, kdf::WEAK_ALLOWED)?;
+        let keys = Keys::new(new_password, &self.phrase, params)?;
+        self.install(keys);
         Ok(())
     }
 
-    /// Replaces the recovery phrase with a new random one and re-wraps the data key for it.
-    /// Save afterwards with `BackupPolicy::ReplaceWithNew`. *Slow* (Argon2id).
-    pub fn rotate_recovery_phrase(&mut self) -> Result<&RecoveryPhrase, VaultError> {
+    /// Replaces the recovery phrase with a new random one. Needs the current master password
+    /// ([`UnlockError::WrongPassword`] otherwise), because both slots are re-made under a
+    /// **new data key** (decision 037). Save afterwards with `BackupPolicy::ReplaceWithNew`.
+    /// *Slow* (three Argon2id: check, password slot, recovery slot). On error the vault is
+    /// unchanged.
+    pub fn rotate_recovery_phrase(
+        &mut self,
+        current_password: &SecretString,
+    ) -> Result<&RecoveryPhrase, UnlockError> {
+        if !self.verify_password(current_password) {
+            return Err(UnlockError::WrongPassword);
+        }
         let phrase = RecoveryPhrase::generate();
-        let slot = Slot::create(
-            SlotKind::Recovery,
-            phrase.canonical().as_bytes(),
-            self.password_slot.params,
-            &self.data_key,
-        )?;
+        let keys = Keys::new(current_password, &phrase, self.password_slot.params)?;
+        self.install(keys);
         self.phrase = phrase;
-        self.recovery_slot = slot;
         Ok(&self.phrase)
+    }
+
+    /// Switches to a new data key and slots (the old key is wiped on drop).
+    fn install(&mut self, keys: Keys) {
+        self.data_key = keys.data_key;
+        self.password_slot = keys.password_slot;
+        self.recovery_slot = keys.recovery_slot;
     }
 
     /// Serializes and encrypts the current state with a fresh random nonce, giving the
@@ -270,6 +308,9 @@ impl UnlockedVault {
     /// Plain-text TOML of the data model for "Export unencrypted" (spec: behind a warning
     /// dialog that needs the master password). The caller must never write it anywhere
     /// except the file the user picked.
+    ///
+    /// The returned text is wiped on drop, but the `toml` serializer builds it through its
+    /// own internal buffers, which are freed without being wiped.
     pub fn export_plaintext(&self) -> Result<SecretString, VaultError> {
         toml::to_string(&self.data)
             .map(SecretString::new)
@@ -474,7 +515,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn change_password_with_new_settings_rewraps_recovery() {
+    fn change_password_with_new_settings_applies_to_both_slots() {
         let mut vault = UnlockedVault::create(&pw("old"), params(), full_model()).expect("create");
         let phrase = vault.recovery_phrase().canonical();
         let stronger = KdfParams {
@@ -483,17 +524,113 @@ pub(crate) mod tests {
         };
         vault.change_password(&pw("new"), stronger).expect("change");
         assert_eq!(vault.kdf_params(), stronger);
-        assert_eq!(vault.recovery_slot.params, stronger);
+        assert_eq!(
+            vault.recovery_slot.params, stronger,
+            "both slots keep the same cost"
+        );
         let sealed = vault.seal().expect("seal");
         assert!(reopen(&sealed, SlotKind::Recovery, phrase.as_bytes()).is_ok());
         assert!(reopen(&sealed, SlotKind::Password, b"new").is_ok());
+    }
+
+    /// The data key, unwrapped from a sealed file with the password, as an attacker with an
+    /// old copy of the file and the old password would do.
+    fn steal_key(sealed: &SealedVault, password: &[u8]) -> (VaultFile, SecretKey) {
+        let file = VaultFile::parse(sealed.as_bytes().to_vec()).expect("parse");
+        let key = file
+            .header
+            .password
+            .open(SlotKind::Password, password)
+            .expect("derive")
+            .expect("old password opens the old file");
+        (file, key)
+    }
+
+    #[test]
+    fn change_password_replaces_the_data_key() {
+        let mut vault =
+            UnlockedVault::create(&pw("old password"), params(), full_model()).expect("create");
+        let phrase = vault.recovery_phrase().canonical();
+        let old_file = vault.seal().expect("seal");
+        vault
+            .change_password(&pw("new password"), params())
+            .expect("change");
+        let new_file = vault.seal().expect("seal");
+
+        let (old, stolen) = steal_key(&old_file, b"old password");
+        assert!(
+            old.decrypt_body(&stolen).is_some(),
+            "sanity: it opens the old file"
+        );
+        let new = VaultFile::parse(new_file.as_bytes().to_vec()).expect("parse");
+        assert!(
+            new.decrypt_body(&stolen).is_none(),
+            "the old data key must not decrypt the new body"
+        );
+        assert_ne!(
+            new.header.recovery, old.header.recovery,
+            "recovery slot re-made"
+        );
+        assert!(reopen(&new_file, SlotKind::Password, b"new password").is_ok());
+        assert!(reopen(&new_file, SlotKind::Recovery, phrase.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn rotate_recovery_phrase_replaces_the_data_key() {
+        let mut vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
+        let old_file = vault.seal().expect("seal");
+        vault.rotate_recovery_phrase(&pw("pw")).expect("rotate");
+        let new_file = vault.seal().expect("seal");
+        let (_, stolen) = steal_key(&old_file, b"pw");
+        let new = VaultFile::parse(new_file.as_bytes().to_vec()).expect("parse");
+        assert!(new.decrypt_body(&stolen).is_none());
+        assert!(reopen(&new_file, SlotKind::Password, b"pw").is_ok());
+    }
+
+    #[test]
+    fn rotate_needs_the_current_password() {
+        let mut vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
+        let before = vault.recovery_phrase().canonical();
+        assert!(matches!(
+            vault.rotate_recovery_phrase(&pw("not it")),
+            Err(UnlockError::WrongPassword)
+        ));
+        assert_eq!(vault.recovery_phrase().canonical(), before, "unchanged");
+        assert!(vault.verify_password(&pw("pw")));
+    }
+
+    #[test]
+    fn weak_passwords_are_refused_by_the_policy_check() {
+        for weak in ["", "password", "short", "aaaaaaaaaaaaaaaa", "password1234"] {
+            assert!(
+                matches!(
+                    check_password(&pw(weak), false),
+                    Err(VaultError::WeakPassword)
+                ),
+                "{weak}"
+            );
+            assert!(check_password(&pw(weak), true).is_ok());
+        }
+        assert!(check_password(&pw("correct zebra quantum marmalade"), false).is_ok());
+    }
+
+    #[test]
+    fn drop_wipes_the_model() {
+        // `Drop` calls `data.zeroize()`; check that this empties the model it holds.
+        let mut data = full_model();
+        data.zeroize();
+        assert_eq!(data, VaultData::default());
+        drop(UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create"));
     }
 
     #[test]
     fn rotate_recovery_phrase() {
         let mut vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
         let old = vault.recovery_phrase().canonical();
-        let new = vault.rotate_recovery_phrase().expect("rotate").canonical();
+        let new = vault
+            .rotate_recovery_phrase(&pw("pw"))
+            .expect("rotate")
+            .canonical();
         assert_ne!(old, new);
         let sealed = vault.seal().expect("seal");
         assert!(reopen(&sealed, SlotKind::Recovery, new.as_bytes()).is_ok());

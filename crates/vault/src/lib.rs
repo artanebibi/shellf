@@ -9,8 +9,9 @@
 //!   data key.
 //!
 //! The data key is stored twice: wrapped by a key derived from the master password and by a
-//! key derived from the recovery phrase (both Argon2id). Changing the password only re-wraps
-//! the data key.
+//! key derived from the recovery phrase (both Argon2id). Changing the password or making a
+//! new recovery key replaces the data key and re-encrypts the (small) body (decision 037),
+//! so an old copy of the file and an old password reveal nothing about later files.
 //!
 //! **Threading:** every function documented as *slow* (Argon2id, about 1 s) or that encrypts
 //! or touches disk must run on a background thread, never on the UI thread (spec threading
@@ -34,6 +35,7 @@ mod writer;
 pub use error::{UnlockError, VaultError};
 pub use guard::UnlockGuard;
 pub use kdf::KdfParams;
+pub use key::key_memory_pinned;
 pub use recovery::{Challenge, PhraseError, RecoveryPhrase};
 pub use store::{BackupPolicy, LockedVault, StoreState, VaultSource, VaultStore};
 pub use strength::StrengthReport;

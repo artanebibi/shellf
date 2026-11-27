@@ -5,6 +5,7 @@
 //! systems (only used to run the tests on a Linux dev box) a zeroizing heap box is used.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use zeroize::Zeroizing;
 
@@ -12,6 +13,16 @@ use crate::error::VaultError;
 
 /// Length of every symmetric key in the vault (data key and key-wrapping keys).
 pub(crate) const KEY_LEN: usize = 32;
+
+/// Set once any key buffer could not be pinned in RAM.
+static FALLBACK_USED: AtomicBool = AtomicBool::new(false);
+
+/// True when every key buffer allocated so far sits in page-locked memory (shown in the
+/// app's Diagnostics). False as soon as one had to fall back to ordinary memory, and always
+/// false off Windows.
+pub fn key_memory_pinned() -> bool {
+    cfg!(windows) && !FALLBACK_USED.load(Ordering::Relaxed)
+}
 
 /// 32 bytes of key material. Wiped on drop; `Debug` never shows the bytes.
 pub(crate) struct SecretKey(Storage);
@@ -31,8 +42,14 @@ impl SecretKey {
         if let Ok(buf) = shellf_win::memory::LockedBuf::new(KEY_LEN)
             && buf.as_slice().len() == KEY_LEN
         {
+            // Unlocked pages (working-set quota) are still private and wiped; only the
+            // diagnostics flag records that they could reach the page file.
+            if !buf.is_locked() {
+                FALLBACK_USED.store(true, Ordering::Relaxed);
+            }
             return Self(Storage::Locked(buf));
         }
+        FALLBACK_USED.store(true, Ordering::Relaxed);
         Self(Storage::Heap(Box::new(Zeroizing::new([0u8; KEY_LEN]))))
     }
 
@@ -88,6 +105,13 @@ mod tests {
         let mut key = SecretKey::zeroed();
         key.as_mut_bytes()[0] = 7;
         assert_eq!(key.as_bytes()[0], 7);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn never_pinned_off_windows() {
+        let _key = SecretKey::zeroed();
+        assert!(!key_memory_pinned(), "the heap box is never page-locked");
     }
 
     #[test]

@@ -61,6 +61,9 @@ const BODY_NONCE_OFFSET: usize = RECOVERY_SLOT_OFFSET + SLOT_LEN;
 const BODY_LEN_OFFSET: usize = BODY_NONCE_OFFSET + NONCE_LEN;
 /// Length of the plain header.
 pub(crate) const HEADER_LEN: usize = BODY_LEN_OFFSET + 8;
+/// Largest vault file read from disk (64 MiB); anything bigger is refused as damaged
+/// before it is read.
+pub(crate) const MAX_FILE_LEN: u64 = 64 * 1024 * 1024;
 
 /// Which key slot: the label is bound into the wrap's associated data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +209,11 @@ impl VaultFile {
     pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self, VaultError> {
         let header = parse_header(&bytes)?;
         Ok(Self { bytes, header })
+    }
+
+    /// The whole file.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// Decrypts the body with the data key. `None` if authentication fails.

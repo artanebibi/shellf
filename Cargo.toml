@@ -28,6 +28,10 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "ze
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 getrandom = "0.4.3"
 zeroize = { version = "1.9", features = ["derive"] }
+# Not used directly: listed so feature unification turns on their zeroize features (argon2
+# and chacha20poly1305 do not), wiping hash and MAC state.
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+poly1305 = { version = "0.9", features = ["zeroize"] }
 zxcvbn = { version = "3.1.1", default-features = false }
 
 # Data model and files.

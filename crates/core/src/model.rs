@@ -8,6 +8,9 @@
 //! `Debug` output of these types shows ids and counts only, never hosts, users, names or
 //! locations, so an accidental `{:?}` in a log line cannot leak machine data.
 //!
+//! Every model type implements [`Zeroize`], so the vault can wipe the decrypted model when
+//! it locks (threading rule 7). Random ids are not machine data and are skipped.
+//!
 //! Serde rule for this module: no internally tagged or untagged enums and no
 //! `#[serde(flatten)]`. Those make serde buffer values in its own private copies, which are
 //! never wiped, and some of the values here are secrets.
@@ -17,6 +20,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::secret::SecretString;
 
@@ -74,7 +78,7 @@ id_type!(
 );
 
 /// Everything about the user's machines. The whole structure is encrypted on disk.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, Zeroize)]
 #[serde(default)]
 pub struct VaultData {
     pub folders: Vec<Folder>,
@@ -95,11 +99,13 @@ impl fmt::Debug for VaultData {
 }
 
 /// A folder in the sessions sidebar. Folders nest through `parent`.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
 pub struct Folder {
+    #[zeroize(skip)]
     pub id: FolderId,
     pub name: String,
     #[serde(default)]
+    #[zeroize(skip)]
     pub parent: Option<FolderId>,
 }
 
@@ -113,10 +119,12 @@ impl fmt::Debug for Folder {
 }
 
 /// A saved SSH session (spec F1/F2). Only host, user and country are needed for a new one.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
 pub struct Session {
+    #[zeroize(skip)]
     pub id: SessionId,
     #[serde(default)]
+    #[zeroize(skip)]
     pub folder: Option<FolderId>,
     pub name: String,
     pub host: String,
@@ -144,7 +152,7 @@ impl fmt::Debug for Session {
 
 /// Where a machine is. Country is required; city is optional. A city that is not in the
 /// bundled list is a custom place and stores its own coordinates instead of a GeoNames id.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
 pub struct Location {
     pub country: CountryCode,
     #[serde(default)]
@@ -174,7 +182,7 @@ impl fmt::Debug for Location {
 }
 
 /// Latitude and longitude in degrees, for a custom place.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Zeroize)]
 pub struct Coordinates {
     pub lat: f64,
     pub lon: f64,
@@ -188,7 +196,8 @@ impl fmt::Debug for Coordinates {
 
 /// An ISO 3166-1 alpha-2 country code such as `DE`, always stored in upper case.
 /// This checks the format only; the list of real countries arrives with the `geo` crate.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Zeroizing leaves `[0, 0]`, which is not a valid code; only for values being dropped.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Zeroize)]
 pub struct CountryCode([u8; 2]);
 
 impl CountryCode {
@@ -229,7 +238,7 @@ impl<'de> Deserialize<'de> for CountryCode {
 }
 
 /// How a session logs in (spec F2, Auth section).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Zeroize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Auth {
     /// A password: the saved one, or asked for at every connect when `saved` is `None`.
@@ -252,6 +261,16 @@ pub enum KeyRef {
     File(PathBuf),
 }
 
+impl Zeroize for KeyRef {
+    fn zeroize(&mut self) {
+        if let Self::File(path) = self {
+            // Take the path's bytes out and wipe them (no unsafe needed).
+            let bytes = std::mem::take(path).into_os_string().into_encoded_bytes();
+            drop(Zeroizing::new(bytes));
+        }
+    }
+}
+
 impl fmt::Debug for KeyRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -271,10 +290,12 @@ pub enum KeyKind {
 }
 
 /// A private key imported into the vault, so it no longer has to sit in `~/.ssh`.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
 pub struct StoredKey {
+    #[zeroize(skip)]
     pub id: KeyId,
     pub name: String,
+    #[zeroize(skip)]
     pub kind: KeyKind,
     /// The private key in OpenSSH text format.
     pub private_key: SecretString,
@@ -293,7 +314,7 @@ impl fmt::Debug for StoredKey {
 }
 
 /// A trusted server host key (spec F9, Known hosts).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
 pub struct KnownHost {
     pub host: String,
     pub port: u16,
@@ -359,6 +380,23 @@ mod tests {
             keys: vec![key],
             known_hosts: vec![known],
         }
+    }
+
+    #[test]
+    fn zeroize_clears_machine_data() {
+        let mut data = sample();
+        data.sessions[0].auth = Auth::Key {
+            key: KeyRef::File("C:\\keys\\id".into()),
+            use_agent: true,
+        };
+        let mut file_ref = KeyRef::File("C:\\keys\\id".into());
+        file_ref.zeroize();
+        assert_eq!(file_ref, KeyRef::File(PathBuf::new()));
+        let mut location = data.sessions[0].location.clone();
+        location.zeroize();
+        assert_eq!(location.city, None);
+        data.zeroize();
+        assert_eq!(data, VaultData::default());
     }
 
     #[test]

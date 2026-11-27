@@ -20,11 +20,11 @@ pub struct KdfParams {
     pub parallelism: u32,
 }
 
-/// Largest memory setting accepted from a file header (4 GiB), so a crafted header cannot
-/// make the app allocate without limit.
-pub(crate) const MAX_OPEN_MEMORY_KIB: u32 = 4 * 1024 * 1024;
-/// Largest number of passes accepted from a file header.
-pub(crate) const MAX_OPEN_ITERATIONS: u32 = 64;
+/// Largest memory setting accepted from a file header (1 GiB), so a crafted header cannot
+/// make the app allocate without limit. Calibration stays well below (512 MiB).
+pub(crate) const MAX_OPEN_MEMORY_KIB: u32 = 1024 * 1024;
+/// Largest number of passes accepted from a file header (calibration stays at 16 or less).
+pub(crate) const MAX_OPEN_ITERATIONS: u32 = 32;
 /// Largest number of lanes accepted from a file header.
 pub(crate) const MAX_OPEN_PARALLELISM: u32 = 16;
 
@@ -265,6 +265,15 @@ mod tests {
             ..KdfParams::MINIMUM
         };
         assert!(check_new_params(absurd, true).is_err());
+    }
+
+    #[test]
+    fn cap_values() {
+        assert_eq!(MAX_OPEN_MEMORY_KIB, 1024 * 1024, "1 GiB");
+        assert_eq!(MAX_OPEN_ITERATIONS, 32);
+        assert_eq!(MAX_OPEN_PARALLELISM, 16);
+        assert_eq!(CALIBRATE_MAX_MEMORY_KIB, 512 * 1024);
+        assert_eq!(CALIBRATE_MAX_ITERATIONS, 16);
     }
 
     #[test]
