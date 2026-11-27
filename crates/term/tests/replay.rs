@@ -98,8 +98,8 @@ fn htop_start_screen() {
     // The column header, with the sort arrow (U+25BD) as one cell.
     let header = row(&f, 9);
     assert!(header.starts_with("  PID USER       PRI  NI  VIRT"), "{header:?}");
-    assert_eq!(cell(&f, 9, 49), '▽');
-    assert_eq!(cell(&f, 9, 50), 'M');
+    assert_eq!(cell(&f, 9, 50), '▽');
+    assert_eq!(cell(&f, 9, 51), 'M');
     // Header in black on green (SGR 30;42), the function key bar on cyan (46).
     let pal = Palette::campbell();
     let h = run_at(&f, 9, 2);
