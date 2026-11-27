@@ -10,10 +10,10 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 | # | Task | Crate / files | Owner | Status |
 | --- | --- | --- | --- | --- |
 | M0.1 | Workspace, CLAUDE.md, SPEC.md, decisions, `core` data model, interface contracts for `vault` and `win` | root, `crates/core` | lead | done |
-| M0.2 | Vault: Argon2id + calibration, XChaCha20-Poly1305, file format, atomic save with backup, recovery key, strength meter, unlock delay, writer thread | `crates/vault` | vault worker | in progress |
-| M0.3 | Windows wrappers: VirtualLock memory, idle time, lock/disconnect/sleep events, AppData folder, process/GPU metrics, message box | `crates/win` | win worker | in progress |
+| M0.2 | Vault: Argon2id + calibration, XChaCha20-Poly1305, file format, atomic save with backup, recovery key, strength meter, unlock delay, writer thread | `crates/vault` | vault worker | merged (95 tests); lead fixes in decision 036; security review running |
+| M0.3 | Windows wrappers: VirtualLock memory, idle time, lock/disconnect/sleep events, AppData folder, process/GPU metrics, message box | `crates/win` | win worker | merged; tests link for Windows, run only on Windows CI |
 | M0.4 | App: window with the empty six-region layout, first-run setup, unlock screen, recovery-key unlock, wrong-password delay, auto-lock, lock now, Settings (auto-lock, diagnostics, About) | `crates/app` | app worker | in progress |
-| M0.5 | CI on `windows-latest` (fmt, clippy, build, test, deny), `deny.toml`, toolchain pin, dev scripts, README | `.github/`, `deny.toml`, `scripts/` | CI worker | in progress |
+| M0.5 | CI on `windows-latest` (fmt, clippy, build, test, deny), `deny.toml`, toolchain pin, dev scripts, README | `.github/`, `deny.toml`, `scripts/` | CI worker | merged; lead added `scripts/hard-rule-checks.sh` |
 | M0.6 | Integration, fresh-context review, vault security review, tester run, owner test list | all | lead, reviewers, tester | pending |
 
 Parallel: M0.2, M0.3, M0.4 and M0.5 run at the same time (spec Roadmap). The app codes
