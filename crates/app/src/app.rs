@@ -102,7 +102,11 @@ pub fn run() {
     let state = store.state();
     log::info!("vault: {state:?}");
 
-    let stress_tabs = match parse_stress_tabs(std::env::args().skip(1)) {
+    // F12: `args()` panics on arguments that are not valid Unicode; skip those instead.
+    let args = std::env::args_os()
+        .skip(1)
+        .filter_map(|arg| arg.into_string().ok());
+    let stress_tabs = match parse_stress_tabs(args) {
         Ok(n) => n,
         Err(message) => {
             log::warn!("ignoring the command line: {message}");
@@ -160,7 +164,8 @@ fn open_main_window(
     Ok(())
 }
 
-/// On close: drop the vault, save the window size in the background, then close.
+/// On close: drop the vault, save the window size in the background, wait for queued
+/// vault saves, then close.
 fn install_close_handler(services: Rc<Services>, window: &mut gpui::Window, cx: &mut App) {
     let closing = Rc::new(Cell::new(false));
     let saved = Rc::new(Cell::new(false));
@@ -180,10 +185,13 @@ fn install_close_handler(services: Rc<Services>, window: &mut gpui::Window, cx: 
             maximized: matches!(window_bounds, WindowBounds::Maximized(_)),
         });
         let save = services.save_settings(cx);
+        // F6: vault saves still queued must reach the disk before the process ends.
+        let vault_saves = services.writer.flush();
         let handle = window.window_handle();
         let saved = saved.clone();
         cx.spawn(async move |cx| {
             save.await;
+            let _ = vault_saves.await;
             saved.set(true);
             let _ = cx.update_window(handle, |_, window, _| window.remove_window());
         })

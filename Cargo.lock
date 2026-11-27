@@ -4294,7 +4294,6 @@ dependencies = [
  "shellf-core",
  "shellf-vault",
  "shellf-win",
- "tempfile",
  "zeroize",
 ]
 

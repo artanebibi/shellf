@@ -7,6 +7,18 @@ use gpui::{
 
 use super::theme;
 
+/// Tab index of buttons, checkboxes and chips: after the text fields of a screen (which
+/// use small numbers), in the order they are drawn.
+pub const CONTROL_TAB_INDEX: isize = 100;
+
+/// Makes an enabled control reachable with Tab, activated with Enter or Space (GPUI fires
+/// `on_click` for a focused element on those keys), with a visible focus ring.
+fn keyboard_focusable(control: Stateful<Div>) -> Stateful<Div> {
+    control
+        .tab_index(CONTROL_TAB_INDEX)
+        .focus(|s| s.border_color(theme::border_focus()))
+}
+
 /// How a button looks.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -33,6 +45,8 @@ pub fn button(
         .flex_none()
         .items_center()
         .justify_center()
+        .border_1()
+        .border_color(gpui::transparent_black())
         .child(label.into());
     let styled = match kind {
         ButtonKind::Link => base
@@ -60,7 +74,7 @@ pub fn button(
         }
     };
     if enabled {
-        styled.cursor_pointer().on_click(on_click)
+        keyboard_focusable(styled.cursor_pointer().on_click(on_click))
     } else {
         styled.cursor_default()
     }
@@ -99,6 +113,8 @@ pub fn chip(
         })
         .child(label.into())
         .on_click(on_click)
+        .tab_index(CONTROL_TAB_INDEX)
+        .focus(|s| s.border_color(theme::border_focus()))
 }
 
 /// A checkbox with its label; the whole row is clickable.
@@ -113,6 +129,11 @@ pub fn checkbox(
         .flex()
         .items_center()
         .gap(px(10.))
+        .px(px(4.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .cursor_pointer()
         .child(
             div()
@@ -138,6 +159,7 @@ pub fn checkbox(
         )
         .child(label.into())
         .on_click(on_click)
+        .map(keyboard_focusable)
 }
 
 /// A screen title.

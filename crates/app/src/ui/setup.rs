@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px, relative,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Subscription,
+    Window, div, prelude::*, px, relative,
 };
 use shellf_core::VaultData;
 use shellf_vault::recovery::CHALLENGE_WORDS;
@@ -24,9 +24,12 @@ use crate::logic::format::challenge_prompt;
 use crate::logic::slot::Generation;
 use crate::services::Services;
 
-/// Setup is done: the vault is saved and unlocked (generation in the vault slot).
-pub struct SetupFinished {
-    pub generation: Generation,
+/// What setup tells the root view.
+pub enum SetupEvent {
+    /// The vault is saved and unlocked (generation in the vault slot).
+    Finished { generation: Generation },
+    /// The save failed; the screen shows why. A lock waiting for the save applies now.
+    SaveFailed,
 }
 
 enum Step {
@@ -49,10 +52,14 @@ pub struct SetupView {
     challenge: Option<Challenge>,
     answers: Vec<Entity<TextField>>,
     wrong: [bool; CHALLENGE_WORDS],
+    /// Keyboard focus for the main control of button-only steps (F9).
+    start_focus: FocusHandle,
+    checkbox_focus: FocusHandle,
+    failed_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<SetupFinished> for SetupView {}
+impl EventEmitter<SetupEvent> for SetupView {}
 
 impl SetupView {
     pub fn new(services: Rc<Services>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -91,6 +98,9 @@ impl SetupView {
             challenge: None,
             answers,
             wrong: [false; CHALLENGE_WORDS],
+            start_focus: control_focus(cx),
+            checkbox_focus: control_focus(cx),
+            failed_focus: control_focus(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -120,6 +130,22 @@ impl SetupView {
         if self.generation.take().is_some() {
             // Only setup's own vault can be in the slot now; `clear` never blocks.
             self.services.vault.clear();
+        }
+    }
+
+    /// Puts keyboard focus on the main control of the current step.
+    pub fn focus(&self, window: &mut Window, cx: &gpui::App) {
+        match self.step {
+            Step::Welcome => window.focus(&self.start_focus),
+            Step::Password => self.form.read(cx).focus(window, cx),
+            Step::RecoveryKey => window.focus(&self.checkbox_focus),
+            Step::Confirm => {
+                if let Some(first) = self.answers.first() {
+                    first.read(cx).focus(window);
+                }
+            }
+            Step::Failed(_) => window.focus(&self.failed_focus),
+            Step::Working | Step::Saving => {}
         }
     }
 
@@ -177,7 +203,7 @@ impl SetupView {
     fn vault_created(
         &mut self,
         created: Result<(Generation, Vec<Zeroizing<String>>), shellf_vault::VaultError>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match created {
@@ -189,10 +215,16 @@ impl SetupView {
             }
             Err(err) => {
                 log::error!("could not create the vault: {err}");
-                self.step =
-                    Step::Failed(format!("shellf could not set up your vault: {err}").into());
+                self.step = Step::Failed(
+                    format!(
+                        "shellf could not set up your vault. {}",
+                        super::plain_vault_error(&err)
+                    )
+                    .into(),
+                );
             }
         }
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -222,11 +254,12 @@ impl SetupView {
         cx.notify();
     }
 
-    fn back_to_words(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn back_to_words(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         for field in &self.answers {
             field.update(cx, |f, cx| f.clear(cx));
         }
         self.step = Step::RecoveryKey;
+        window.focus(&self.checkbox_focus);
         cx.notify();
     }
 
@@ -295,26 +328,27 @@ impl SetupView {
                     .await
                 {
                     Ok(Ok(())) => Ok(()),
-                    Ok(Err(err)) => Err(err.to_string()),
+                    Ok(Err(err)) => Err(super::plain_vault_error(&err)),
                     Err(_) => Err("the vault writer stopped".to_string()),
                 },
-                Some(Err(err)) => Err(err.to_string()),
+                Some(Err(err)) => Err(super::plain_vault_error(&err)),
                 None => Err("the new vault is no longer in memory".to_string()),
             };
             this.update(cx, |this, cx| match saved {
                 Ok(()) => {
                     log::info!("first-run setup finished; vault saved");
                     this.generation = None;
-                    cx.emit(SetupFinished { generation });
+                    cx.emit(SetupEvent::Finished { generation });
                 }
                 Err(err) => {
                     log::error!("could not save the new vault: {err}");
                     this.step = Step::Failed(
                         format!(
-                            "shellf could not save your vault: {err}. Nothing was changed on disk."
+                            "shellf could not save your vault: {err} Nothing was changed on disk."
                         )
                         .into(),
                     );
+                    cx.emit(SetupEvent::SaveFailed);
                     cx.notify();
                 }
             })
@@ -367,13 +401,18 @@ impl SetupView {
                          nobody can get your data back.",
                     ),
             )
-            .child(div().flex().justify_end().child(button(
-                "setup-start",
-                "Create master password",
-                ButtonKind::Primary,
-                true,
-                cx.listener(Self::start),
-            )))
+            .child(
+                div().flex().justify_end().child(
+                    button(
+                        "setup-start",
+                        "Create master password",
+                        ButtonKind::Primary,
+                        true,
+                        cx.listener(Self::start),
+                    )
+                    .track_focus(&self.start_focus),
+                ),
+            )
     }
 
     fn render_password(&self) -> gpui::Div {
@@ -454,12 +493,15 @@ impl SetupView {
                 "This is the only time shellf shows them. Later you can see them again only in \
                  Settings, after typing your master password.",
             ))
-            .child(checkbox(
-                "written-down",
-                self.written_down,
-                "I have written down my recovery key",
-                cx.listener(Self::toggle_written_down),
-            ))
+            .child(
+                checkbox(
+                    "written-down",
+                    self.written_down,
+                    "I have written down my recovery key",
+                    cx.listener(Self::toggle_written_down),
+                )
+                .track_focus(&self.checkbox_focus),
+            )
             .child(div().flex().justify_end().child(button(
                 "words-continue",
                 "Continue",
@@ -543,13 +585,16 @@ impl SetupView {
                     .flex()
                     .justify_end()
                     .gap(px(10.))
-                    .child(button(
-                        "setup-restart",
-                        "Start again",
-                        ButtonKind::Normal,
-                        true,
-                        cx.listener(Self::restart_clicked),
-                    ))
+                    .child(
+                        button(
+                            "setup-restart",
+                            "Start again",
+                            ButtonKind::Normal,
+                            true,
+                            cx.listener(Self::restart_clicked),
+                        )
+                        .track_focus(&self.failed_focus),
+                    )
                     .when(can_retry, |d| {
                         d.child(button(
                             "setup-retry",
@@ -576,4 +621,11 @@ impl Render for SetupView {
         };
         super::centered_card(body, px(560.))
     }
+}
+
+/// A focus handle for a button or checkbox that Tab reaches after the text fields.
+fn control_focus(cx: &mut Context<SetupView>) -> FocusHandle {
+    cx.focus_handle()
+        .tab_index(super::widgets::CONTROL_TAB_INDEX)
+        .tab_stop(true)
 }

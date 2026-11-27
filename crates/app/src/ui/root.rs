@@ -17,13 +17,14 @@ use shellf_vault::StoreState;
 use shellf_win::events::{SystemEvent, SystemEventListener};
 
 use super::new_password::{NewPasswordSaved, NewPasswordView};
-use super::setup::{SetupFinished, SetupView};
+use super::setup::{SetupEvent, SetupView};
 use super::theme;
 use super::unlock::{UnlockEvent, UnlockView, VaultProblem};
 use super::widgets::{ButtonKind, button, heading, paragraph};
 use super::workspace::{LockRequested, WorkspaceView};
 use crate::actions::{FocusNext, FocusPrev, LockNow};
 use crate::logic::format::millis;
+use crate::logic::gate::{AfterSetupSave, after_setup_save};
 use crate::logic::slot::Generation;
 use crate::services::Services;
 
@@ -46,6 +47,8 @@ pub struct Root {
     services: Rc<Services>,
     screen: Screen,
     focus_handle: FocusHandle,
+    /// The main button of the vault-error screen (F9).
+    problem_focus: FocusHandle,
     /// A lock arrived while first-run setup was saving; lock as soon as it is done.
     lock_pending: bool,
     cold_start_recorded: bool,
@@ -64,6 +67,10 @@ impl Root {
             services,
             screen: Screen::Problem(VaultProblem::Other(String::new())),
             focus_handle: cx.focus_handle(),
+            problem_focus: cx
+                .focus_handle()
+                .tab_index(super::widgets::CONTROL_TAB_INDEX)
+                .tab_stop(true),
             lock_pending: false,
             cold_start_recorded: false,
             _screen_subscriptions: Vec::new(),
@@ -86,18 +93,36 @@ impl Root {
         self._screen_subscriptions = vec![cx.subscribe_in(
             &view,
             window,
-            |this, _, event: &SetupFinished, window, cx| {
-                let generation = event.generation;
-                if std::mem::take(&mut this.lock_pending) {
-                    this.services.vault.clear();
-                    log::info!("locked (requested while setup was saving)");
-                    this.show_unlock(window, cx);
-                } else {
-                    this.show_workspace(generation, false, window, cx);
+            |this, view, event: &SetupEvent, window, cx| {
+                let (saved, generation) = match event {
+                    SetupEvent::Finished { generation } => (true, Some(*generation)),
+                    SetupEvent::SaveFailed => (false, None),
+                };
+                // F2: a lock that waited for the save applies now, saved or not.
+                let lock_pending = std::mem::take(&mut this.lock_pending);
+                match after_setup_save(saved, lock_pending) {
+                    AfterSetupSave::OpenWorkspace => {
+                        if let Some(generation) = generation {
+                            this.show_workspace(generation, false, window, cx);
+                        }
+                    }
+                    AfterSetupSave::Lock => {
+                        this.services.vault.clear();
+                        log::info!("locked (requested while setup was saving)");
+                        this.show_unlock(window, cx);
+                    }
+                    AfterSetupSave::RestartSetup => {
+                        view.update(cx, |v, cx| v.wipe(cx));
+                        this.services.vault.clear();
+                        log::info!("setup restarted (lock requested while saving)");
+                        this.show_setup(window, cx);
+                    }
+                    AfterSetupSave::ShowError => {}
                 }
             },
         )];
-        window.focus(&self.focus_handle);
+        self.lock_pending = false;
+        view.read(cx).focus(window, cx);
         self.screen = Screen::Setup(view);
         cx.notify();
     }
@@ -120,7 +145,7 @@ impl Root {
                         UnlockEvent::Problem(problem) => {
                             this._screen_subscriptions.clear();
                             this.screen = Screen::Problem(problem.clone());
-                            window.focus(&this.focus_handle);
+                            window.focus(&this.problem_focus);
                             cx.notify();
                         }
                     }
@@ -180,6 +205,14 @@ impl Root {
             ];
         let handle = view.read(cx).focus_handle(cx);
         window.focus(&handle);
+        log::info!(
+            "keys pinned in memory: {}",
+            if shellf_vault::key_memory_pinned() {
+                "yes"
+            } else {
+                "no"
+            }
+        );
         self.screen = Screen::Workspace(view);
         cx.notify();
     }
@@ -211,8 +244,16 @@ impl Root {
                 }
                 return;
             }
-            Screen::Unlock(_) | Screen::Problem(_) => return,
+            Screen::Unlock(view) => {
+                // F1 and F13: an attempt in flight must not open the workspace, and what
+                // was typed so far goes.
+                self.services.gate.borrow_mut().cancel_all();
+                view.update(cx, |v, cx| v.on_lock(cx));
+                return;
+            }
+            Screen::Problem(_) => return,
         }
+        self.services.gate.borrow_mut().cancel_all();
         self.services.vault.clear();
         log::info!("locked ({reason})");
         self.show_unlock(window, cx);
@@ -293,22 +334,20 @@ impl Root {
 
     // ----- Rendering -----
 
-    fn record_cold_start(&mut self) {
+    /// F14: GPUI runs `on_next_frame` callbacks at the start of the next frame request,
+    /// before that frame is drawn. The first frame is drawn while the window opens and
+    /// presented at the following frame request, so a callback registered from inside the
+    /// first `on_next_frame` callback runs after the first frame has been shown (at most one
+    /// refresh interval late).
+    fn schedule_cold_start(&mut self, window: &mut Window) {
         if self.cold_start_recorded {
             return;
         }
         self.cold_start_recorded = true;
-        match shellf_win::metrics::process_start_time() {
-            Ok(start) => {
-                let elapsed = SystemTime::now()
-                    .duration_since(start)
-                    .unwrap_or(Duration::ZERO);
-                let ms = millis(elapsed);
-                self.services.cold_start_ms.set(Some(ms));
-                log::info!("cold start: {ms} ms");
-            }
-            Err(err) => log::warn!("cannot measure cold start: {err}"),
-        }
+        let services = self.services.clone();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, _| record_cold_start(&services));
+        });
     }
 
     fn render_problem(&self, problem: &VaultProblem, cx: &mut Context<Self>) -> gpui::Div {
@@ -319,10 +358,15 @@ impl Root {
             VaultProblem::Damaged => "Your vault file is damaged, and its backup copy could \
                 not be opened either."
                 .to_string(),
+            VaultProblem::Unreadable(detail) => format!(
+                "shellf could not read your vault file. Another program (antivirus, backup or \
+                 sync software) may be using it. Wait a moment, then try again. Details: {detail}"
+            ),
             VaultProblem::Other(detail) => {
-                format!("shellf could not read your vault files. Details: {detail}")
+                format!("shellf could not read your vault files. {detail}")
             }
         };
+        let retry = matches!(problem, VaultProblem::Unreadable(_));
         let body = div()
             .flex()
             .flex_col()
@@ -343,20 +387,50 @@ impl Root {
                 "shellf will not create a new vault over these files. Keep a copy of the \
                  folder before you change anything in it.",
             ))
-            .child(div().flex().justify_end().child(button(
-                "problem-quit",
-                "Close shellf",
-                ButtonKind::Primary,
-                true,
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.quit()),
-            )));
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        button(
+                            "problem-quit",
+                            "Close shellf",
+                            if retry {
+                                ButtonKind::Normal
+                            } else {
+                                ButtonKind::Primary
+                            },
+                            true,
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.quit()),
+                        )
+                        .when(!retry, |b| b.track_focus(&self.problem_focus)),
+                    )
+                    .when(retry, |d| {
+                        d.child(
+                            button(
+                                "problem-retry",
+                                "Try again",
+                                ButtonKind::Primary,
+                                true,
+                                // Back to the unlock screen; its next attempt flushes queued
+                                // saves and reads the files again.
+                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    log::info!("trying to read the vault again");
+                                    this.show_unlock(window, cx);
+                                }),
+                            )
+                            .track_focus(&self.problem_focus),
+                        )
+                    }),
+            );
         super::centered_card(body, px(560.))
     }
 }
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.record_cold_start();
+        self.schedule_cold_start(window);
         let screen = match &self.screen {
             Screen::Setup(view) => view.clone().into_any_element(),
             Screen::Unlock(view) => view.clone().into_any_element(),
@@ -367,7 +441,6 @@ impl Render for Root {
                 self.render_problem(&problem, cx).into_any_element()
             }
         };
-        let _ = window;
         div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -377,5 +450,19 @@ impl Render for Root {
             .font_family(theme::UI_FONT)
             .bg(theme::bg())
             .child(screen)
+    }
+}
+
+fn record_cold_start(services: &Services) {
+    match shellf_win::metrics::process_start_time() {
+        Ok(start) => {
+            let elapsed = SystemTime::now()
+                .duration_since(start)
+                .unwrap_or(Duration::ZERO);
+            let ms = millis(elapsed);
+            services.cold_start_ms.set(Some(ms));
+            log::info!("cold start: {ms} ms (first frame shown)");
+        }
+        Err(err) => log::warn!("cannot measure cold start: {err}"),
     }
 }

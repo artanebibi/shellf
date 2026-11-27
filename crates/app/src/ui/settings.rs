@@ -9,7 +9,6 @@ use gpui::{
 };
 use shellf_core::settings::AUTO_LOCK_CHOICES;
 use shellf_core::{APP_NAME, APP_VERSION};
-use shellf_vault::BackupPolicy;
 use shellf_vault::recovery::WORD_LIST_CREDIT;
 use shellf_win::metrics::{GpuMemoryUsage, MemoryUsage};
 use zeroize::Zeroizing;
@@ -19,9 +18,9 @@ use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{ButtonKind, button, chip, error_text, heading, paragraph, subheading};
 use crate::actions::CloseSettings;
-use crate::logic::format::format_bytes;
+use crate::logic::format::{format_bytes, wait_message};
 use crate::logic::slot::Generation;
-use crate::services::Services;
+use crate::services::{PasswordChange, Services};
 
 /// What the panel tells the workspace.
 pub enum SettingsEvent {
@@ -78,6 +77,7 @@ pub struct SettingsView {
     recovery_words: Vec<Zeroizing<String>>,
     recovery_busy: bool,
     recovery_outcome: Option<Outcome>,
+    ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,8 +132,24 @@ impl SettingsView {
             recovery_words: Vec::new(),
             recovery_busy: false,
             recovery_outcome: None,
+            ticking: false,
             _subscriptions: subscriptions,
         };
+        if this.services.guard_ready() {
+            this.sync_wait(cx);
+        } else {
+            let load = this.services.load_guard(cx);
+            cx.spawn(async move |this, cx| {
+                let guard = load.await;
+                this.update(cx, |this, cx| {
+                    this.services.set_guard(guard);
+                    this.sync_wait(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         // Spec: log the diagnostics values whenever the panel opens.
         this.refresh_diagnostics(true, cx);
         this
@@ -170,6 +186,37 @@ impl SettingsView {
             Section::Security | Section::About => window.focus(&self.focus_handle),
         }
         cx.notify();
+    }
+
+    // ----- The wrong-password wait (F7: Settings uses the same guard as the unlock screen) -----
+
+    fn can_check_password(&self) -> bool {
+        self.services.guard_ready() && self.services.guard_wait().is_none()
+    }
+
+    /// Blocks the password form during a wait and keeps the countdown ticking.
+    fn sync_wait(&mut self, cx: &mut Context<Self>) {
+        let waiting = !self.can_check_password();
+        self.new_password
+            .update(cx, |f, cx| f.set_blocked(waiting, cx));
+        if waiting && !self.ticking && self.services.guard_wait().is_some() {
+            self.ticking = true;
+            super::tick_every_second(cx, |this: &mut Self, cx| {
+                let waiting = this.services.guard_wait().is_some();
+                this.ticking = waiting;
+                let blocked = !this.can_check_password();
+                this.new_password
+                    .update(cx, |f, cx| f.set_blocked(blocked, cx));
+                waiting
+            });
+        }
+    }
+
+    /// The countdown line, if a wait is running.
+    fn wait_line(&self) -> Option<gpui::Div> {
+        self.services
+            .guard_wait()
+            .map(|wait| error_text(wait_message(wait)))
     }
 
     // ----- Security -----
@@ -209,7 +256,7 @@ impl SettingsView {
     // ----- Master password -----
 
     fn change_password(&mut self, cx: &mut Context<Self>) {
-        if self.password_busy {
+        if self.password_busy || !self.can_check_password() {
             return;
         }
         if self.current_password.read(cx).is_empty() {
@@ -229,49 +276,41 @@ impl SettingsView {
         cx.notify();
 
         let services = self.services.clone();
-        let slot = services.vault.clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let sealed = cx
-                .background_spawn(async move {
-                    slot.with(generation, |vault| {
-                        if !vault.verify_password(&current) {
-                            return Ok(None);
-                        }
-                        let params = vault.kdf_params();
-                        vault.change_password(&new, params)?;
-                        vault.seal().map(Some)
-                    })
-                })
+            let result = services
+                .clone()
+                .change_master_password(generation, Some(current), new, cx)
                 .await;
-            let outcome = match sealed {
-                Some(Ok(Some(sealed))) => {
-                    match services
-                        .writer
-                        .save(sealed, BackupPolicy::ReplaceWithNew)
-                        .await
-                    {
-                        Ok(Ok(())) => {
-                            log::info!("master password changed");
-                            Outcome {
-                                ok: true,
-                                text: "Your master password is changed.".into(),
-                            }
-                        }
-                        Ok(Err(err)) => save_failed(&err.to_string()),
-                        Err(_) => save_failed("the vault writer stopped"),
+            // Some(true): the current password was right; Some(false): wrong (F7).
+            let mut checked = None;
+            let outcome = match result {
+                PasswordChange::Changed => {
+                    checked = Some(true);
+                    Outcome {
+                        ok: true,
+                        text: "Your master password is changed.".into(),
                     }
                 }
-                Some(Ok(None)) => Outcome {
-                    ok: false,
-                    text: "That is not your current master password.".into(),
-                },
-                Some(Err(err)) => save_failed(&err.to_string()),
-                None => return, // locked in the meantime
+                PasswordChange::WrongCurrent => {
+                    checked = Some(false);
+                    Outcome {
+                        ok: false,
+                        text: "That is not your current master password.".into(),
+                    }
+                }
+                PasswordChange::Failed(err) => save_failed(&err),
+                PasswordChange::Locked => return,
             };
             this.update(cx, |this, cx| {
+                match checked {
+                    Some(true) => this.services.record_success(cx),
+                    Some(false) => this.services.record_failure(cx),
+                    None => {}
+                }
                 this.password_busy = false;
                 this.password_outcome = Some(outcome);
+                this.sync_wait(cx);
                 cx.notify();
             })
             .ok();
@@ -290,21 +329,28 @@ impl SettingsView {
                  including the backup copy.",
             ));
         if self.password_busy {
-            section = section.child(paragraph("Changing your password\u{2026}"));
+            section = section.child(paragraph(
+                "Changing your master password\u{2026} This takes a few seconds.",
+            ));
         } else {
             section = section
                 .child(self.current_password.clone())
                 .child(self.new_password.clone());
         }
-        section.when_some(self.password_outcome.clone(), |d, o| {
-            d.child(outcome_line(o))
-        })
+        section
+            .when_some(self.wait_line(), |d, line| d.child(line))
+            .when_some(self.password_outcome.clone(), |d, o| {
+                d.child(outcome_line(o))
+            })
     }
 
     // ----- Recovery key -----
 
     fn show_recovery_key(&mut self, cx: &mut Context<Self>) {
-        if self.recovery_busy || self.recovery_password.read(cx).is_empty() {
+        if self.recovery_busy
+            || self.recovery_password.read(cx).is_empty()
+            || !self.can_check_password()
+        {
             return;
         }
         let password = self.recovery_password.update(cx, |f, cx| f.take_secret(cx));
@@ -335,16 +381,19 @@ impl SettingsView {
                 this.recovery_busy = false;
                 match words {
                     Some(words) => {
+                        this.services.record_success(cx);
                         log::info!("recovery key shown after password check");
                         this.recovery_words = words;
                     }
                     None => {
+                        this.services.record_failure(cx);
                         this.recovery_outcome = Some(Outcome {
                             ok: false,
                             text: "That password is not correct. Try again.".into(),
                         })
                     }
                 }
+                this.sync_wait(cx);
                 cx.notify();
             })
             .ok();
@@ -406,6 +455,7 @@ impl SettingsView {
                 )));
         }
         let busy = self.recovery_busy;
+        let allowed = self.can_check_password();
         section
             .child(paragraph(
                 "To see your 12-word recovery key again, type your master password.",
@@ -419,9 +469,10 @@ impl SettingsView {
                     "Show recovery key"
                 },
                 ButtonKind::Primary,
-                !busy,
+                !busy && allowed,
                 cx.listener(|this, _: &ClickEvent, _, cx| this.show_recovery_key(cx)),
             )))
+            .when_some(self.wait_line(), |d, line| d.child(line))
             .when_some(self.recovery_outcome.clone(), |d, o| {
                 d.child(outcome_line(o))
             })
@@ -446,12 +497,13 @@ impl SettingsView {
                 .await;
             if log_values {
                 log::info!(
-                    "diagnostics: cold start {}, working set {}, private {}, GPU dedicated {}, GPU shared {}",
+                    "diagnostics: cold start {}, working set {}, private {}, GPU dedicated {}, GPU shared {}, keys pinned {}",
                     cold_start.map_or("not measured".into(), |ms| format!("{ms} ms")),
                     snapshot.memory.map_or("n/a".into(), |m| format_bytes(m.working_set_bytes)),
                     snapshot.memory.map_or("n/a".into(), |m| format_bytes(m.private_bytes)),
                     snapshot.gpu.map_or("n/a".into(), |g| format_bytes(g.dedicated_bytes)),
                     snapshot.gpu.map_or("n/a".into(), |g| format_bytes(g.shared_bytes)),
+                    shellf_vault::key_memory_pinned(),
                 );
             }
             this.update(cx, |this, cx| {
@@ -479,7 +531,7 @@ impl SettingsView {
         let dir = &self.services.data_dir;
         let rows: Vec<(&str, String)> = vec![
             (
-                "Cold start to unlock screen",
+                "Cold start to unlock screen (shown)",
                 self.services
                     .cold_start_ms
                     .get()
@@ -500,6 +552,15 @@ impl SettingsView {
                 "Portable mode",
                 if dir.is_portable() { "On" } else { "Off" }.to_string(),
             ),
+            (
+                "Keys pinned in memory (never written to the page file)",
+                if shellf_vault::key_memory_pinned() {
+                    "Yes"
+                } else {
+                    "No"
+                }
+                .to_string(),
+            ),
         ];
         let mut table = div().flex().flex_col().gap(px(6.));
         for (label, value) in rows {
@@ -510,7 +571,7 @@ impl SettingsView {
                     .text_size(px(14.))
                     .child(
                         div()
-                            .w(px(220.))
+                            .w(px(260.))
                             .flex_none()
                             .text_color(theme::text_muted())
                             .child(label),

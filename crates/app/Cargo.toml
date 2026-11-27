@@ -26,9 +26,5 @@ log.workspace = true
 shellf-vault.workspace = true
 shellf-win.workspace = true
 
-[target.'cfg(windows)'.dev-dependencies]
-shellf-vault = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
-
 [lints]
 workspace = true
