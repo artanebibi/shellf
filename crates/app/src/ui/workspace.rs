@@ -265,7 +265,12 @@ impl WorkspaceView {
         self.initial_focus(window, cx);
     }
 
-    fn focus_quick_connect(&mut self, _: &FocusQuickConnect, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_quick_connect(
+        &mut self,
+        _: &FocusQuickConnect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.quick_connect.read(cx).focus(window);
     }
 
@@ -356,9 +361,10 @@ impl WorkspaceView {
                     .is_some_and(|p| p.read(cx).shows(session, dialog));
                 if !current {
                     let services = self.services.clone();
-                    self.prompt = Some(cx.new(|cx| {
-                        PromptView::new(services, session, dialog, info, window, cx)
-                    }));
+                    self.prompt =
+                        Some(cx.new(|cx| {
+                            PromptView::new(services, session, dialog, info, window, cx)
+                        }));
                 }
             }
             None => {
@@ -524,7 +530,9 @@ impl WorkspaceView {
                                 .child(SharedString::from(sub)),
                         )
                     })
-                    .when(asks, |t| t.child(div().text_color(theme::warning()).child("?")))
+                    .when(asks, |t| {
+                        t.child(div().text_color(theme::warning()).child("?"))
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.services.sessions.borrow_mut().set_active(id);
                         this.terminal.read(cx).focus(window);

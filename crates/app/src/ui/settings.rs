@@ -1,5 +1,6 @@
 //! The Settings panel, an overlay inside the main window (Esc closes it): Security
-//! (auto-lock), Master password, Recovery key, Diagnostics and About.
+//! (auto-lock, disconnect on lock), Terminal, Known hosts, Master password, Recovery key,
+//! Diagnostics and About.
 
 use std::rc::Rc;
 
@@ -7,7 +8,8 @@ use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Subscription,
     Window, div, prelude::*, px, relative,
 };
-use shellf_core::settings::AUTO_LOCK_CHOICES;
+use shellf_core::KnownHost;
+use shellf_core::settings::{AUTO_LOCK_CHOICES, DEFAULT_FONT_SIZE, FONT_SIZE_RANGE};
 use shellf_core::{APP_NAME, APP_VERSION};
 use shellf_vault::recovery::WORD_LIST_CREDIT;
 use shellf_win::metrics::{GpuMemoryUsage, MemoryUsage};
@@ -16,10 +18,13 @@ use zeroize::Zeroizing;
 use super::password_form::{PasswordForm, PasswordSubmitted};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, chip, error_text, heading, paragraph, subheading};
+use super::widgets::{
+    ButtonKind, button, checkbox, chip, error_text, heading, paragraph, subheading,
+};
 use crate::actions::CloseSettings;
-use crate::logic::format::{format_bytes, wait_message};
+use crate::logic::format::{date_from_unix_ms, format_bytes, wait_message};
 use crate::logic::slot::Generation;
+use crate::logic::term_geometry::zoom;
 use crate::services::{PasswordChange, Services};
 
 /// What the panel tells the workspace.
@@ -33,19 +38,52 @@ pub enum SettingsEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Security,
+    Terminal,
+    KnownHosts,
     Password,
     Recovery,
     Diagnostics,
     About,
 }
 
-const SECTIONS: [(Section, &str); 5] = [
+const SECTIONS: [(Section, &str); 7] = [
     (Section::Security, "Security"),
+    (Section::Terminal, "Terminal"),
+    (Section::KnownHosts, "Known hosts"),
     (Section::Password, "Master password"),
     (Section::Recovery, "Recovery key"),
     (Section::Diagnostics, "Diagnostics"),
     (Section::About, "About"),
 ];
+
+/// Scrollback lengths offered in Settings → Terminal.
+const SCROLLBACK_CHOICES: [u32; 5] = [1_000, 5_000, 10_000, 50_000, 100_000];
+
+/// One trusted host key, as listed in Settings → Known hosts.
+#[derive(Clone)]
+struct KnownHostRow {
+    host: String,
+    port: u16,
+    key_type: String,
+    public_key: String,
+    fingerprint: String,
+    added: String,
+}
+
+impl KnownHostRow {
+    fn new(known: KnownHost) -> Self {
+        let fingerprint = shellf_ssh::fingerprint_sha256(&known.public_key)
+            .unwrap_or_else(|| "(not a valid key)".to_string());
+        Self {
+            added: date_from_unix_ms(known.added_unix_ms),
+            fingerprint,
+            host: known.host,
+            port: known.port,
+            key_type: known.key_type,
+            public_key: known.public_key,
+        }
+    }
+}
 
 /// Numbers gathered on a background thread for the Diagnostics section.
 #[derive(Clone, Copy)]
@@ -77,6 +115,9 @@ pub struct SettingsView {
     recovery_words: Vec<Zeroizing<String>>,
     recovery_busy: bool,
     recovery_outcome: Option<Outcome>,
+    // Known hosts: `None` while loading.
+    known_hosts: Option<Vec<KnownHostRow>>,
+    known_hosts_outcome: Option<Outcome>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -132,6 +173,8 @@ impl SettingsView {
             recovery_words: Vec::new(),
             recovery_busy: false,
             recovery_outcome: None,
+            known_hosts: None,
+            known_hosts_outcome: None,
             ticking: false,
             _subscriptions: subscriptions,
         };
@@ -165,6 +208,8 @@ impl SettingsView {
         self.new_password.update(cx, |f, cx| f.clear(cx));
         self.recovery_password.update(cx, |f, cx| f.clear(cx));
         self.recovery_words.clear();
+        // The list shows hosts (machine data); reload it when the section opens again.
+        self.known_hosts = None;
     }
 
     fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
@@ -183,7 +228,14 @@ impl SettingsView {
             Section::Diagnostics => self.refresh_diagnostics(false, cx),
             Section::Password => self.current_password.read(cx).focus(window),
             Section::Recovery => self.recovery_password.read(cx).focus(window),
-            Section::Security | Section::About => window.focus(&self.focus_handle),
+            Section::KnownHosts => {
+                self.known_hosts_outcome = None;
+                self.load_known_hosts(cx);
+                window.focus(&self.focus_handle);
+            }
+            Section::Security | Section::Terminal | Section::About => {
+                window.focus(&self.focus_handle)
+            }
         }
         cx.notify();
     }
@@ -251,6 +303,261 @@ impl SettingsView {
             .child(paragraph(
                 "shellf also locks when Windows locks or the PC goes to sleep.",
             ))
+            .child(subheading("SSH sessions while locked"))
+            .child(checkbox(
+                "disconnect-on-lock",
+                self.services.settings.borrow().disconnect_on_lock,
+                "Disconnect SSH sessions when shellf locks",
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| s.disconnect_on_lock = !s.disconnect_on_lock);
+                }),
+            ))
+            .child(paragraph(
+                "When this is off, open sessions keep running while shellf is locked, but \
+                 nothing you type reaches them until you unlock.",
+            ))
+    }
+
+    /// Changes settings, saves them in the background and refreshes what depends on them.
+    fn change_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut shellf_core::settings::Settings),
+    ) {
+        change(&mut self.services.settings.borrow_mut());
+        self.services.save_settings(cx).detach();
+        let config = self.services.term_config();
+        self.services.sessions.borrow().set_config(&config);
+        cx.emit(SettingsEvent::Changed);
+        cx.notify();
+    }
+
+    // ----- Terminal -----
+
+    fn render_terminal(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let terminal = self.services.settings.borrow().terminal.clone();
+        let size = terminal.font_size();
+        let mut scrollback = div().flex().flex_wrap().gap(px(8.));
+        for lines in SCROLLBACK_CHOICES {
+            scrollback = scrollback.child(chip(
+                ("scrollback", lines as usize),
+                format!("{lines}"),
+                terminal.scrollback_lines() == lines,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| s.terminal.scrollback_lines = lines);
+                }),
+            ));
+        }
+        let size_button = |id: &'static str, label: &'static str, step: f32| {
+            button(
+                id,
+                label,
+                ButtonKind::Normal,
+                true,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| {
+                        s.terminal.font_size = if step == 0.0 {
+                            DEFAULT_FONT_SIZE
+                        } else {
+                            zoom(s.terminal.font_size(), step, FONT_SIZE_RANGE)
+                        };
+                    });
+                }),
+            )
+        };
+        let toggle = |id: &'static str,
+                      checked: bool,
+                      label: &'static str,
+                      flip: fn(&mut shellf_core::settings::TerminalSettings)| {
+            checkbox(
+                id,
+                checked,
+                label,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| flip(&mut s.terminal));
+                }),
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(subheading("Font size"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(size_button("font-smaller", "\u{2212}", -1.0))
+                    .child(
+                        div()
+                            .w(px(60.))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(14.))
+                            .child(format!("{size:.0} pt")),
+                    )
+                    .child(size_button("font-larger", "+", 1.0))
+                    .child(size_button("font-reset", "Reset", 0.0)),
+            )
+            .child(paragraph(
+                "Ctrl+= and Ctrl+- (or Ctrl and the mouse wheel) change it in the terminal too.",
+            ))
+            .child(subheading("Scrollback"))
+            .child(paragraph("Lines kept above the screen in each terminal:"))
+            .child(scrollback)
+            .child(subheading("Mouse and keyboard"))
+            .child(toggle(
+                "copy-on-select",
+                terminal.copy_on_select,
+                "Copy text as soon as it is selected",
+                |t| t.copy_on_select = !t.copy_on_select,
+            ))
+            .child(toggle(
+                "right-click-paste",
+                terminal.right_click_paste,
+                "Right-click copies the selection, or pastes when nothing is selected",
+                |t| t.right_click_paste = !t.right_click_paste,
+            ))
+            .child(toggle(
+                "confirm-paste",
+                terminal.confirm_multiline_paste,
+                "Ask before pasting text with more than one line",
+                |t| t.confirm_multiline_paste = !t.confirm_multiline_paste,
+            ))
+            .child(toggle(
+                "backspace-ctrl-h",
+                terminal.backspace_sends_ctrl_h,
+                "Backspace sends Ctrl+H (^H) instead of DEL (^?)",
+                |t| t.backspace_sends_ctrl_h = !t.backspace_sends_ctrl_h,
+            ))
+    }
+
+    // ----- Known hosts -----
+
+    fn load_known_hosts(&mut self, cx: &mut Context<Self>) {
+        self.known_hosts = None;
+        let list = self.services.known_hosts(cx);
+        cx.spawn(async move |this, cx| {
+            let Some(list) = list.await else {
+                return; // locked
+            };
+            let rows = cx
+                .background_spawn(async move {
+                    list.into_iter().map(KnownHostRow::new).collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.known_hosts = Some(rows);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn remove_known_host(&mut self, row: KnownHostRow, cx: &mut Context<Self>) {
+        let task =
+            self.services
+                .remove_known_host(row.host, row.port, row.key_type, row.public_key, cx);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.known_hosts_outcome = Some(match result {
+                    Ok(()) => Outcome {
+                        ok: true,
+                        text: "The key was removed. shellf will ask again the next time \
+                               you connect to that server."
+                            .into(),
+                    },
+                    Err(err) => Outcome {
+                        ok: false,
+                        text: format!("shellf could not remove the key. {err}").into(),
+                    },
+                });
+                this.load_known_hosts(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_known_hosts(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(subheading("Known hosts"))
+            .child(paragraph(
+                "The server keys you trusted. If a server's key changes, shellf blocks the \
+                 connection; remove the old key here only if you know the change is real.",
+            ));
+        match &self.known_hosts {
+            None => section = section.child(paragraph("Loading\u{2026}")),
+            Some(rows) if rows.is_empty() => {
+                section = section.child(paragraph("No trusted keys yet."));
+            }
+            Some(rows) => {
+                for (i, row) in rows.iter().enumerate() {
+                    let address = if row.host.contains(':') {
+                        format!("[{}]:{}", row.host, row.port)
+                    } else {
+                        format!("{}:{}", row.host, row.port)
+                    };
+                    let remove_row = row.clone();
+                    section = section.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(10.))
+                            .p(px(10.))
+                            .rounded(px(6.))
+                            .bg(theme::field_bg())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .min_w(px(0.))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(SharedString::from(address)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(theme::text_muted())
+                                            .child(SharedString::from(format!(
+                                                "{} \u{b7} added {}",
+                                                row.key_type, row.added
+                                            ))),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(theme::MONO_FONT)
+                                            .text_size(px(12.))
+                                            .child(SharedString::from(row.fingerprint.clone())),
+                                    ),
+                            )
+                            .child(button(
+                                ("known-host-remove", i),
+                                "Remove",
+                                ButtonKind::Normal,
+                                true,
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.remove_known_host(remove_row.clone(), cx)
+                                }),
+                            )),
+                    );
+                }
+            }
+        }
+        section.when_some(self.known_hosts_outcome.clone(), |d, o| {
+            d.child(outcome_line(o))
+        })
     }
 
     // ----- Master password -----
@@ -605,6 +912,7 @@ impl SettingsView {
             .child(paragraph("A native SSH client for Windows."))
             .child(paragraph("Built with GPUI (Apache-2.0)."))
             .child(paragraph(WORD_LIST_CREDIT))
+            .child(paragraph(super::terminal_font::CREDIT))
     }
 }
 
@@ -665,6 +973,8 @@ impl Render for SettingsView {
         }
         let content = match self.section {
             Section::Security => self.render_security(cx),
+            Section::Terminal => self.render_terminal(cx),
+            Section::KnownHosts => self.render_known_hosts(cx),
             Section::Password => self.render_password(),
             Section::Recovery => self.render_recovery(cx),
             Section::Diagnostics => self.render_diagnostics(cx),

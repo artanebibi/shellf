@@ -124,7 +124,8 @@ pub enum Answer {
 
 /// Messages from the session threads to the UI thread.
 pub enum UiMsg {
-    Wake(SessionId),
+    /// New output was parsed: redraw.
+    Wake,
     Title(SessionId, Option<String>),
     Bell(SessionId),
     Event(SessionId, Event),
@@ -156,7 +157,7 @@ impl TermHost for Link {
     }
 
     fn wake(&self) {
-        let _ = self.ui.unbounded_send(UiMsg::Wake(self.id));
+        let _ = self.ui.unbounded_send(UiMsg::Wake);
     }
 
     fn title(&self, title: Option<String>) {
@@ -292,7 +293,8 @@ impl SessionManager {
             active: None,
             next_id: 1,
             next_dialog: 1,
-            locked: false,
+            // Nothing can reach a session before the first unlock.
+            locked: true,
             ui,
             runtime,
         }
@@ -514,10 +516,6 @@ impl SessionManager {
         }
     }
 
-    pub fn is_locked(&self) -> bool {
-        self.locked
-    }
-
     /// The app locked: cancel every open prompt; with `disconnect`, close every session.
     pub fn lock(&mut self, disconnect: bool) {
         self.locked = true;
@@ -583,7 +581,7 @@ impl SessionManager {
         let locked = self.locked;
         let active = self.active;
         match message {
-            UiMsg::Wake(_) => None,
+            UiMsg::Wake => None,
             UiMsg::Title(id, title) => {
                 if let Some(s) = self.get_mut(id) {
                     s.remote_title = title.filter(|t| !t.trim().is_empty());

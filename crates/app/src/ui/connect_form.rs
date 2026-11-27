@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    ClickEvent, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 
 use super::text_field::{TextField, TextFieldEvent};
@@ -62,9 +62,8 @@ impl ConnectForm {
         let host = cx.new(|cx| TextField::new(cx, "web-01 or 10.0.1.21", false, 1));
         let port = cx.new(|cx| TextField::new(cx, "22", false, 2));
         let user = cx.new(|cx| TextField::new(cx, "deploy", false, 3));
-        let key_path = cx.new(|cx| {
-            TextField::new(cx, "C:\\Users\\you\\.ssh\\id_ed25519", false, 4)
-        });
+        let key_path =
+            cx.new(|cx| TextField::new(cx, "C:\\Users\\you\\.ssh\\id_ed25519", false, 4));
         let mut subscriptions = Vec::new();
         for field in [&host, &port, &user, &key_path] {
             subscriptions.push(cx.subscribe_in(
@@ -127,7 +126,13 @@ impl ConnectForm {
             AuthKind::Agent => AuthChoice::Agent,
             AuthKind::KeyboardInteractive => AuthChoice::KeyboardInteractive,
             AuthKind::KeyFile => {
-                let path = self.key_path.read(cx).text().trim().trim_matches('"').to_string();
+                let path = self
+                    .key_path
+                    .read(cx)
+                    .text()
+                    .trim()
+                    .trim_matches('"')
+                    .to_string();
                 if path.is_empty() {
                     self.key_error = Some("Type the path of your private key file.".into());
                     cx.notify();
@@ -188,11 +193,15 @@ impl Render for ConnectForm {
             ));
         }
         let hint = match self.auth {
-            AuthKind::Auto => "Tries your SSH agent, then your key files, then asks for a password.",
+            AuthKind::Auto => {
+                "Tries your SSH agent, then your key files, then asks for a password."
+            }
             AuthKind::Password => "shellf asks for the password when it connects.",
             AuthKind::KeyFile => "shellf asks for the key's passphrase if it has one.",
             AuthKind::Agent => "Uses keys from the Windows OpenSSH agent or Pageant.",
-            AuthKind::KeyboardInteractive => "The server asks its own questions, for example a one-time code.",
+            AuthKind::KeyboardInteractive => {
+                "The server asks its own questions, for example a one-time code."
+            }
         };
         div()
             .id("connect-form")
@@ -213,8 +222,16 @@ impl Render for ConnectForm {
                 div()
                     .flex()
                     .gap(px(10.))
-                    .child(div().flex_1().child(Self::field("Host", &self.host, host_err)))
-                    .child(div().w(px(90.)).child(Self::field("Port", &self.port, port_err))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Self::field("Host", &self.host, host_err)),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .child(Self::field("Port", &self.port, port_err)),
+                    ),
             )
             .child(Self::field("User", &self.user, user_err))
             .child(
@@ -242,15 +259,10 @@ impl Render for ConnectForm {
                 }),
             ))
             .when(self.allow_legacy, |d| {
-                d.child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(theme::warning())
-                        .child(
-                            "Old algorithms (SHA-1, CBC ciphers) are weaker. Use this only for \
+                d.child(div().text_size(px(13.)).text_color(theme::warning()).child(
+                    "Old algorithms (SHA-1, CBC ciphers) are weaker. Use this only for \
                              old devices that cannot do better.",
-                        ),
-                )
+                ))
             })
             .child(
                 div()

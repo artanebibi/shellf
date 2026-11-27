@@ -49,8 +49,9 @@ pub struct Services {
     pub stress_tabs: Option<usize>,
     settings_saves: Arc<Sequencer>,
     guard_saves: Arc<Sequencer>,
-    /// The tokio runtime for SSH sessions (2 named worker threads).
-    runtime: tokio::runtime::Runtime,
+    /// The tokio runtime for SSH sessions (2 named worker threads). Only kept alive here:
+    /// the session manager holds its handle, and dropping it stops every session.
+    _runtime: tokio::runtime::Runtime,
     /// Every session; survives locks (decision 044).
     pub sessions: RefCell<SessionManager>,
     /// Notified when sessions change.
@@ -89,7 +90,7 @@ impl Services {
             stress_tabs,
             settings_saves: Arc::new(Sequencer::new()),
             guard_saves: Arc::new(Sequencer::new()),
-            runtime,
+            _runtime: runtime,
             sessions,
             sessions_changed,
             unlocked: Cell::new(None),
@@ -204,7 +205,11 @@ impl Services {
         {
             let mut sessions = self.sessions.borrow_mut();
             for n in 1..=count {
-                let pattern = crate::logic::stress::ansi_pattern(n as u64, 50, 160);
+                let pattern = crate::logic::stress::ansi_pattern(
+                    n as u64,
+                    crate::logic::stress::GRID_ROWS,
+                    crate::logic::stress::GRID_COLS,
+                );
                 sessions.open_demo(format!("Test tab {n}"), self.term_config(), pattern);
             }
         }

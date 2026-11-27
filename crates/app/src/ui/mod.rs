@@ -1,8 +1,10 @@
 //! The views. The root view shows exactly one screen at a time (hard rule 6: lock screen
 //! first; while locked, nothing about the workspace exists).
 
+pub mod connect_form;
 pub mod new_password;
 pub mod password_form;
+pub mod prompt;
 pub mod root;
 pub mod settings;
 pub mod setup;

@@ -84,15 +84,7 @@ pub fn strength(score: u8) -> Rgba {
     }
 }
 
-/// Text colours of the stress-mode placeholder terminal, indexed 0..PALETTE_SIZE.
-pub fn terminal_palette(index: usize) -> Rgba {
-    const PALETTE: [u32; 8] = [
-        0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd19a66, 0xabb2bf,
-    ];
-    rgb(PALETTE[index % PALETTE.len()])
-}
-
 /// Monospace font for terminal-like text. Ships with every Windows version we support.
-pub const MONO_FONT: &str = "Consolas";
+pub const MONO_FONT: &str = super::terminal_font::FAMILY;
 /// UI font. Ships with Windows 10 and 11.
 pub const UI_FONT: &str = "Segoe UI";

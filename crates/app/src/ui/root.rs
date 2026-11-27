@@ -10,9 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
-use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{ClickEvent, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
 use shellf_vault::StoreState;
 use shellf_win::events::{SystemEvent, SystemEventListener};
 
@@ -195,16 +193,17 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Sessions take input again, and trusted host keys can be saved (decision 044).
+        self.services.on_unlock(generation);
         let services = self.services.clone();
-        let view = cx.new(|cx| WorkspaceView::new(services, generation, from_backup, cx));
+        let view = cx.new(|cx| WorkspaceView::new(services, generation, from_backup, window, cx));
         self._screen_subscriptions =
             vec![
                 cx.subscribe_in(&view, window, |this, _, _: &LockRequested, window, cx| {
                     this.lock("Lock button", window, cx)
                 }),
             ];
-        let handle = view.read(cx).focus_handle(cx);
-        window.focus(&handle);
+        view.read(cx).initial_focus(window, cx);
         log::info!(
             "keys pinned in memory: {}",
             if shellf_vault::key_memory_pinned() {
@@ -255,6 +254,9 @@ impl Root {
         }
         self.services.gate.borrow_mut().cancel_all();
         self.services.clear_vaults();
+        // Sessions keep running (decision 044) but take no input, and open prompts are
+        // cancelled; with "Disconnect SSH sessions when shellf locks" they are closed.
+        self.services.on_lock(cx);
         log::info!("locked ({reason})");
         self.show_unlock(window, cx);
     }
