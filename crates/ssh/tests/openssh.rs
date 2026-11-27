@@ -67,7 +67,9 @@ fn server(test: &str) -> Option<Server> {
     let get = |n: &str| var(n).unwrap_or_default();
     Some(Server {
         host: get("SHELLF_TEST_SSH_HOST"),
-        port: get("SHELLF_TEST_SSH_PORT").parse().expect("port is a number"),
+        port: get("SHELLF_TEST_SSH_PORT")
+            .parse()
+            .expect("port is a number"),
         user: get("SHELLF_TEST_SSH_USER"),
         password: get("SHELLF_TEST_SSH_PASSWORD"),
         key: get("SHELLF_TEST_SSH_KEY").into(),
@@ -134,9 +136,20 @@ fn send(s: &str) -> Step {
     Step::Send(s.to_owned())
 }
 
+/// How to answer the unknown host key prompt.
+#[derive(Clone, Copy)]
+enum HostKeyAnswer {
+    Trust,
+    Reject,
+    /// Drop the reply without answering (the same as Cancel).
+    Drop,
+    /// Trust it, but only after this long (the user thinking about it).
+    TrustAfter(Duration),
+}
+
 /// How to answer prompts. `None` in a queue drops the reply (cancel).
 struct Answers {
-    trust_host_key: bool,
+    host_key: HostKeyAnswer,
     passwords: VecDeque<Option<String>>,
     passphrases: VecDeque<Option<String>>,
     kbd: VecDeque<Option<String>>,
@@ -145,7 +158,7 @@ struct Answers {
 impl Answers {
     fn none() -> Self {
         Self {
-            trust_host_key: true,
+            host_key: HostKeyAnswer::Trust,
             passwords: VecDeque::new(),
             passphrases: VecDeque::new(),
             kbd: VecDeque::new(),
@@ -202,7 +215,17 @@ fn run(params: ConnectParams, answers: Answers, script: Vec<Step>, keep: bool) -
                             Prompt::UnknownHostKey { fingerprint, key_type, reply, .. } => {
                                 assert!(fingerprint.starts_with("SHA256:"), "{fingerprint}");
                                 log.push(format!("prompt:host-key {key_type}"));
-                                let _ = reply.send(answers.trust_host_key);
+                                match answers.host_key {
+                                    HostKeyAnswer::Trust => { let _ = reply.send(true); }
+                                    HostKeyAnswer::Reject => { let _ = reply.send(false); }
+                                    HostKeyAnswer::Drop => drop(reply),
+                                    HostKeyAnswer::TrustAfter(wait) => {
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(wait).await;
+                                            let _ = reply.send(true);
+                                        });
+                                    }
+                                }
                             }
                             Prompt::Password { retry, reply, .. } => {
                                 log.push(format!("prompt:password retry={retry}"));
@@ -261,9 +284,8 @@ fn run(params: ConnectParams, answers: Answers, script: Vec<Step>, keep: bool) -
         }
     });
     // Exactly one Closed, and nothing after it.
-    let rest = rt.block_on(async {
-        tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
-    });
+    let rest =
+        rt.block_on(async { tokio::time::timeout(Duration::from_millis(200), rx.recv()).await });
     assert!(matches!(rest, Ok(None)), "events after Closed");
     assert_eq!(log.first().map(String::as_str), Some("status:Connecting"));
     Outcome {
@@ -302,7 +324,9 @@ fn prompts(out: &Outcome) -> Vec<&str> {
 
 #[test]
 fn password_saved_logs_in() {
-    let Some(s) = server("password_saved_logs_in") else { return };
+    let Some(s) = server("password_saved_logs_in") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Password(Some(secret(&s.password)))),
         Answers::none(),
@@ -316,7 +340,9 @@ fn password_saved_logs_in() {
 
 #[test]
 fn wrong_password_asks_again_with_retry() {
-    let Some(s) = server("wrong_password_asks_again_with_retry") else { return };
+    let Some(s) = server("wrong_password_asks_again_with_retry") else {
+        return;
+    };
     let mut answers = Answers::none();
     answers.passwords.push_back(Some(s.password.clone()));
     let out = run(
@@ -334,7 +360,9 @@ fn wrong_password_asks_again_with_retry() {
 
 #[test]
 fn password_prompt_three_wrong_tries_fail() {
-    let Some(s) = server("password_prompt_three_wrong_tries_fail") else { return };
+    let Some(s) = server("password_prompt_three_wrong_tries_fail") else {
+        return;
+    };
     let mut answers = Answers::none();
     for _ in 0..3 {
         answers.passwords.push_back(Some("wrong".into()));
@@ -357,16 +385,24 @@ fn password_prompt_three_wrong_tries_fail() {
 
 #[test]
 fn cancelled_password_prompt_fails_login() {
-    let Some(s) = server("cancelled_password_prompt_fails_login") else { return };
+    let Some(s) = server("cancelled_password_prompt_fails_login") else {
+        return;
+    };
     let mut answers = Answers::none();
     answers.passwords.push_back(None);
     let out = run(params(&s, AuthPlan::Password(None)), answers, vec![], false);
-    assert!(matches!(out.closed, CloseReason::AuthFailed(_)), "{:?}", out.closed);
+    assert!(
+        matches!(out.closed, CloseReason::AuthFailed(_)),
+        "{:?}",
+        out.closed
+    );
 }
 
 #[test]
 fn key_file_logs_in() {
-    let Some(s) = server("key_file_logs_in") else { return };
+    let Some(s) = server("key_file_logs_in") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key.clone()))),
         Answers::none(),
@@ -379,9 +415,13 @@ fn key_file_logs_in() {
 
 #[test]
 fn encrypted_key_asks_for_the_passphrase() {
-    let Some(s) = server("encrypted_key_asks_for_the_passphrase") else { return };
+    let Some(s) = server("encrypted_key_asks_for_the_passphrase") else {
+        return;
+    };
     let mut answers = Answers::none();
-    answers.passphrases.push_back(Some("wrong passphrase".into()));
+    answers
+        .passphrases
+        .push_back(Some("wrong passphrase".into()));
     answers.passphrases.push_back(Some(s.passphrase.clone()));
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key_encrypted.clone()))),
@@ -402,7 +442,9 @@ fn encrypted_key_asks_for_the_passphrase() {
 
 #[test]
 fn vault_key_text_logs_in() {
-    let Some(s) = server("vault_key_text_logs_in") else { return };
+    let Some(s) = server("vault_key_text_logs_in") else {
+        return;
+    };
     let text = std::fs::read_to_string(&s.key).unwrap();
     let out = run(
         params(&s, AuthPlan::Key(KeySource::Vault(SecretString::new(text)))),
@@ -415,7 +457,9 @@ fn vault_key_text_logs_in() {
 
 #[test]
 fn rsa_key_logs_in_with_sha2() {
-    let Some(s) = server("rsa_key_logs_in_with_sha2") else { return };
+    let Some(s) = server("rsa_key_logs_in_with_sha2") else {
+        return;
+    };
     let Some(rsa) = s.key_rsa.clone() else {
         println!("SKIPPED rsa_key_logs_in_with_sha2: SHELLF_TEST_SSH_KEY_RSA not set");
         return;
@@ -432,7 +476,9 @@ fn rsa_key_logs_in_with_sha2() {
 
 #[test]
 fn keyboard_interactive_answers_the_pam_prompt() {
-    let Some(s) = server("keyboard_interactive_answers_the_pam_prompt") else { return };
+    let Some(s) = server("keyboard_interactive_answers_the_pam_prompt") else {
+        return;
+    };
     let mut answers = Answers::none();
     answers.kbd.push_back(Some(s.password.clone()));
     let out = run(
@@ -450,7 +496,9 @@ fn keyboard_interactive_answers_the_pam_prompt() {
 
 #[test]
 fn unknown_host_key_accepted_gives_new_host_key() {
-    let Some(s) = server("unknown_host_key_accepted_gives_new_host_key") else { return };
+    let Some(s) = server("unknown_host_key_accepted_gives_new_host_key") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Password(Some(secret(&s.password)))),
         Answers::none(),
@@ -469,7 +517,11 @@ fn unknown_host_key_accepted_gives_new_host_key() {
     if let Ok(text) = std::fs::read_to_string(&pub_file) {
         let b64 = text.split_whitespace().nth(1).unwrap();
         assert_eq!(b64, key.public_key);
-        let keygen = Command::new("ssh-keygen").arg("-lf").arg(&pub_file).output().unwrap();
+        let keygen = Command::new("ssh-keygen")
+            .arg("-lf")
+            .arg(&pub_file)
+            .output()
+            .unwrap();
         let keygen = String::from_utf8_lossy(&keygen.stdout);
         let fp = fingerprint_sha256(&key.public_key).unwrap();
         assert!(keygen.contains(&fp), "{keygen} vs {fp}");
@@ -486,23 +538,44 @@ fn unknown_host_key_accepted_gives_new_host_key() {
 
 #[test]
 fn unknown_host_key_rejected_closes() {
-    let Some(s) = server("unknown_host_key_rejected_closes") else { return };
+    let Some(s) = server("unknown_host_key_rejected_closes") else {
+        return;
+    };
+    for answer in [HostKeyAnswer::Reject, HostKeyAnswer::Drop] {
+        let mut answers = Answers::none();
+        answers.host_key = answer;
+        let out = run(
+            params(&s, AuthPlan::Password(Some(secret(&s.password)))),
+            answers,
+            vec![],
+            false,
+        );
+        assert_eq!(out.closed, CloseReason::HostKeyRejected);
+        assert!(out.new_host_keys.is_empty());
+        assert!(!out.log.iter().any(|l| l == "status:Authenticating"));
+    }
+}
+
+#[test]
+fn time_on_the_host_key_prompt_does_not_count_toward_the_connect_timeout() {
+    let Some(s) = server("time_on_the_host_key_prompt_does_not_count_toward_the_connect_timeout")
+    else {
+        return;
+    };
     let mut answers = Answers::none();
-    answers.trust_host_key = false;
-    let out = run(
-        params(&s, AuthPlan::Password(Some(secret(&s.password)))),
-        answers,
-        vec![],
-        false,
-    );
-    assert_eq!(out.closed, CloseReason::HostKeyRejected);
-    assert!(out.new_host_keys.is_empty());
-    assert!(!out.log.iter().any(|l| l == "status:Authenticating"));
+    answers.host_key = HostKeyAnswer::TrustAfter(Duration::from_millis(2500));
+    let mut p = params(&s, AuthPlan::Password(Some(secret(&s.password))));
+    p.timeouts.connect = Duration::from_secs(1);
+    let out = run(p, answers, exit_script(), false);
+    assert_logged_in(&out);
+    assert_eq!(out.new_host_keys.len(), 1);
 }
 
 #[test]
 fn changed_host_key_is_blocked() {
-    let Some(s) = server("changed_host_key_is_blocked") else { return };
+    let Some(s) = server("changed_host_key_is_blocked") else {
+        return;
+    };
     let fake = "AAAAC3NzaC1lZDI1NTE5AAAAID582+kBRb057qTloEGNI0W4Uy/RR6xHbXRM/TXdAamb";
     let mut p = params(&s, AuthPlan::Password(Some(secret(&s.password))));
     p.known_hosts = vec![KnownHost {
@@ -523,7 +596,9 @@ fn changed_host_key_is_blocked() {
 
 #[test]
 fn term_is_xterm_256color() {
-    let Some(s) = server("term_is_xterm_256color") else { return };
+    let Some(s) = server("term_is_xterm_256color") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key.clone()))),
         Answers::none(),
@@ -531,12 +606,18 @@ fn term_is_xterm_256color() {
         true,
     );
     assert_logged_in(&out);
-    assert!(out.sink.text().contains("T=xterm-256color."), "{}", out.sink.text());
+    assert!(
+        out.sink.text().contains("T=xterm-256color."),
+        "{}",
+        out.sink.text()
+    );
 }
 
 #[test]
 fn stty_size_follows_the_pty_and_resize() {
-    let Some(s) = server("stty_size_follows_the_pty_and_resize") else { return };
+    let Some(s) = server("stty_size_follows_the_pty_and_resize") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key.clone()))),
         Answers::none(),
@@ -561,7 +642,9 @@ fn stty_size_follows_the_pty_and_resize() {
 
 #[test]
 fn exit_status_is_reported() {
-    let Some(s) = server("exit_status_is_reported") else { return };
+    let Some(s) = server("exit_status_is_reported") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key.clone()))),
         Answers::none(),
@@ -576,7 +659,9 @@ fn exit_status_is_reported() {
 
 #[test]
 fn close_by_user() {
-    let Some(s) = server("close_by_user") else { return };
+    let Some(s) = server("close_by_user") else {
+        return;
+    };
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key.clone()))),
         Answers::none(),
@@ -621,7 +706,10 @@ fn close_while_connecting() {
         }
         all
     });
-    assert_eq!(events.first().map(String::as_str), Some("Status(Connecting)"));
+    assert_eq!(
+        events.first().map(String::as_str),
+        Some("Status(Connecting)")
+    );
     assert_eq!(events.last().map(String::as_str), Some("Closed(ByUser)"));
     assert!(handle.is_closed());
 }
@@ -669,8 +757,55 @@ fn connect_timeout_against_a_non_routable_address() {
 }
 
 #[test]
+fn connect_timeout_covers_the_key_exchange() {
+    // Needs no server: a local listener accepts the TCP connection but never speaks SSH.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let silent = std::thread::spawn(move || {
+        let (conn, _) = listener.accept().unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(conn);
+    });
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let p = ConnectParams {
+        label: "test".into(),
+        host: "127.0.0.1".into(),
+        port,
+        user: "nobody".into(),
+        auth: AuthPlan::Auto,
+        term: "xterm-256color".into(),
+        pty: PTY,
+        known_hosts: vec![],
+        timeouts: Timeouts {
+            connect: Duration::from_millis(500),
+            keepalive: None,
+        },
+        allow_legacy: false,
+    };
+    let started = Instant::now();
+    let (handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));
+    let events = rt.block_on(async {
+        let mut all = Vec::new();
+        while let Some(e) = rx.recv().await {
+            all.push(format!("{e:?}"));
+        }
+        all
+    });
+    let elapsed = started.elapsed();
+    assert_eq!(events, ["Status(Connecting)", "Closed(Timeout)"]);
+    assert!(
+        elapsed >= Duration::from_millis(450) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    assert!(handle.is_closed());
+    silent.join().unwrap();
+}
+
+#[test]
 fn throughput_100_mb() {
-    let Some(s) = server("throughput_100_mb") else { return };
+    let Some(s) = server("throughput_100_mb") else {
+        return;
+    };
     const SIZE: u64 = 100_000_000;
     let out = run(
         params(&s, AuthPlan::Key(KeySource::File(s.key.clone()))),
@@ -697,7 +832,13 @@ fn throughput_100_mb() {
 fn run_child(test: &str, envs: &[(&str, &Path)], remove: &[&str]) {
     let exe = std::env::current_exe().unwrap();
     let mut cmd = Command::new(exe);
-    cmd.args([test, "--exact", "--ignored", "--nocapture", "--test-threads=1"]);
+    cmd.args([
+        test,
+        "--exact",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ]);
     cmd.env("SHELLF_TEST_CHILD", "1");
     for (k, v) in envs {
         cmd.env(k, v);
@@ -712,7 +853,10 @@ fn run_child(test: &str, envs: &[(&str, &Path)], remove: &[&str]) {
         out.status.success() && stdout.contains("1 passed"),
         "child {test} failed:\n{stdout}\n{stderr}"
     );
-    assert!(!stdout.contains("SKIPPED"), "child {test} skipped:\n{stdout}");
+    assert!(
+        !stdout.contains("SKIPPED"),
+        "child {test} skipped:\n{stdout}"
+    );
 }
 
 /// A running `ssh-agent` holding the test keys; stopped on drop.
@@ -769,7 +913,9 @@ fn is_child() -> bool {
 
 #[test]
 fn agent_logs_in() {
-    let Some(s) = server("agent_logs_in") else { return };
+    let Some(s) = server("agent_logs_in") else {
+        return;
+    };
     // The RSA key first, so the agent's RSA signature (SHA-2) is tried as well.
     let mut keys: Vec<&Path> = Vec::new();
     if let Some(rsa) = &s.key_rsa {
@@ -798,39 +944,51 @@ fn agent_logs_in() {
 #[ignore = "run by agent_logs_in in its own process"]
 fn agent_logs_in_child() {
     assert!(is_child());
-    let Some(s) = server("agent_logs_in_child") else { return };
-    let out = run(params(&s, AuthPlan::Agent), Answers::none(), exit_script(), false);
+    let Some(s) = server("agent_logs_in_child") else {
+        return;
+    };
+    let out = run(
+        params(&s, AuthPlan::Agent),
+        Answers::none(),
+        exit_script(),
+        false,
+    );
     assert_logged_in(&out);
     assert_eq!(prompts(&out), ["prompt:host-key ssh-ed25519"]);
 }
 
 #[test]
 fn agent_without_agent_fails_plainly() {
-    let Some(s) = server("agent_without_agent_fails_plainly") else { return };
+    if server("agent_without_agent_fails_plainly").is_none() {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     run_child(
         "agent_without_agent_fails_plainly_child",
         &[("HOME", home.path())],
         &["SSH_AUTH_SOCK"],
     );
-    let _ = s;
 }
 
 #[test]
 #[ignore = "run by agent_without_agent_fails_plainly in its own process"]
 fn agent_without_agent_fails_plainly_child() {
     assert!(is_child());
-    let Some(s) = server("agent_without_agent_fails_plainly_child") else { return };
+    let Some(s) = server("agent_without_agent_fails_plainly_child") else {
+        return;
+    };
     let out = run(params(&s, AuthPlan::Agent), Answers::none(), vec![], false);
     match &out.closed {
-        CloseReason::AuthFailed(msg) => assert!(msg.contains("no login method"), "{msg}"),
+        CloseReason::AuthFailed(msg) => assert_eq!(msg, "no SSH agent is running."),
         other => panic!("{other:?}"),
     }
 }
 
 #[test]
 fn auto_uses_the_default_key_file() {
-    let Some(s) = server("auto_uses_the_default_key_file") else { return };
+    let Some(s) = server("auto_uses_the_default_key_file") else {
+        return;
+    };
     let home = tempfile::tempdir().unwrap();
     let ssh = home.path().join(".ssh");
     std::fs::create_dir(&ssh).unwrap();
@@ -848,7 +1006,9 @@ fn auto_uses_the_default_key_file() {
 #[ignore = "run by auto_uses_the_default_key_file in its own process"]
 fn auto_uses_the_default_key_file_child() {
     assert!(is_child());
-    let Some(s) = server("auto_uses_the_default_key_file_child") else { return };
+    let Some(s) = server("auto_uses_the_default_key_file_child") else {
+        return;
+    };
     // Cancel the passphrase of id_ed25519: Auto moves on to id_ecdsa.
     let mut answers = Answers::none();
     answers.passphrases.push_back(None);
@@ -856,13 +1016,18 @@ fn auto_uses_the_default_key_file_child() {
     assert_logged_in(&out);
     assert_eq!(
         prompts(&out),
-        ["prompt:host-key ssh-ed25519", "prompt:passphrase retry=false"]
+        [
+            "prompt:host-key ssh-ed25519",
+            "prompt:passphrase retry=false"
+        ]
     );
 }
 
 #[test]
 fn auto_falls_back_to_keyboard_interactive() {
-    let Some(s) = server("auto_falls_back_to_keyboard_interactive") else { return };
+    if server("auto_falls_back_to_keyboard_interactive").is_none() {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     run_child(
         "auto_falls_back_to_keyboard_interactive_child",
@@ -875,7 +1040,9 @@ fn auto_falls_back_to_keyboard_interactive() {
 #[ignore = "run by auto_falls_back_to_keyboard_interactive in its own process"]
 fn auto_falls_back_to_keyboard_interactive_child() {
     assert!(is_child());
-    let Some(s) = server("auto_falls_back_to_keyboard_interactive_child") else { return };
+    let Some(s) = server("auto_falls_back_to_keyboard_interactive_child") else {
+        return;
+    };
     let mut answers = Answers::none();
     answers.kbd.push_back(Some(s.password.clone()));
     let out = run(params(&s, AuthPlan::Auto), answers, exit_script(), false);

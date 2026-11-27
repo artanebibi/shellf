@@ -68,8 +68,7 @@ impl client::Handler for Client {
         let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
             // We never ask for host certificates, so a server should not send one.
             return self.refuse(CloseReason::Other(
-                "The server sent a host certificate, which shellf does not support yet."
-                    .to_owned(),
+                "The server sent a host certificate, which shellf does not support yet.".to_owned(),
             ));
         };
         let key_type = key.algorithm().as_str().to_owned();

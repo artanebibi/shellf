@@ -25,7 +25,10 @@ pub(crate) enum Step {
     Agent,
     /// A key file. `default` marks the `~/.ssh/id_*` files tried by [`AuthPlan::Auto`]: a
     /// missing default file is skipped silently.
-    KeyFile { path: PathBuf, default: bool },
+    KeyFile {
+        path: PathBuf,
+        default: bool,
+    },
     /// A key stored in the vault.
     VaultKey(SecretString),
     /// A password, saved or asked for.
@@ -130,34 +133,59 @@ pub(crate) fn rsa_hash_choice(
     }
 }
 
-/// The "tried" list for the failure message, without repeats.
+/// What was tried, and why other things could not be, for the failure message. No
+/// repeats; plain words only (never a path, host or user).
 #[derive(Default)]
-pub(crate) struct Tried(Vec<&'static str>);
+pub(crate) struct Tried {
+    methods: Vec<&'static str>,
+    notes: Vec<&'static str>,
+}
 
 impl Tried {
+    /// A method whose credentials were sent to the server.
     pub(crate) fn add(&mut self, what: &'static str) {
-        if !self.0.contains(&what) {
-            self.0.push(what);
+        if !self.methods.contains(&what) {
+            self.methods.push(what);
         }
+    }
+
+    /// Why something could not be tried, for example "no SSH agent is running".
+    pub(crate) fn note(&mut self, why: &'static str) {
+        if !self.notes.contains(&why) {
+            self.notes.push(why);
+        }
+    }
+
+    pub(crate) fn nothing_sent(&self) -> bool {
+        self.methods.is_empty()
     }
 
     /// One plain sentence (after "Login failed: ").
     pub(crate) fn message(&self, server_accepts: &[MethodKind]) -> String {
-        if self.0.is_empty() {
-            let accepts: Vec<&str> = server_accepts.iter().map(<&str>::from).collect();
-            if accepts.is_empty() {
-                "no login method could be tried.".to_owned()
-            } else {
-                format!(
-                    "no login method could be tried (the server accepts: {}).",
-                    accepts.join(", ")
-                )
+        let notes = self.notes.join("; ");
+        let tried = match self.methods.as_slice() {
+            [] if !notes.is_empty() => return format!("{notes}."),
+            [] => {
+                let accepts: Vec<&str> = server_accepts.iter().map(<&str>::from).collect();
+                return if accepts.is_empty() {
+                    "no login method could be tried.".to_owned()
+                } else {
+                    format!(
+                        "no login method could be tried (the server accepts: {}).",
+                        accepts.join(", ")
+                    )
+                };
             }
+            [one] => format!("tried {one}; the server did not accept it"),
+            many => format!(
+                "tried {}; the server accepted none of them",
+                many.join(", ")
+            ),
+        };
+        if notes.is_empty() {
+            format!("{tried}.")
         } else {
-            format!(
-                "tried {}; the server accepted none of them.",
-                self.0.join(", ")
-            )
+            format!("{tried} ({notes}).")
         }
     }
 }
@@ -236,8 +264,16 @@ pub(crate) async fn authenticate<H: client::Handler>(
             }
             Step::VaultKey(text) => {
                 // `text` is a `SecretString`: wiped when this arm ends.
-                key_text_step(handle, ctx, &mut rsa, &mut tried, text.expose(), what, "stored key")
-                    .await?
+                key_text_step(
+                    handle,
+                    ctx,
+                    &mut rsa,
+                    &mut tried,
+                    text.expose(),
+                    what,
+                    "stored key",
+                )
+                .await?
             }
             Step::Password(saved) => password_step(handle, ctx, &mut tried, saved).await?,
             Step::KeyboardInteractive => kbd_step(handle, ctx, &mut tried).await?,
@@ -261,9 +297,13 @@ pub(crate) async fn authenticate<H: client::Handler>(
         }
     }
     if handle.is_closed() {
-        return Err(CloseReason::Network(
-            "The server closed the connection.".to_owned(),
-        ));
+        if tried.nothing_sent() {
+            return Err(CloseReason::Network(
+                "The server closed the connection.".to_owned(),
+            ));
+        }
+        // Servers hang up after too many failed tries.
+        tried.note("the server closed the connection");
     }
     Err(CloseReason::AuthFailed(tried.message(&remaining)))
 }
@@ -336,6 +376,7 @@ async fn agent_step<H: client::Handler>(
     tried: &mut Tried,
 ) -> Result<StepResult, CloseReason> {
     let Some(mut agent) = connect_agent().await else {
+        tried.note("no SSH agent is running");
         return Ok(StepResult::NotAttempted);
     };
     if let Some(binding) = handle.agent_session_binding()
@@ -347,9 +388,13 @@ async fn agent_step<H: client::Handler>(
         Ok(ids) => ids,
         Err(_) => {
             log::warn!("[{}] could not list the agent's keys", ctx.label);
+            tried.note("the SSH agent did not answer");
             return Ok(StepResult::NotAttempted);
         }
     };
+    if identities.is_empty() {
+        tried.note("the SSH agent has no keys");
+    }
     let mut last = StepResult::NotAttempted;
     for identity in identities {
         let AgentIdentity::PublicKey { key, .. } = identity else {
@@ -358,7 +403,10 @@ async fn agent_step<H: client::Handler>(
         let hash = if key.algorithm().is_rsa() {
             match rsa.get(handle, ctx.allow_legacy).await {
                 Some(hash) => hash,
-                None => continue,
+                None => {
+                    tried.note(RSA_SHA1_ONLY);
+                    continue;
+                }
             }
         } else {
             None
@@ -400,19 +448,23 @@ fn looks_encrypted(text: &str, error: &russh::keys::Error) -> bool {
             .any(|l| l.starts_with("Encryption:") && !l.trim_end().ends_with("none"))
 }
 
-/// Decodes key text, asking for the passphrase when it is encrypted. `Ok(None)`: skip it.
+const RSA_SHA1_ONLY: &str =
+    "the server accepts RSA keys only with old SHA-1 signatures, which need \"allow legacy\"";
+
+/// Decodes key text, asking for the passphrase when it is encrypted. `Err` says in plain
+/// words why the key cannot be used (the key is then skipped).
 async fn decode_key(
     text: &str,
     ctx: &AuthContext<'_>,
     name: &str,
-) -> Result<Option<PrivateKey>, CloseReason> {
+) -> Result<PrivateKey, &'static str> {
     let error = match russh::keys::decode_secret_key(text, None) {
-        Ok(key) => return Ok(Some(key)),
+        Ok(key) => return Ok(key),
         Err(e) => e,
     };
     if !looks_encrypted(text, &error) {
         log::warn!("[{}] a private key could not be read", ctx.label);
-        return Ok(None);
+        return Err("a private key could not be read");
     }
     for attempt in 0..MAX_TRIES {
         let reply = ask(ctx.events, |reply| Prompt::KeyPassphrase {
@@ -423,14 +475,14 @@ async fn decode_key(
         .await
         .flatten();
         let Some(passphrase) = reply else {
-            return Ok(None);
+            return Err("no passphrase was entered for a key");
         };
         if let Ok(key) = russh::keys::decode_secret_key(text, Some(passphrase.expose())) {
-            return Ok(Some(key));
+            return Ok(key);
         }
         log::info!("[{}] wrong key passphrase", ctx.label);
     }
-    Ok(None)
+    Err("the key passphrase was wrong")
 }
 
 async fn key_file_step<H: client::Handler>(
@@ -448,11 +500,13 @@ async fn key_file_step<H: client::Handler>(
     };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => Zeroizing::new(text),
+        // A missing default key file is normal: most people have one or two of them.
+        Err(e) if default && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StepResult::NotAttempted);
+        }
         Err(_) => {
-            if !default {
-                log::warn!("[{}] the key file could not be read", ctx.label);
-                tried.add("key file (could not be read)");
-            }
+            log::warn!("[{}] a key file could not be read", ctx.label);
+            tried.note("a key file could not be read");
             return Ok(StepResult::NotAttempted);
         }
     };
@@ -472,18 +526,19 @@ async fn key_text_step<H: client::Handler>(
     what: &'static str,
     name: &str,
 ) -> Result<StepResult, CloseReason> {
-    let Some(key) = decode_key(text, ctx, name).await? else {
-        if what != "default key files" {
-            tried.add(what);
+    let key = match decode_key(text, ctx, name).await {
+        Ok(key) => key,
+        Err(why) => {
+            tried.note(why);
+            return Ok(StepResult::NotAttempted);
         }
-        return Ok(StepResult::NotAttempted);
     };
     let hash = if key.algorithm().is_rsa() {
         match rsa.get(handle, ctx.allow_legacy).await {
             Some(hash) => hash,
             None => {
                 log::info!("[{}] server only accepts SHA-1 RSA signatures", ctx.label);
-                tried.add(what);
+                tried.note(RSA_SHA1_ONLY);
                 return Ok(StepResult::NotAttempted);
             }
         }
@@ -671,7 +726,11 @@ mod tests {
     #[test]
     fn default_key_files_live_in_the_ssh_dir() {
         let dir = Path::new("/x/.ssh");
-        assert!(default_key_files(dir).iter().all(|p| p.parent() == Some(dir)));
+        assert!(
+            default_key_files(dir)
+                .iter()
+                .all(|p| p.parent() == Some(dir))
+        );
     }
 
     #[test]
@@ -759,10 +818,7 @@ mod tests {
             rsa_hash_choice(Some(Some(HashAlg::Sha256)), false),
             Some(Some(HashAlg::Sha256))
         );
-        assert_eq!(
-            rsa_hash_choice(None, false),
-            Some(Some(HashAlg::Sha256))
-        );
+        assert_eq!(rsa_hash_choice(None, false), Some(Some(HashAlg::Sha256)));
         assert_eq!(rsa_hash_choice(Some(None), false), None);
         assert_eq!(rsa_hash_choice(Some(None), true), Some(None));
         assert_eq!(rsa_hash_choice(None, true), Some(None));
@@ -782,10 +838,34 @@ mod tests {
             tried.message(&[]),
             "tried SSH agent keys, password; the server accepted none of them."
         );
+        tried.note("no passphrase was entered for a key");
+        assert_eq!(
+            tried.message(&[]),
+            "tried SSH agent keys, password; the server accepted none of them \
+             (no passphrase was entered for a key)."
+        );
+
+        let mut one = Tried::default();
+        one.add("key file");
+        assert_eq!(
+            one.message(&[]),
+            "tried key file; the server did not accept it."
+        );
+
         let none = Tried::default();
+        assert!(none.nothing_sent());
         assert_eq!(
             none.message(&[MethodKind::PublicKey, MethodKind::Password]),
             "no login method could be tried (the server accepts: publickey, password)."
+        );
+        assert_eq!(none.message(&[]), "no login method could be tried.");
+
+        let mut noted = Tried::default();
+        noted.note("no SSH agent is running");
+        noted.note("no SSH agent is running");
+        assert_eq!(
+            noted.message(&[MethodKind::Password]),
+            "no SSH agent is running."
         );
     }
 

@@ -207,8 +207,13 @@ mod tests {
     #[test]
     fn modern_mode_has_no_sha1_cbc_or_ssh_rsa() {
         let p = preferred(false);
-        let all: Vec<String> = [kex_names(&p), key_names(&p), cipher_names(&p), mac_names(&p)]
-            .concat();
+        let all: Vec<String> = [
+            kex_names(&p),
+            key_names(&p),
+            cipher_names(&p),
+            mac_names(&p),
+        ]
+        .concat();
         for name in &all {
             assert!(!name.contains("sha1"), "{name}");
             assert!(!name.contains("cbc"), "{name}");
@@ -230,7 +235,10 @@ mod tests {
             assert!(kex.iter().any(|k| k == name), "{name}");
         }
         assert!(key_names(&legacy).iter().any(|k| k == "ssh-rsa"));
-        assert_eq!(key_names(&legacy).last().map(String::as_str), Some("ssh-rsa"));
+        assert_eq!(
+            key_names(&legacy).last().map(String::as_str),
+            Some("ssh-rsa")
+        );
         assert!(cipher_names(&legacy).iter().any(|c| c == "aes256-cbc"));
         assert!(mac_names(&legacy).iter().any(|m| m == "hmac-sha1"));
         // The modern algorithms keep their places at the front.
