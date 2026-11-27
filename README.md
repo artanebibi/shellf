@@ -11,6 +11,15 @@ password, easy themes, keyword highlighting, a local machine map and live status
 
 Windows 10 (1903+) and Windows 11, 64-bit only.
 
+## Try it
+
+`shellf.exe` is a single file: no installer, nothing else to install. Put it in a folder
+and double-click it. Builds are not code-signed yet, so Windows SmartScreen may say
+"Windows protected your PC": click **More info**, then **Run anyway**.
+
+Where to get it: from GitHub Actions (each run's **Artifacts**, `shellf-windows-x64`), or a
+test build made on the Linux dev box (`scripts/build-windows-exe-on-linux.sh`, decision 039).
+
 ## Building and checks
 
 ### What you need on Windows
@@ -67,6 +76,10 @@ scripts/check-linux.sh
 It runs fmt, native clippy and tests, Windows clippy and a Windows test build through
 cargo-xwin, and cargo-deny, and prints a PASS/FAIL summary. `CARGO_TARGET_DIR` is respected.
 
-A `shellf.exe` built on Linux must not be shipped: GPUI only compiles its shaders on
-Windows, and a Linux-built debug exe reads shader source from a path on the build machine,
-so it crashes on any other PC (decision 003). Release builds come from CI or a Windows PC.
+A plain `cargo xwin build` exe made on Linux cannot be shipped: GPUI precompiles its
+shaders only on Windows, and a debug exe reads shader source from a path on the build
+machine (decision 003). For a ready-to-run **test** exe, use
+`scripts/build-windows-exe-on-linux.sh`: it builds against a patched copy of GPUI that
+compiles the shaders at start-up with Windows' own `d3dcompiler_47.dll` (decision 039) and
+writes `dist/shellf-<version>-<commit>-test.exe`. Official builds come from CI or a
+Windows PC.

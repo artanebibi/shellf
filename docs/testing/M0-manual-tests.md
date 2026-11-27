@@ -7,9 +7,10 @@ step number and what you saw; a screenshot helps.
 
 ## Before you start
 
-1. **Get `shellf.exe`.** Either download it from GitHub Actions (repository → **Actions** →
-   latest run → **Artifacts** → `shellf-windows-x64`), or build it yourself: see
-   "Building and checks" in `README.md` (`scripts\build-release.ps1`).
+1. **Get `shellf.exe`.** Use the file you were sent (or download `shellf-windows-x64` from
+   the latest GitHub Actions run). It is a single file; nothing needs installing. The
+   first time you run it, Windows SmartScreen may say "Windows protected your PC"
+   (the file is not code-signed yet): click **More info**, then **Run anyway**.
 2. **Use a test folder.** Put `shellf.exe` in an empty folder, for example
    `C:\shellf-test\`, and create an empty folder named `data` next to it. This is
    *portable mode*: shellf keeps every file in `C:\shellf-test\data\` and nothing in
@@ -61,7 +62,9 @@ step number and what you saw; a screenshot helps.
     pinned in memory" (should say *Yes*). Also open
     Task Manager → *Details*, right-click a column header → *Select columns* → tick
     *Dedicated GPU memory* and *Shared GPU memory*, and note those values for
-    `shellf.exe`. Targets: cold start under 300 ms; memory under 80 MB.
+    `shellf.exe`. Targets: cold start under 300 ms; memory under 80 MB. (A test build made
+   on Linux compiles its graphics shaders at start-up, so its cold start is higher than
+   the real one; the number still helps.)
 11. **GPU stress (30 tabs).** Close shellf. In the test folder, open PowerShell and run
     `.\shellf.exe --stress-tabs 30`. Unlock: 30 coloured test tabs appear. Click through a
     few and press **Ctrl+Tab** / **Ctrl+Shift+Tab**. Note Task Manager's dedicated and
