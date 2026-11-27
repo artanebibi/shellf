@@ -164,7 +164,7 @@ impl UnlockView {
     }
 
     /// Focuses the field of the current mode.
-    pub fn focus(&self, window: &mut Window, cx: &Context<Self>) {
+    pub fn focus(&self, window: &mut Window, cx: &gpui::App) {
         match self.mode {
             Mode::Password => self.password.read(cx).focus(window),
             Mode::Recovery => self.phrase.read(cx).focus(window),
@@ -177,13 +177,13 @@ impl UnlockView {
         self.phrase.update(cx, |f, cx| f.clear(cx));
     }
 
-    fn remaining_wait(&self) -> Option<Duration> {
+    fn remaining_wait(&mut self) -> Option<Duration> {
         self.guard
-            .as_ref()
+            .as_mut()
             .and_then(|g| g.remaining_wait(SystemTime::now()))
     }
 
-    fn can_try(&self) -> bool {
+    fn can_try(&mut self) -> bool {
         !self.busy && self.guard.is_some() && self.remaining_wait().is_none()
     }
 
@@ -230,7 +230,9 @@ impl UnlockView {
         let store = self.services.store.clone();
         let slot = self.services.vault.clone();
         self.run_attempt(Mode::Password, window, cx, move || {
-            attempt(&store, &slot, |locked| locked.unlock_with_password(&password))
+            attempt(&store, &slot, |locked| {
+                locked.unlock_with_password(&password)
+            })
         });
     }
 
@@ -295,7 +297,13 @@ impl UnlockView {
         self.phrase.update(cx, |f, cx| f.set_enabled(enabled, cx));
     }
 
-    fn finish(&mut self, mode: Mode, outcome: Attempt, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish(
+        &mut self,
+        mode: Mode,
+        outcome: Attempt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = false;
         self.set_fields_enabled(true, cx);
         match outcome {
@@ -309,8 +317,16 @@ impl UnlockView {
                 }
                 log::info!(
                     "vault unlocked with the {}{}",
-                    if mode == Mode::Password { "master password" } else { "recovery key" },
-                    if from_backup { " (from the backup copy)" } else { "" }
+                    if mode == Mode::Password {
+                        "master password"
+                    } else {
+                        "recovery key"
+                    },
+                    if from_backup {
+                        " (from the backup copy)"
+                    } else {
+                        ""
+                    }
                 );
                 self.wipe(cx);
                 cx.emit(match mode {
@@ -355,22 +371,22 @@ impl Render for UnlockView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wait = self.remaining_wait();
         let enabled = self.can_try();
-        let unlock_label = if self.busy { "Unlocking\u{2026}" } else { "Unlock" };
+        let unlock_label = if self.busy {
+            "Unlocking\u{2026}"
+        } else {
+            "Unlock"
+        };
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .pb(px(10.))
-                    .text_size(px(34.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child(shellf_core::APP_NAME),
-            );
+        let mut body = div().flex().flex_col().gap(px(14.)).child(
+            div()
+                .flex()
+                .justify_center()
+                .pb(px(10.))
+                .text_size(px(34.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(shellf_core::APP_NAME),
+        );
 
         body = match self.mode {
             Mode::Password => body.child(self.password.clone()),

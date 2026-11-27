@@ -81,7 +81,10 @@ mod tests {
 
     #[test]
     fn challenge_text() {
-        assert_eq!(challenge_prompt(&[2, 5, 7, 11]), "Type word #2, #5, #7 and #11");
+        assert_eq!(
+            challenge_prompt(&[2, 5, 7, 11]),
+            "Type word #2, #5, #7 and #11"
+        );
         assert_eq!(challenge_prompt(&[3]), "Type word #3");
         assert_eq!(challenge_prompt(&[]), "");
     }

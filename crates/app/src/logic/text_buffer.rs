@@ -180,7 +180,9 @@ impl TextBuffer {
         let room = self.max_chars.saturating_sub(kept_chars);
 
         let mut next = Zeroizing::new(String::with_capacity(
-            self.text.len().max(start + new_text.len() + (self.text.len() - end)),
+            self.text
+                .len()
+                .max(start + new_text.len() + (self.text.len() - end)),
         ));
         next.push_str(&self.text[..start]);
         let mut added = 0;
@@ -223,7 +225,7 @@ impl TextBuffer {
     }
 
     /// The IME's offset to a byte offset.
-    pub fn from_ime(&self, ime_offset: usize) -> usize {
+    pub fn byte_from_ime(&self, ime_offset: usize) -> usize {
         let mut units = 0;
         for (i, c) in self.text.char_indices() {
             if units >= ime_offset {
@@ -239,7 +241,7 @@ impl TextBuffer {
     }
 
     pub fn range_from_ime(&self, range: &Range<usize>) -> Range<usize> {
-        self.from_ime(range.start)..self.from_ime(range.end)
+        self.byte_from_ime(range.start)..self.byte_from_ime(range.end)
     }
 
     /// The text the IME may read for an IME range: bullets for masked fields.
@@ -265,7 +267,7 @@ impl TextBuffer {
     }
 
     /// Byte offset in the drawn text to byte offset in the content.
-    pub fn from_display(&self, display_offset: usize) -> usize {
+    pub fn byte_from_display(&self, display_offset: usize) -> usize {
         if self.masked {
             let index = display_offset / BULLET.len_utf8();
             self.text
@@ -365,7 +367,7 @@ mod tests {
         let b = buffer("a😀b", false);
         assert_eq!(b.to_ime(1), 1);
         assert_eq!(b.to_ime(5), 3);
-        assert_eq!(b.from_ime(3), 5);
+        assert_eq!(b.byte_from_ime(3), 5);
         assert_eq!(b.ime_text(&(0..3)), "a😀");
     }
 
@@ -373,11 +375,11 @@ mod tests {
     fn masked_ime_and_display_never_show_the_text() {
         let b = buffer("a😀b", true);
         assert_eq!(b.to_ime(5), 2);
-        assert_eq!(b.from_ime(2), 5);
+        assert_eq!(b.byte_from_ime(2), 5);
         assert_eq!(b.ime_text(&(0..3)), "\u{2022}\u{2022}\u{2022}");
         assert_eq!(b.to_display(5), 6);
-        assert_eq!(b.from_display(6), 5);
-        assert_eq!(b.from_display(9), 6);
+        assert_eq!(b.byte_from_display(6), 5);
+        assert_eq!(b.byte_from_display(9), 6);
         assert_eq!(b.char_count(), 3);
         let b = buffer("zq-secret-9", true);
         assert!(!format!("{b:?}").contains("zq-secret"));

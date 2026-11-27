@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
+};
 use shellf_vault::BackupPolicy;
 
 use super::password_form::{PasswordForm, PasswordSubmitted};
@@ -33,11 +35,12 @@ impl NewPasswordView {
         cx: &mut Context<Self>,
     ) -> Self {
         let form = cx.new(|cx| PasswordForm::new(cx, "Save new password", 1));
-        let subscriptions = vec![cx.subscribe_in(
-            &form,
-            window,
-            |this, _, _: &PasswordSubmitted, _, cx| this.save(cx),
-        )];
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&form, window, |this, _, _: &PasswordSubmitted, _, cx| {
+                    this.save(cx)
+                }),
+            ];
         Self {
             services,
             generation,
@@ -48,7 +51,7 @@ impl NewPasswordView {
         }
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &Context<Self>) {
+    pub fn focus(&self, window: &mut Window, cx: &gpui::App) {
         self.form.read(cx).focus(window, cx);
     }
 
@@ -81,7 +84,11 @@ impl NewPasswordView {
                 .await;
             let result = match sealed {
                 Some(Ok(sealed)) => {
-                    match services.writer.save(sealed, BackupPolicy::ReplaceWithNew).await {
+                    match services
+                        .writer
+                        .save(sealed, BackupPolicy::ReplaceWithNew)
+                        .await
+                    {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(err)) => Err(err.to_string()),
                         Err(_) => Err("the vault writer stopped".to_string()),

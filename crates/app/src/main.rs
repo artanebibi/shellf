@@ -1,10 +1,24 @@
-//! shellf: the Windows app.
+//! shellf: the Windows app. All real code is Windows-only (decision 004); elsewhere the
+//! binary prints a notice, and only the pure helpers in `logic` build, for their tests.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod logic;
 
 #[cfg(windows)]
-fn main() {}
+mod actions;
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod logger;
+#[cfg(windows)]
+mod services;
+#[cfg(windows)]
+mod ui;
+
+#[cfg(windows)]
+fn main() {
+    app::run();
+}
 
 #[cfg(not(windows))]
 fn main() {

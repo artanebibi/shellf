@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px,
+    ClickEvent, Context, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*, px,
 };
 use shellf_vault::StoreState;
 use shellf_win::events::{SystemEvent, SystemEventListener};
@@ -105,26 +105,27 @@ impl Root {
     fn show_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let services = self.services.clone();
         let view = cx.new(|cx| UnlockView::new(services, window, cx));
-        self._screen_subscriptions = vec![cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &UnlockEvent, window, cx| match event {
-                UnlockEvent::Unlocked {
-                    generation,
-                    from_backup,
-                } => this.show_workspace(*generation, *from_backup, window, cx),
-                UnlockEvent::Recovered {
-                    generation,
-                    from_backup,
-                } => this.show_new_password(*generation, *from_backup, window, cx),
-                UnlockEvent::Problem(problem) => {
-                    this._screen_subscriptions.clear();
-                    this.screen = Screen::Problem(problem.clone());
-                    window.focus(&this.focus_handle);
-                    cx.notify();
-                }
-            },
-        )];
+        self._screen_subscriptions =
+            vec![
+                cx.subscribe_in(&view, window, |this, _, event: &UnlockEvent, window, cx| {
+                    match event {
+                        UnlockEvent::Unlocked {
+                            generation,
+                            from_backup,
+                        } => this.show_workspace(*generation, *from_backup, window, cx),
+                        UnlockEvent::Recovered {
+                            generation,
+                            from_backup,
+                        } => this.show_new_password(*generation, *from_backup, window, cx),
+                        UnlockEvent::Problem(problem) => {
+                            this._screen_subscriptions.clear();
+                            this.screen = Screen::Problem(problem.clone());
+                            window.focus(&this.focus_handle);
+                            cx.notify();
+                        }
+                    }
+                }),
+            ];
         view.read(cx).focus(window, cx);
         self.screen = Screen::Unlock(view);
         cx.notify();
@@ -171,12 +172,14 @@ impl Root {
     ) {
         let services = self.services.clone();
         let view = cx.new(|cx| WorkspaceView::new(services, generation, from_backup, cx));
-        self._screen_subscriptions = vec![cx.subscribe_in(
-            &view,
-            window,
-            |this, _, _: &LockRequested, window, cx| this.lock("Lock button", window, cx),
-        )];
-        window.focus(&view.read(cx).focus_handle_ref());
+        self._screen_subscriptions =
+            vec![
+                cx.subscribe_in(&view, window, |this, _, _: &LockRequested, window, cx| {
+                    this.lock("Lock button", window, cx)
+                }),
+            ];
+        let handle = view.read(cx).focus_handle(cx);
+        window.focus(&handle);
         self.screen = Screen::Workspace(view);
         cx.notify();
     }
@@ -216,7 +219,10 @@ impl Root {
     }
 
     fn is_unlocked(&self) -> bool {
-        matches!(self.screen, Screen::Workspace(_) | Screen::NewPassword { .. })
+        matches!(
+            self.screen,
+            Screen::Workspace(_) | Screen::NewPassword { .. }
+        )
     }
 
     fn lock_now(&mut self, _: &LockNow, window: &mut Window, cx: &mut Context<Self>) {

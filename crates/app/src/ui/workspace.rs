@@ -26,10 +26,13 @@ const LATER: &str = "Coming in a later version";
 /// The workspace asks the root view to lock.
 pub struct LockRequested;
 
+/// One row of placeholder text with its coloured spans.
+type StressRow = (SharedString, Vec<(Range<usize>, HighlightStyle)>);
+
 /// One placeholder tab of the GPU stress mode.
 struct StressTab {
     title: SharedString,
-    rows: Vec<(SharedString, Vec<(Range<usize>, HighlightStyle)>)>,
+    rows: Vec<StressRow>,
 }
 
 impl StressTab {
@@ -129,7 +132,11 @@ impl WorkspaceView {
                 .await;
             let result = match sealed {
                 Some(Ok(sealed)) => {
-                    match services.writer.save(sealed, BackupPolicy::ReplaceWithNew).await {
+                    match services
+                        .writer
+                        .save(sealed, BackupPolicy::ReplaceWithNew)
+                        .await
+                    {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(err)) => Err(err.to_string()),
                         Err(_) => Err("the vault writer stopped".to_string()),
@@ -277,10 +284,7 @@ impl WorkspaceView {
             .bg(theme::panel())
             .border_r_1()
             .border_color(theme::border())
-            .child(
-                disabled_field("session-search", "Search sessions")
-                    .tooltip(tooltip(LATER)),
-            )
+            .child(disabled_field("session-search", "Search sessions").tooltip(tooltip(LATER)))
             .child(
                 div()
                     .flex()
@@ -351,7 +355,12 @@ impl WorkspaceView {
     }
 
     fn render_terminal_area(&self) -> impl IntoElement {
-        let area = div().flex().flex_col().flex_1().overflow_hidden().bg(theme::bg());
+        let area = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_hidden()
+            .bg(theme::bg());
         match self.tabs.get(self.active_tab) {
             Some(tab) => area
                 .p(px(6.))

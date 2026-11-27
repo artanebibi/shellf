@@ -100,6 +100,16 @@ impl SetupView {
         matches!(self.step, Step::Saving)
     }
 
+    /// True when this screen holds something secret: a typed password, the new vault in
+    /// memory or the recovery words. A lock then restarts setup (decision 025).
+    pub fn holds_secrets(&self) -> bool {
+        self.generation.is_some()
+            || matches!(
+                self.step,
+                Step::Password | Step::Working | Step::RecoveryKey | Step::Confirm
+            )
+    }
+
     /// Wipes every typed secret and the copy of the recovery words.
     pub fn wipe(&mut self, cx: &mut Context<Self>) {
         self.form.update(cx, |f, cx| f.clear(cx));
@@ -107,8 +117,9 @@ impl SetupView {
             field.update(cx, |f, cx| f.clear(cx));
         }
         self.words.clear();
-        if let Some(generation) = self.generation.take() {
-            self.services.vault.clear_if(generation);
+        if self.generation.take().is_some() {
+            // Only setup's own vault can be in the slot now; `clear` never blocks.
+            self.services.vault.clear();
         }
     }
 
@@ -149,7 +160,9 @@ impl SetupView {
                 })
                 .await;
             let generation = created.as_ref().ok().map(|(g, _)| *g);
-            let shown = this.update_in(cx, |this, window, cx| this.vault_created(created, window, cx));
+            let shown = this.update_in(cx, |this, window, cx| {
+                this.vault_created(created, window, cx)
+            });
             if shown.is_err()
                 && let Some(generation) = generation
             {
@@ -176,7 +189,8 @@ impl SetupView {
             }
             Err(err) => {
                 log::error!("could not create the vault: {err}");
-                self.step = Step::Failed(format!("shellf could not set up your vault: {err}").into());
+                self.step =
+                    Step::Failed(format!("shellf could not set up your vault: {err}").into());
             }
         }
         cx.notify();
@@ -187,7 +201,7 @@ impl SetupView {
         cx.notify();
     }
 
-    fn to_confirm(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_confirm(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.written_down {
             return;
         }
@@ -218,7 +232,8 @@ impl SetupView {
 
     /// Enter in answer field `index`: move to the next empty field, or check all four.
     fn submit_answer(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let next_empty = (index + 1..CHALLENGE_WORDS).find(|&i| self.answers[i].read(cx).is_empty());
+        let next_empty =
+            (index + 1..CHALLENGE_WORDS).find(|&i| self.answers[i].read(cx).is_empty());
         match next_empty {
             Some(i) => self.answers[i].read(cx).focus(window),
             None => self.check_answers(window, cx),
@@ -238,12 +253,13 @@ impl SetupView {
             let answers: [&str; CHALLENGE_WORDS] = std::array::from_fn(|i| texts[i]);
             // Comparing words is cheap and the vault is idle here, so the short lock on the
             // UI thread is fine.
-            self.services
-                .vault
-                .with(generation, |v| challenge.check(v.recovery_phrase(), &answers))
+            self.services.vault.with(generation, |v| {
+                challenge.check(v.recovery_phrase(), &answers)
+            })
         };
         let Some(result) = result else {
-            self.step = Step::Failed("The new vault is no longer in memory. Please start again.".into());
+            self.step =
+                Step::Failed("The new vault is no longer in memory. Please start again.".into());
             cx.notify();
             return;
         };
@@ -273,7 +289,11 @@ impl SetupView {
                 .background_spawn(async move { slot.with(generation, |v| v.seal()) })
                 .await;
             let saved = match sealed {
-                Some(Ok(sealed)) => match services.writer.save(sealed, BackupPolicy::KeepPrevious).await {
+                Some(Ok(sealed)) => match services
+                    .writer
+                    .save(sealed, BackupPolicy::KeepPrevious)
+                    .await
+                {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(err)) => Err(err.to_string()),
                     Err(_) => Err("the vault writer stopped".to_string()),
@@ -290,8 +310,10 @@ impl SetupView {
                 Err(err) => {
                     log::error!("could not save the new vault: {err}");
                     this.step = Step::Failed(
-                        format!("shellf could not save your vault: {err}. Nothing was changed on disk.")
-                            .into(),
+                        format!(
+                            "shellf could not save your vault: {err}. Nothing was changed on disk."
+                        )
+                        .into(),
                     );
                     cx.notify();
                 }
@@ -302,11 +324,11 @@ impl SetupView {
     }
 
     fn retry_save(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(generation) = self.generation {
-            if self.services.vault.holds(generation) {
-                self.save(generation, cx);
-                return;
-            }
+        if let Some(generation) = self.generation
+            && self.services.vault.holds(generation)
+        {
+            self.save(generation, cx);
+            return;
         }
         self.restart(cx);
     }
@@ -443,7 +465,7 @@ impl SetupView {
                 "Continue",
                 ButtonKind::Primary,
                 self.written_down,
-                cx.listener(Self::to_confirm),
+                cx.listener(Self::show_confirm),
             )))
     }
 

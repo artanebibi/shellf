@@ -1,8 +1,10 @@
 //! A one-line, IME-aware text field, built after GPUI 0.2.2's `examples/input.rs`.
 //!
 //! The content sits in a zeroizing [`TextBuffer`]. Masked fields draw bullets and show the
-//! platform IME only bullets, refuse copy and cut, and hand their content out only as a
-//! [`SecretString`] that clears the field ([`TextField::take_secret`]).
+//! platform IME only bullets, and hand their content out only as a [`SecretString`] that
+//! clears the field ([`TextField::take_secret`]). No field offers copy or cut in M0: every
+//! field holds a password or recovery-key words, which must not reach the clipboard
+//! (decision 027).
 
 use std::ops::Range;
 
@@ -34,8 +36,6 @@ actions!(
         SelectHome,
         SelectEnd,
         Paste,
-        Cut,
-        Copy,
         Submit,
     ]
 );
@@ -62,8 +62,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-end", SelectEnd, ctx),
         KeyBinding::new("ctrl-v", Paste, ctx),
         KeyBinding::new("shift-insert", Paste, ctx),
-        KeyBinding::new("ctrl-x", Cut, ctx),
-        KeyBinding::new("ctrl-c", Copy, ctx),
         KeyBinding::new("enter", Submit, ctx),
     ]);
 }
@@ -270,30 +268,16 @@ impl TextField {
         }
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let range = self.buffer.selected_range();
-        // Never put a masked value (a password) on the clipboard.
-        if !self.buffer.is_masked() && !range.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                self.buffer.text()[range].to_string(),
-            ));
-        }
-    }
-
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.buffer.is_masked() || !self.enabled {
-            return;
-        }
-        self.copy(&Copy, window, cx);
-        self.buffer.replace(self.buffer.selected_range(), "");
-        self.changed(cx);
-    }
-
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TextFieldEvent::Submitted);
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.enabled {
             return;
         }
@@ -335,7 +319,7 @@ impl TextField {
             return self.buffer.text().len();
         }
         self.buffer
-            .from_display(line.closest_index_for_x(position.x - bounds.left()))
+            .byte_from_display(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     /// The text to draw: bullets for masked fields.
@@ -375,7 +359,11 @@ impl EntityInputHandler for TextField {
         })
     }
 
-    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
         self.buffer
             .marked_range()
             .map(|range| self.buffer.range_to_ime(&range))
@@ -464,7 +452,10 @@ impl EntityInputHandler for TextField {
         let line_point = self.last_bounds?.localize(&point)?;
         let layout = self.last_layout.as_ref()?;
         let display_index = layout.index_for_x(point.x - line_point.x)?;
-        Some(self.buffer.to_ime(self.buffer.from_display(display_index)))
+        Some(
+            self.buffer
+                .to_ime(self.buffer.byte_from_display(display_index)),
+        )
     }
 }
 
@@ -506,8 +497,6 @@ impl Render for TextField {
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -531,9 +520,7 @@ impl Render for TextField {
                         theme::text_disabled()
                     })
                     .overflow_hidden()
-                    .child(TextElement {
-                        field: cx.entity(),
-                    }),
+                    .child(TextElement { field: cx.entity() }),
             )
     }
 }
@@ -693,7 +680,11 @@ impl Element for TextElement {
     ) {
         let (focus_handle, enabled, empty) = {
             let field = self.field.read(cx);
-            (field.focus_handle.clone(), field.enabled, field.buffer.is_empty())
+            (
+                field.focus_handle.clone(),
+                field.enabled,
+                field.buffer.is_empty(),
+            )
         };
         if enabled {
             window.handle_input(

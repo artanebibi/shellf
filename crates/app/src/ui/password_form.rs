@@ -39,10 +39,8 @@ impl PasswordForm {
         submit_label: impl Into<SharedString>,
         first_tab: isize,
     ) -> Self {
-        let password =
-            cx.new(|cx| TextField::new(cx, "New master password", true, first_tab));
-        let confirm =
-            cx.new(|cx| TextField::new(cx, "Type it again", true, first_tab + 1));
+        let password = cx.new(|cx| TextField::new(cx, "New master password", true, first_tab));
+        let confirm = cx.new(|cx| TextField::new(cx, "Type it again", true, first_tab + 1));
         let subscriptions = vec![
             cx.subscribe(&password, |this, _, event, cx| match event {
                 TextFieldEvent::Changed => this.password_changed(cx),
@@ -104,7 +102,7 @@ impl PasswordForm {
         cx.notify();
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &Context<Self>) {
+    pub fn focus(&self, window: &mut Window, cx: &gpui::App) {
         self.password.read(cx).focus(window);
     }
 
@@ -194,21 +192,21 @@ impl Render for PasswordForm {
             .child(div().h(px(4.)))
             .child(label("Type it again"))
             .child(self.confirm.clone())
-            .when(mismatch, |d| d.child(error_text("The two passwords do not match.")))
+            .when(mismatch, |d| {
+                d.child(error_text("The two passwords do not match."))
+            })
             .child(checkbox(
                 "show-password",
                 self.show,
                 "Show password",
                 cx.listener(Self::toggle_show),
             ))
-            .child(
-                div().flex().justify_end().child(button(
-                    "password-submit",
-                    self.submit_label.clone(),
-                    ButtonKind::Primary,
-                    ready,
-                    submit,
-                )),
-            )
+            .child(div().flex().justify_end().child(button(
+                "password-submit",
+                self.submit_label.clone(),
+                ButtonKind::Primary,
+                ready,
+                submit,
+            )))
     }
 }

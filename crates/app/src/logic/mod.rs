@@ -10,3 +10,4 @@ pub mod slot;
 pub mod stress;
 pub mod text_buffer;
 pub mod time;
+pub mod window;

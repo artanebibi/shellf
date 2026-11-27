@@ -64,9 +64,37 @@ pub struct GridRow {
 }
 
 const WORDS: &[&str] = &[
-    "INFO", "WARN", "ERROR", "ok", "GET", "POST", "/api/v1/items", "200", "404", "503", "nginx",
-    "systemd[1]:", "Started", "session", "eth0", "load:", "0.42", "mem", "cpu", "disk", "kernel:",
-    "eth1", "up", "down", "retry", "connected", "timeout", "user", "cron", "backup", "done",
+    "INFO",
+    "WARN",
+    "ERROR",
+    "ok",
+    "GET",
+    "POST",
+    "/api/v1/items",
+    "200",
+    "404",
+    "503",
+    "nginx",
+    "systemd[1]:",
+    "Started",
+    "session",
+    "eth0",
+    "load:",
+    "0.42",
+    "mem",
+    "cpu",
+    "disk",
+    "kernel:",
+    "eth1",
+    "up",
+    "down",
+    "retry",
+    "connected",
+    "timeout",
+    "user",
+    "cron",
+    "backup",
+    "done",
 ];
 
 /// Deterministic placeholder terminal text for one tab.
@@ -74,7 +102,12 @@ pub fn generate_grid(seed: u64, rows: usize, cols: usize) -> Vec<GridRow> {
     let mut rng = XorShift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     (0..rows)
         .map(|row| {
-            let mut text = format!("{:02}:{:02}:{:02} ", (row / 60) % 24, row % 60, rng.below(60));
+            let mut text = format!(
+                "{:02}:{:02}:{:02} ",
+                (row / 60) % 24,
+                row % 60,
+                rng.below(60)
+            );
             let mut spans = vec![(0..text.len().min(cols), 7)];
             while text.len() < cols {
                 let word = WORDS[rng.below(WORDS.len())];

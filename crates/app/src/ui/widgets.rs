@@ -207,7 +207,10 @@ pub fn tooltip(
 }
 
 /// A box that looks like a text field but cannot be used yet ("Coming in a later version").
-pub fn disabled_field(id: impl Into<ElementId>, placeholder: impl Into<SharedString>) -> Stateful<Div> {
+pub fn disabled_field(
+    id: impl Into<ElementId>,
+    placeholder: impl Into<SharedString>,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()

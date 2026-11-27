@@ -59,7 +59,10 @@ mod tests {
     #[test]
     fn epoch() {
         let p = at(0);
-        assert_eq!((p.year, p.month, p.day, p.hour, p.minute, p.second), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(
+            (p.year, p.month, p.day, p.hour, p.minute, p.second),
+            (1970, 1, 1, 0, 0, 0)
+        );
     }
 
     #[test]

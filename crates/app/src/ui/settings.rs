@@ -90,14 +90,15 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let current_password =
-            cx.new(|cx| TextField::new(cx, "Current master password", true, 1));
+        let current_password = cx.new(|cx| TextField::new(cx, "Current master password", true, 1));
         let new_password = cx.new(|cx| PasswordForm::new(cx, "Change password", 2));
         let recovery_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
         let subscriptions = vec![
-            cx.subscribe_in(&new_password, window, |this, _, _: &PasswordSubmitted, _, cx| {
-                this.change_password(cx)
-            }),
+            cx.subscribe_in(
+                &new_password,
+                window,
+                |this, _, _: &PasswordSubmitted, _, cx| this.change_password(cx),
+            ),
             cx.subscribe_in(
                 &current_password,
                 window,
@@ -117,7 +118,7 @@ impl SettingsView {
                 },
             ),
         ];
-        Self {
+        let mut this = Self {
             services,
             generation,
             focus_handle: cx.focus_handle(),
@@ -132,7 +133,10 @@ impl SettingsView {
             recovery_busy: false,
             recovery_outcome: None,
             _subscriptions: subscriptions,
-        }
+        };
+        // Spec: log the diagnostics values whenever the panel opens.
+        this.refresh_diagnostics(true, cx);
+        this
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -160,7 +164,7 @@ impl SettingsView {
         self.recovery_outcome = None;
         self.section = section;
         match section {
-            Section::Diagnostics => self.refresh_diagnostics(true, cx),
+            Section::Diagnostics => self.refresh_diagnostics(false, cx),
             Section::Password => self.current_password.read(cx).focus(window),
             Section::Recovery => self.recovery_password.read(cx).focus(window),
             Section::Security | Section::About => window.focus(&self.focus_handle),
@@ -242,7 +246,11 @@ impl SettingsView {
                 .await;
             let outcome = match sealed {
                 Some(Ok(Some(sealed))) => {
-                    match services.writer.save(sealed, BackupPolicy::ReplaceWithNew).await {
+                    match services
+                        .writer
+                        .save(sealed, BackupPolicy::ReplaceWithNew)
+                        .await
+                    {
                         Ok(Ok(())) => {
                             log::info!("master password changed");
                             Outcome {
@@ -271,7 +279,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn render_password(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_password(&self) -> gpui::Div {
         let mut section = div()
             .flex()
             .flex_col()
@@ -288,8 +296,9 @@ impl SettingsView {
                 .child(self.current_password.clone())
                 .child(self.new_password.clone());
         }
-        let _ = cx;
-        section.when_some(self.password_outcome.clone(), |d, o| d.child(outcome_line(o)))
+        section.when_some(self.password_outcome.clone(), |d, o| {
+            d.child(outcome_line(o))
+        })
     }
 
     // ----- Recovery key -----
@@ -404,12 +413,18 @@ impl SettingsView {
             .child(self.recovery_password.clone())
             .child(div().flex().justify_end().child(button(
                 "recovery-show",
-                if busy { "Checking\u{2026}" } else { "Show recovery key" },
+                if busy {
+                    "Checking\u{2026}"
+                } else {
+                    "Show recovery key"
+                },
                 ButtonKind::Primary,
                 !busy,
                 cx.listener(|this, _: &ClickEvent, _, cx| this.show_recovery_key(cx)),
             )))
-            .when_some(self.recovery_outcome.clone(), |d, o| d.child(outcome_line(o)))
+            .when_some(self.recovery_outcome.clone(), |d, o| {
+                d.child(outcome_line(o))
+            })
     }
 
     // ----- Diagnostics -----
@@ -470,9 +485,15 @@ impl SettingsView {
                     .get()
                     .map_or("not measured".into(), |ms| format!("{ms} ms")),
             ),
-            ("Memory in use (working set)", value(memory.map(|m| m.working_set_bytes))),
+            (
+                "Memory in use (working set)",
+                value(memory.map(|m| m.working_set_bytes)),
+            ),
             ("Private memory", value(memory.map(|m| m.private_bytes))),
-            ("GPU memory, dedicated", value(gpu.map(|g| g.dedicated_bytes))),
+            (
+                "GPU memory, dedicated",
+                value(gpu.map(|g| g.dedicated_bytes)),
+            ),
             ("GPU memory, shared", value(gpu.map(|g| g.shared_bytes))),
             ("Data folder", dir.path().display().to_string()),
             (
@@ -583,7 +604,7 @@ impl Render for SettingsView {
         }
         let content = match self.section {
             Section::Security => self.render_security(cx),
-            Section::Password => self.render_password(cx),
+            Section::Password => self.render_password(),
             Section::Recovery => self.render_recovery(cx),
             Section::Diagnostics => self.render_diagnostics(cx),
             Section::About => self.render_about(),
