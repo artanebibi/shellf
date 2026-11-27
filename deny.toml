@@ -44,6 +44,8 @@ allow = [
     "Unlicense",
 ]
 confidence-threshold = 0.8
+# Allowed licences no current dependency uses (MPL-2.0, Unicode-DFS-2016) stay allowed for later.
+unused-allowed-license = "allow"
 exceptions = []
 
 [licenses.private]
