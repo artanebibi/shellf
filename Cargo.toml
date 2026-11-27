@@ -22,11 +22,13 @@ gpui = { version = "=0.2.2", default-features = false, features = ["windows-mani
 windows = "0.61"
 
 # Vault cryptography and secret hygiene.
-argon2 = "0.6.0"
-chacha20poly1305 = "0.11.0"
+# Default features off: no PHC string support or extra RNG plumbing; `zeroize` wipes the
+# working buffers inside the ciphers.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 getrandom = "0.4.3"
 zeroize = { version = "1.9", features = ["derive"] }
-zxcvbn = "3.1.1"
+zxcvbn = { version = "3.1.1", default-features = false }
 
 # Data model and files.
 serde = { version = "1.0.228", features = ["derive"] }

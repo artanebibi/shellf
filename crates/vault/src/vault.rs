@@ -1,11 +1,16 @@
 //! The decrypted vault in memory, and the sealed (encrypted) file image.
 
 use std::fmt;
+use std::io;
 
-use shellf_core::{SecretString, VaultData};
+use serde::{Deserialize, Serialize};
+use shellf_core::{SCHEMA_VERSION, SecretString, VaultData};
+use zeroize::Zeroizing;
 
 use crate::error::VaultError;
-use crate::kdf::KdfParams;
+use crate::format::{self, Slot, SlotKind, VaultFile};
+use crate::kdf::{self, KdfParams};
+use crate::key::SecretKey;
 use crate::recovery::RecoveryPhrase;
 use crate::store::VaultSource;
 
@@ -15,12 +20,68 @@ use crate::store::VaultSource;
 /// vault key and the decrypted session list). `Send + Sync`, so the app can keep it behind
 /// a lock and use it from background tasks. `Debug` shows counts only.
 pub struct UnlockedVault {
-    _private: (),
+    data_key: SecretKey,
+    password_slot: Slot,
+    recovery_slot: Slot,
+    phrase: RecoveryPhrase,
+    data: VaultData,
+    source: VaultSource,
 }
+
+// Compile-time check of the contract: the app shares the vault between threads.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<UnlockedVault>();
+    assert_send_sync::<SealedVault>();
+};
 
 impl fmt::Debug for UnlockedVault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("UnlockedVault([redacted])")
+    }
+}
+
+/// The body as written: borrowed, so nothing is copied before encoding.
+#[derive(Serialize)]
+struct BodyRef<'a> {
+    schema_version: u32,
+    recovery_phrase: &'a str,
+    data: &'a VaultData,
+}
+
+/// Only the schema version, read first so a newer body is refused before full decoding.
+#[derive(Deserialize)]
+struct BodyVersion {
+    schema_version: u32,
+}
+
+/// The body as read (`schema_version` was already checked through [`BodyVersion`]).
+#[derive(Deserialize)]
+struct BodyOwned {
+    recovery_phrase: SecretString,
+    data: VaultData,
+}
+
+/// Why opening one vault file failed.
+pub(crate) enum OpenError {
+    /// The password or recovery phrase does not unwrap the data key.
+    WrongSecret,
+    /// The key unwrapped but the body failed authentication or decoding.
+    BodyDamaged,
+    /// Anything else (too new, crypto failure).
+    Vault(VaultError),
+}
+
+/// Counts bytes, so the plaintext buffer can be allocated once at its exact size.
+struct CountingWriter(usize);
+
+impl io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -36,72 +97,183 @@ impl UnlockedVault {
         params: KdfParams,
         data: VaultData,
     ) -> Result<Self, VaultError> {
-        let _ = (password, params, data);
-        unimplemented!("vault worker")
+        kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
+        let data_key = SecretKey::random()?;
+        let phrase = RecoveryPhrase::generate();
+        let password_slot = Slot::create(
+            SlotKind::Password,
+            password.expose().as_bytes(),
+            params,
+            &data_key,
+        )?;
+        let recovery_slot = Slot::create(
+            SlotKind::Recovery,
+            phrase.canonical().as_bytes(),
+            params,
+            &data_key,
+        )?;
+        Ok(Self {
+            data_key,
+            password_slot,
+            recovery_slot,
+            phrase,
+            data,
+            source: VaultSource::Primary,
+        })
+    }
+
+    /// Opens a parsed file with the password or the canonical recovery phrase. *Slow.*
+    pub(crate) fn open(
+        file: &VaultFile,
+        kind: SlotKind,
+        secret: &[u8],
+        source: VaultSource,
+    ) -> Result<Self, OpenError> {
+        let slot = match kind {
+            SlotKind::Password => &file.header.password,
+            SlotKind::Recovery => &file.header.recovery,
+        };
+        let data_key = slot
+            .open(kind, secret)
+            .map_err(OpenError::Vault)?
+            .ok_or(OpenError::WrongSecret)?;
+        let plaintext = file.decrypt_body(&data_key).ok_or(OpenError::BodyDamaged)?;
+        let version: BodyVersion =
+            rmp_serde::from_slice(&plaintext).map_err(|_| OpenError::BodyDamaged)?;
+        if version.schema_version > SCHEMA_VERSION {
+            return Err(OpenError::Vault(VaultError::TooNew));
+        }
+        let body: BodyOwned =
+            rmp_serde::from_slice(&plaintext).map_err(|_| OpenError::BodyDamaged)?;
+        let phrase = RecoveryPhrase::parse(body.recovery_phrase.expose())
+            .map_err(|_| OpenError::BodyDamaged)?;
+        Ok(Self {
+            data_key,
+            password_slot: file.header.password.clone(),
+            recovery_slot: file.header.recovery.clone(),
+            phrase,
+            data: body.data,
+            source,
+        })
     }
 
     /// Which file this vault was opened from (fresh vaults report `Primary`).
     pub fn source(&self) -> VaultSource {
-        unimplemented!("vault worker")
+        self.source
     }
 
     /// The decrypted data model.
     pub fn data(&self) -> &VaultData {
-        unimplemented!("vault worker")
+        &self.data
     }
 
     /// Changes the data model. Seal and save afterwards.
     pub fn data_mut(&mut self) -> &mut VaultData {
-        unimplemented!("vault worker")
+        &mut self.data
     }
 
     /// The recovery phrase. Show it only at setup, or after the user typed the master
     /// password again ([`Self::verify_password`]).
     pub fn recovery_phrase(&self) -> &RecoveryPhrase {
-        unimplemented!("vault worker")
+        &self.phrase
     }
 
     /// The Argon2id settings currently used for the password.
     pub fn kdf_params(&self) -> KdfParams {
-        unimplemented!("vault worker")
+        self.password_slot.params
     }
 
     /// Checks a password against this vault, for actions that need the current password.
     /// *Slow* (Argon2id). Background thread only.
     pub fn verify_password(&self, password: &SecretString) -> bool {
-        let _ = password;
-        unimplemented!("vault worker")
+        matches!(
+            self.password_slot
+                .open(SlotKind::Password, password.expose().as_bytes()),
+            Ok(Some(key)) if key.as_bytes() == self.data_key.as_bytes()
+        )
     }
 
     /// Sets a new master password: re-wraps the same data key, so the data is not
     /// re-keyed. Also used right after a recovery-key unlock. Save afterwards with
     /// `BackupPolicy::ReplaceWithNew`. *Slow* (Argon2id). Background thread only.
+    ///
+    /// If `params` differ from the recovery slot's settings, the recovery slot is re-wrapped
+    /// too (same phrase, new salt), so both slots keep the same cost.
     pub fn change_password(
         &mut self,
         new_password: &SecretString,
         params: KdfParams,
     ) -> Result<(), VaultError> {
-        let _ = (new_password, params);
-        unimplemented!("vault worker")
+        kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
+        let password_slot = Slot::create(
+            SlotKind::Password,
+            new_password.expose().as_bytes(),
+            params,
+            &self.data_key,
+        )?;
+        let recovery_slot = if self.recovery_slot.params == params {
+            None
+        } else {
+            Some(Slot::create(
+                SlotKind::Recovery,
+                self.phrase.canonical().as_bytes(),
+                params,
+                &self.data_key,
+            )?)
+        };
+        self.password_slot = password_slot;
+        if let Some(slot) = recovery_slot {
+            self.recovery_slot = slot;
+        }
+        Ok(())
     }
 
     /// Replaces the recovery phrase with a new random one and re-wraps the data key for it.
     /// Save afterwards with `BackupPolicy::ReplaceWithNew`. *Slow* (Argon2id).
     pub fn rotate_recovery_phrase(&mut self) -> Result<&RecoveryPhrase, VaultError> {
-        unimplemented!("vault worker")
+        let phrase = RecoveryPhrase::generate();
+        let slot = Slot::create(
+            SlotKind::Recovery,
+            phrase.canonical().as_bytes(),
+            self.password_slot.params,
+            &self.data_key,
+        )?;
+        self.phrase = phrase;
+        self.recovery_slot = slot;
+        Ok(&self.phrase)
     }
 
     /// Serializes and encrypts the current state with a fresh random nonce, giving the
     /// exact bytes of a vault file. Encrypts, so background thread only.
     pub fn seal(&self) -> Result<SealedVault, VaultError> {
-        unimplemented!("vault worker")
+        let phrase = self.phrase.canonical();
+        let body = BodyRef {
+            schema_version: SCHEMA_VERSION,
+            recovery_phrase: &phrase,
+            data: &self.data,
+        };
+        // Two passes: count, then encode into a buffer of exactly that size, so the
+        // plaintext is never reallocated (which would leave unwiped copies behind).
+        let mut counter = CountingWriter(0);
+        rmp_serde::encode::write_named(&mut counter, &body).map_err(|_| VaultError::Encode)?;
+        let mut plaintext = Zeroizing::new(Vec::with_capacity(counter.0));
+        rmp_serde::encode::write_named(&mut *plaintext, &body).map_err(|_| VaultError::Encode)?;
+        let bytes = format::seal(
+            &self.password_slot,
+            &self.recovery_slot,
+            &self.data_key,
+            &plaintext,
+        )?;
+        Ok(SealedVault { bytes })
     }
 
     /// Plain-text TOML of the data model for "Export unencrypted" (spec: behind a warning
     /// dialog that needs the master password). The caller must never write it anywhere
     /// except the file the user picked.
     pub fn export_plaintext(&self) -> Result<SecretString, VaultError> {
-        unimplemented!("vault worker")
+        toml::to_string(&self.data)
+            .map(SecretString::new)
+            .map_err(|_| VaultError::Encode)
     }
 }
 
@@ -123,5 +295,304 @@ impl fmt::Debug for SealedVault {
         f.debug_struct("SealedVault")
             .field("len", &self.bytes.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use shellf_core::{
+        Auth, Coordinates, CountryCode, Folder, FolderId, KeyId, KeyKind, KeyRef, KnownHost,
+        Location, Session, SessionId, StoredKey,
+    };
+
+    fn params() -> KdfParams {
+        KdfParams::insecure_for_tests()
+    }
+
+    fn pw(text: &str) -> SecretString {
+        SecretString::from(text)
+    }
+
+    fn session(name: &str, auth: Auth) -> Session {
+        Session {
+            id: SessionId::new(),
+            folder: None,
+            name: name.into(),
+            host: format!("{name}.example.net"),
+            port: 2222,
+            user: "operator".into(),
+            tags: vec!["t1".into()],
+            location: Location {
+                country: CountryCode::parse("NL").expect("valid"),
+                city: Some("Utrecht".into()),
+                geonames_id: None,
+                coordinates: Some(Coordinates {
+                    lat: 52.09,
+                    lon: 5.12,
+                }),
+            },
+            auth,
+        }
+    }
+
+    /// Every model type, including each `Auth` and `KeyRef` variant.
+    pub(crate) fn full_model() -> VaultData {
+        let folder = Folder {
+            id: FolderId::new(),
+            name: "Lab".into(),
+            parent: None,
+        };
+        let child = Folder {
+            id: FolderId::new(),
+            name: "Lab racks".into(),
+            parent: Some(folder.id),
+        };
+        let key = StoredKey {
+            id: KeyId::new(),
+            name: "lab key".into(),
+            kind: KeyKind::Ecdsa,
+            private_key: SecretString::from("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"),
+            public_key: "ecdsa-sha2-nistp256 AAAA lab".into(),
+        };
+        let mut with_folder = session(
+            "s-pass",
+            Auth::Password {
+                saved: Some(SecretString::from("pa55-word")),
+            },
+        );
+        with_folder.folder = Some(child.id);
+        VaultData {
+            folders: vec![folder, child],
+            sessions: vec![
+                with_folder,
+                session("s-ask", Auth::Password { saved: None }),
+                session(
+                    "s-vkey",
+                    Auth::Key {
+                        key: KeyRef::Vault(key.id),
+                        use_agent: false,
+                    },
+                ),
+                session(
+                    "s-fkey",
+                    Auth::Key {
+                        key: KeyRef::File("C:\\Users\\me\\.ssh\\id_ed25519".into()),
+                        use_agent: true,
+                    },
+                ),
+                session("s-agent", Auth::Agent),
+                session("s-kbd", Auth::KeyboardInteractive),
+            ],
+            keys: vec![key],
+            known_hosts: vec![KnownHost {
+                host: "s-pass.example.net".into(),
+                port: 2222,
+                key_type: "ssh-ed25519".into(),
+                public_key: "AAAAC3NzaC1lZDI1NTE5".into(),
+            }],
+        }
+    }
+
+    fn reopen(
+        sealed: &SealedVault,
+        kind: SlotKind,
+        secret: &[u8],
+    ) -> Result<UnlockedVault, OpenError> {
+        let file = VaultFile::parse(sealed.as_bytes().to_vec()).expect("parse");
+        UnlockedVault::open(&file, kind, secret, VaultSource::Primary)
+    }
+
+    #[test]
+    fn create_seal_open_round_trip() {
+        let data = full_model();
+        let vault =
+            UnlockedVault::create(&pw("correct horse"), params(), data.clone()).expect("create");
+        assert_eq!(vault.source(), VaultSource::Primary);
+        assert_eq!(vault.kdf_params(), params());
+        let sealed = vault.seal().expect("seal");
+        let back = reopen(&sealed, SlotKind::Password, b"correct horse")
+            .ok()
+            .expect("open");
+        assert_eq!(back.data(), &data);
+        assert_eq!(
+            back.recovery_phrase().words(),
+            vault.recovery_phrase().words()
+        );
+        let phrase = vault.recovery_phrase().canonical();
+        let by_phrase = reopen(&sealed, SlotKind::Recovery, phrase.as_bytes())
+            .ok()
+            .expect("open");
+        assert_eq!(by_phrase.data(), &data);
+        assert!(matches!(
+            reopen(&sealed, SlotKind::Password, b"wrong"),
+            Err(OpenError::WrongSecret)
+        ));
+    }
+
+    #[test]
+    fn create_refuses_absurd_settings() {
+        let absurd = KdfParams {
+            memory_kib: u32::MAX,
+            iterations: 1,
+            parallelism: 1,
+        };
+        assert!(matches!(
+            UnlockedVault::create(&pw("x"), absurd, VaultData::default()),
+            Err(VaultError::BadKdfParams)
+        ));
+    }
+
+    #[test]
+    fn seal_uses_fresh_nonce() {
+        let vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
+        let a = vault.seal().expect("seal");
+        let b = vault.seal().expect("seal");
+        assert_ne!(a.as_bytes(), b.as_bytes());
+        assert_eq!(a.as_bytes().len(), b.as_bytes().len());
+    }
+
+    #[test]
+    fn verify_and_change_password() {
+        let mut vault =
+            UnlockedVault::create(&pw("old password"), params(), full_model()).expect("create");
+        let phrase = vault.recovery_phrase().canonical();
+        assert!(vault.verify_password(&pw("old password")));
+        assert!(!vault.verify_password(&pw("new password")));
+        vault
+            .change_password(&pw("new password"), params())
+            .expect("change");
+        assert!(vault.verify_password(&pw("new password")));
+        assert!(!vault.verify_password(&pw("old password")));
+        let sealed = vault.seal().expect("seal");
+        assert!(reopen(&sealed, SlotKind::Password, b"new password").is_ok());
+        assert!(matches!(
+            reopen(&sealed, SlotKind::Password, b"old password"),
+            Err(OpenError::WrongSecret)
+        ));
+        assert!(reopen(&sealed, SlotKind::Recovery, phrase.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn change_password_with_new_settings_rewraps_recovery() {
+        let mut vault = UnlockedVault::create(&pw("old"), params(), full_model()).expect("create");
+        let phrase = vault.recovery_phrase().canonical();
+        let stronger = KdfParams {
+            memory_kib: 128,
+            ..params()
+        };
+        vault.change_password(&pw("new"), stronger).expect("change");
+        assert_eq!(vault.kdf_params(), stronger);
+        assert_eq!(vault.recovery_slot.params, stronger);
+        let sealed = vault.seal().expect("seal");
+        assert!(reopen(&sealed, SlotKind::Recovery, phrase.as_bytes()).is_ok());
+        assert!(reopen(&sealed, SlotKind::Password, b"new").is_ok());
+    }
+
+    #[test]
+    fn rotate_recovery_phrase() {
+        let mut vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
+        let old = vault.recovery_phrase().canonical();
+        let new = vault.rotate_recovery_phrase().expect("rotate").canonical();
+        assert_ne!(old, new);
+        let sealed = vault.seal().expect("seal");
+        assert!(reopen(&sealed, SlotKind::Recovery, new.as_bytes()).is_ok());
+        assert!(matches!(
+            reopen(&sealed, SlotKind::Recovery, old.as_bytes()),
+            Err(OpenError::WrongSecret)
+        ));
+        assert!(reopen(&sealed, SlotKind::Password, b"pw").is_ok());
+        let reopened = reopen(&sealed, SlotKind::Password, b"pw")
+            .ok()
+            .expect("open");
+        assert_eq!(reopened.recovery_phrase().canonical(), new);
+    }
+
+    #[test]
+    fn data_mut_changes_are_sealed() {
+        let mut vault =
+            UnlockedVault::create(&pw("pw"), params(), VaultData::default()).expect("create");
+        vault
+            .data_mut()
+            .sessions
+            .push(session("added", Auth::Agent));
+        let sealed = vault.seal().expect("seal");
+        let back = reopen(&sealed, SlotKind::Password, b"pw")
+            .ok()
+            .expect("open");
+        assert_eq!(back.data().sessions.len(), 1);
+    }
+
+    #[test]
+    fn export_plaintext_covers_every_model_type() {
+        let data = full_model();
+        let vault = UnlockedVault::create(&pw("pw"), params(), data.clone()).expect("create");
+        let text = vault.export_plaintext().expect("export");
+        let back: VaultData = toml::from_str(text.expose()).expect("valid TOML");
+        assert_eq!(back, data);
+        assert!(text.expose().contains("pa55-word"));
+        assert!(text.expose().contains("keyboard-interactive"));
+    }
+
+    /// Seals an arbitrary body with the vault's keys, as a newer or broken build might.
+    fn seal_raw(vault: &UnlockedVault, plaintext: &[u8]) -> SealedVault {
+        SealedVault {
+            bytes: format::seal(
+                &vault.password_slot,
+                &vault.recovery_slot,
+                &vault.data_key,
+                plaintext,
+            )
+            .expect("seal"),
+        }
+    }
+
+    #[test]
+    fn body_schema_999_is_too_new() {
+        let vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
+        let phrase = vault.recovery_phrase().canonical();
+        let body = BodyRef {
+            schema_version: 999,
+            recovery_phrase: &phrase,
+            data: &VaultData::default(),
+        };
+        let plaintext = rmp_serde::to_vec_named(&body).expect("encode");
+        let sealed = seal_raw(&vault, &plaintext);
+        assert!(matches!(
+            reopen(&sealed, SlotKind::Password, b"pw"),
+            Err(OpenError::Vault(VaultError::TooNew))
+        ));
+        // The current version opens.
+        let ok = BodyRef {
+            schema_version: SCHEMA_VERSION,
+            ..body
+        };
+        let sealed = seal_raw(&vault, &rmp_serde::to_vec_named(&ok).expect("encode"));
+        assert!(reopen(&sealed, SlotKind::Password, b"pw").is_ok());
+    }
+
+    #[test]
+    fn undecodable_body_is_damaged() {
+        let vault = UnlockedVault::create(&pw("pw"), params(), full_model()).expect("create");
+        for body in [
+            &b""[..],
+            b"\xc1 not msgpack",
+            &rmp_serde::to_vec_named(&5u8).expect("encode"),
+        ] {
+            let sealed = seal_raw(&vault, body);
+            assert!(matches!(
+                reopen(&sealed, SlotKind::Password, b"pw"),
+                Err(OpenError::BodyDamaged)
+            ));
+        }
+    }
+
+    #[test]
+    fn debug_is_redacted() {
+        let vault = UnlockedVault::create(&pw("hunter2"), params(), full_model()).expect("create");
+        let printed = format!("{vault:?} {:?}", vault.seal().expect("seal"));
+        for leak in ["hunter2", "example.net", "operator", "Utrecht", "pa55"] {
+            assert!(!printed.contains(leak), "{printed}");
+        }
     }
 }
