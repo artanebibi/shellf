@@ -1,0 +1,31 @@
+[package]
+name = "shellf-app"
+description = "shellf: the Windows app (GPUI windows, views, actions, lock screen)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "shellf"
+path = "src/main.rs"
+
+[dependencies]
+shellf-core.workspace = true
+
+# The app is Windows-only (hard rule 1). On other systems the binary only prints a notice,
+# so `cargo test --workspace` still works on a Linux dev box.
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+log.workspace = true
+shellf-vault.workspace = true
+shellf-win.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+shellf-vault = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

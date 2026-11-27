@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = ["crates/app", "crates/core", "crates/vault", "crates/win"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+# The project licence is still an open question for the owner (see docs/SPEC.md, "Open questions").
+
+[workspace.dependencies]
+# Our own crates.
+shellf-core = { path = "crates/core" }
+shellf-vault = { path = "crates/vault" }
+shellf-win = { path = "crates/win" }
+
+# UI framework. Exact pin (hard rule 3). Default features only add Linux backends, so they are off.
+gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+
+# Windows API. Same major version as GPUI uses, so only one copy is built.
+windows = "0.61"
+
+# Vault cryptography and secret hygiene.
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+getrandom = "0.4.3"
+zeroize = { version = "1.9", features = ["derive"] }
+zxcvbn = "3.1.1"
+
+# Data model and files.
+serde = { version = "1.0.228", features = ["derive"] }
+rmp-serde = "1.3.1"
+toml = "1.2"
+uuid = { version = "1.29", features = ["v4", "serde"] }
+
+# Errors, logging, async plumbing.
+anyhow = "1.0"
+thiserror = "2.0"
+log = "0.4"
+futures = "0.3"
+
+# Tests only.
+tempfile = "3"
+
+[workspace.lints.rust]
+# Hard rule 8: `unsafe` lives only in crates/win, which sets its own lint table.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+# Debug builds: optimise the crypto crates, or Argon2id takes many seconds per unlock.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
