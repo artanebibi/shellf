@@ -4365,6 +4365,7 @@ dependencies = [
  "shellf-vault",
  "shellf-win",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

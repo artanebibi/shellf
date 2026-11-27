@@ -1,0 +1,634 @@
+//! The Settings panel, an overlay inside the main window (Esc closes it): Security
+//! (auto-lock), Master password, Recovery key, Diagnostics and About.
+
+use std::rc::Rc;
+
+use gpui::{
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Subscription,
+    Window, div, prelude::*, px, relative,
+};
+use shellf_core::settings::AUTO_LOCK_CHOICES;
+use shellf_core::{APP_NAME, APP_VERSION};
+use shellf_vault::BackupPolicy;
+use shellf_vault::recovery::WORD_LIST_CREDIT;
+use shellf_win::metrics::{GpuMemoryUsage, MemoryUsage};
+use zeroize::Zeroizing;
+
+use super::password_form::{PasswordForm, PasswordSubmitted};
+use super::text_field::{TextField, TextFieldEvent};
+use super::theme;
+use super::widgets::{ButtonKind, button, chip, error_text, heading, paragraph, subheading};
+use crate::actions::CloseSettings;
+use crate::logic::format::format_bytes;
+use crate::logic::slot::Generation;
+use crate::services::Services;
+
+/// What the panel tells the workspace.
+pub enum SettingsEvent {
+    /// Close the panel.
+    Close,
+    /// A setting changed (the status bar shows the auto-lock time).
+    Changed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Security,
+    Password,
+    Recovery,
+    Diagnostics,
+    About,
+}
+
+const SECTIONS: [(Section, &str); 5] = [
+    (Section::Security, "Security"),
+    (Section::Password, "Master password"),
+    (Section::Recovery, "Recovery key"),
+    (Section::Diagnostics, "Diagnostics"),
+    (Section::About, "About"),
+];
+
+/// Numbers gathered on a background thread for the Diagnostics section.
+#[derive(Clone, Copy)]
+struct Snapshot {
+    memory: Option<MemoryUsage>,
+    gpu: Option<GpuMemoryUsage>,
+}
+
+/// A result line under a form: good news or a problem.
+#[derive(Clone)]
+struct Outcome {
+    ok: bool,
+    text: SharedString,
+}
+
+pub struct SettingsView {
+    services: Rc<Services>,
+    generation: Generation,
+    focus_handle: FocusHandle,
+    section: Section,
+    snapshot: Option<Snapshot>,
+    // Master password
+    current_password: Entity<TextField>,
+    new_password: Entity<PasswordForm>,
+    password_busy: bool,
+    password_outcome: Option<Outcome>,
+    // Recovery key
+    recovery_password: Entity<TextField>,
+    recovery_words: Vec<Zeroizing<String>>,
+    recovery_busy: bool,
+    recovery_outcome: Option<Outcome>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsView {}
+
+impl SettingsView {
+    pub fn new(
+        services: Rc<Services>,
+        generation: Generation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let current_password =
+            cx.new(|cx| TextField::new(cx, "Current master password", true, 1));
+        let new_password = cx.new(|cx| PasswordForm::new(cx, "Change password", 2));
+        let recovery_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
+        let subscriptions = vec![
+            cx.subscribe_in(&new_password, window, |this, _, _: &PasswordSubmitted, _, cx| {
+                this.change_password(cx)
+            }),
+            cx.subscribe_in(
+                &current_password,
+                window,
+                |_, _, event: &TextFieldEvent, window, _| {
+                    if *event == TextFieldEvent::Submitted {
+                        window.focus_next();
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &recovery_password,
+                window,
+                |this, _, event: &TextFieldEvent, _, cx| {
+                    if *event == TextFieldEvent::Submitted {
+                        this.show_recovery_key(cx);
+                    }
+                },
+            ),
+        ];
+        Self {
+            services,
+            generation,
+            focus_handle: cx.focus_handle(),
+            section: Section::Security,
+            snapshot: None,
+            current_password,
+            new_password,
+            password_busy: false,
+            password_outcome: None,
+            recovery_password,
+            recovery_words: Vec::new(),
+            recovery_busy: false,
+            recovery_outcome: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window) {
+        window.focus(&self.focus_handle);
+    }
+
+    /// Wipes every field and the recovery words. Called on close and on lock.
+    pub fn wipe(&mut self, cx: &mut Context<Self>) {
+        self.current_password.update(cx, |f, cx| f.clear(cx));
+        self.new_password.update(cx, |f, cx| f.clear(cx));
+        self.recovery_password.update(cx, |f, cx| f.clear(cx));
+        self.recovery_words.clear();
+    }
+
+    fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Close);
+    }
+
+    fn select(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == section {
+            return;
+        }
+        self.wipe(cx);
+        self.password_outcome = None;
+        self.recovery_outcome = None;
+        self.section = section;
+        match section {
+            Section::Diagnostics => self.refresh_diagnostics(true, cx),
+            Section::Password => self.current_password.read(cx).focus(window),
+            Section::Recovery => self.recovery_password.read(cx).focus(window),
+            Section::Security | Section::About => window.focus(&self.focus_handle),
+        }
+        cx.notify();
+    }
+
+    // ----- Security -----
+
+    fn set_auto_lock(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        self.services.settings.borrow_mut().auto_lock_minutes = minutes;
+        log::info!("auto-lock set to {minutes} min");
+        self.services.save_settings(cx).detach();
+        cx.emit(SettingsEvent::Changed);
+        cx.notify();
+    }
+
+    fn render_security(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let current = self.services.settings.borrow().auto_lock_minutes;
+        let mut chips = div().flex().flex_wrap().gap(px(8.));
+        for minutes in AUTO_LOCK_CHOICES {
+            chips = chips.child(chip(
+                ("auto-lock", minutes as usize),
+                minutes.to_string(),
+                minutes == current,
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_auto_lock(minutes, cx)),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(subheading("Lock automatically"))
+            .child(paragraph("Lock after"))
+            .child(chips)
+            .child(paragraph("minutes without keyboard or mouse input."))
+            .child(paragraph(
+                "shellf also locks when Windows locks or the PC goes to sleep.",
+            ))
+    }
+
+    // ----- Master password -----
+
+    fn change_password(&mut self, cx: &mut Context<Self>) {
+        if self.password_busy {
+            return;
+        }
+        if self.current_password.read(cx).is_empty() {
+            self.password_outcome = Some(Outcome {
+                ok: false,
+                text: "Type your current master password first.".into(),
+            });
+            cx.notify();
+            return;
+        }
+        let Some(new) = self.new_password.update(cx, |f, cx| f.take_password(cx)) else {
+            return;
+        };
+        let current = self.current_password.update(cx, |f, cx| f.take_secret(cx));
+        self.password_busy = true;
+        self.password_outcome = None;
+        cx.notify();
+
+        let services = self.services.clone();
+        let slot = services.vault.clone();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let sealed = cx
+                .background_spawn(async move {
+                    slot.with(generation, |vault| {
+                        if !vault.verify_password(&current) {
+                            return Ok(None);
+                        }
+                        let params = vault.kdf_params();
+                        vault.change_password(&new, params)?;
+                        vault.seal().map(Some)
+                    })
+                })
+                .await;
+            let outcome = match sealed {
+                Some(Ok(Some(sealed))) => {
+                    match services.writer.save(sealed, BackupPolicy::ReplaceWithNew).await {
+                        Ok(Ok(())) => {
+                            log::info!("master password changed");
+                            Outcome {
+                                ok: true,
+                                text: "Your master password is changed.".into(),
+                            }
+                        }
+                        Ok(Err(err)) => save_failed(&err.to_string()),
+                        Err(_) => save_failed("the vault writer stopped"),
+                    }
+                }
+                Some(Ok(None)) => Outcome {
+                    ok: false,
+                    text: "That is not your current master password.".into(),
+                },
+                Some(Err(err)) => save_failed(&err.to_string()),
+                None => return, // locked in the meantime
+            };
+            this.update(cx, |this, cx| {
+                this.password_busy = false;
+                this.password_outcome = Some(outcome);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_password(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(subheading("Change master password"))
+            .child(paragraph(
+                "Your recovery key stays the same. The old password stops working everywhere, \
+                 including the backup copy.",
+            ));
+        if self.password_busy {
+            section = section.child(paragraph("Changing your password\u{2026}"));
+        } else {
+            section = section
+                .child(self.current_password.clone())
+                .child(self.new_password.clone());
+        }
+        let _ = cx;
+        section.when_some(self.password_outcome.clone(), |d, o| d.child(outcome_line(o)))
+    }
+
+    // ----- Recovery key -----
+
+    fn show_recovery_key(&mut self, cx: &mut Context<Self>) {
+        if self.recovery_busy || self.recovery_password.read(cx).is_empty() {
+            return;
+        }
+        let password = self.recovery_password.update(cx, |f, cx| f.take_secret(cx));
+        self.recovery_busy = true;
+        self.recovery_outcome = None;
+        cx.notify();
+        let slot = self.services.vault.clone();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let words = cx
+                .background_spawn(async move {
+                    slot.with(generation, |vault| {
+                        vault.verify_password(&password).then(|| {
+                            vault
+                                .recovery_phrase()
+                                .words()
+                                .iter()
+                                .map(|w| Zeroizing::new((*w).to_string()))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                })
+                .await;
+            let Some(words) = words else {
+                return; // locked in the meantime
+            };
+            this.update(cx, |this, cx| {
+                this.recovery_busy = false;
+                match words {
+                    Some(words) => {
+                        log::info!("recovery key shown after password check");
+                        this.recovery_words = words;
+                    }
+                    None => {
+                        this.recovery_outcome = Some(Outcome {
+                            ok: false,
+                            text: "That password is not correct. Try again.".into(),
+                        })
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_recovery(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(subheading("Show recovery key"));
+        if !self.recovery_words.is_empty() {
+            let mut grid = div().flex().flex_col().gap(px(8.));
+            for (row, words) in self.recovery_words.chunks(3).enumerate() {
+                let mut line = div().flex().gap(px(8.));
+                for (col, word) in words.iter().enumerate() {
+                    line = line.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .w(relative(1. / 3.))
+                            .gap(px(6.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(6.))
+                            .bg(theme::field_bg())
+                            .child(
+                                div()
+                                    .text_color(theme::text_muted())
+                                    .child(format!("{}.", row * 3 + col + 1)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO_FONT)
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(SharedString::from(word.as_str().to_string())),
+                            ),
+                    );
+                }
+                grid = grid.child(line);
+            }
+            return section
+                .child(paragraph(
+                    "Write these words on paper and keep them safe. Do not store them on this PC.",
+                ))
+                .child(grid)
+                .child(div().flex().justify_end().child(button(
+                    "recovery-hide",
+                    "Hide",
+                    ButtonKind::Normal,
+                    true,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.recovery_words.clear();
+                        cx.notify();
+                    }),
+                )));
+        }
+        let busy = self.recovery_busy;
+        section
+            .child(paragraph(
+                "To see your 12-word recovery key again, type your master password.",
+            ))
+            .child(self.recovery_password.clone())
+            .child(div().flex().justify_end().child(button(
+                "recovery-show",
+                if busy { "Checking\u{2026}" } else { "Show recovery key" },
+                ButtonKind::Primary,
+                !busy,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.show_recovery_key(cx)),
+            )))
+            .when_some(self.recovery_outcome.clone(), |d, o| d.child(outcome_line(o)))
+    }
+
+    // ----- Diagnostics -----
+
+    fn refresh_diagnostics(&mut self, log_values: bool, cx: &mut Context<Self>) {
+        let cold_start = self.services.cold_start_ms.get();
+        cx.spawn(async move |this, cx| {
+            let snapshot = cx
+                .background_spawn(async move {
+                    Snapshot {
+                        memory: shellf_win::metrics::process_memory()
+                            .inspect_err(|e| log::warn!("memory use not available: {e}"))
+                            .ok(),
+                        gpu: shellf_win::metrics::gpu_memory()
+                            .inspect_err(|e| log::warn!("GPU memory use not available: {e}"))
+                            .ok(),
+                    }
+                })
+                .await;
+            if log_values {
+                log::info!(
+                    "diagnostics: cold start {}, working set {}, private {}, GPU dedicated {}, GPU shared {}",
+                    cold_start.map_or("not measured".into(), |ms| format!("{ms} ms")),
+                    snapshot.memory.map_or("n/a".into(), |m| format_bytes(m.working_set_bytes)),
+                    snapshot.memory.map_or("n/a".into(), |m| format_bytes(m.private_bytes)),
+                    snapshot.gpu.map_or("n/a".into(), |g| format_bytes(g.dedicated_bytes)),
+                    snapshot.gpu.map_or("n/a".into(), |g| format_bytes(g.shared_bytes)),
+                );
+            }
+            this.update(cx, |this, cx| {
+                this.snapshot = Some(snapshot);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_diagnostics(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let na = || "not available".to_string();
+        let snapshot = self.snapshot;
+        let memory = snapshot.and_then(|s| s.memory);
+        let gpu = snapshot.and_then(|s| s.gpu);
+        let loading = snapshot.is_none();
+        let value = |v: Option<u64>| {
+            if loading {
+                "\u{2026}".to_string()
+            } else {
+                v.map_or_else(na, format_bytes)
+            }
+        };
+        let dir = &self.services.data_dir;
+        let rows: Vec<(&str, String)> = vec![
+            (
+                "Cold start to unlock screen",
+                self.services
+                    .cold_start_ms
+                    .get()
+                    .map_or("not measured".into(), |ms| format!("{ms} ms")),
+            ),
+            ("Memory in use (working set)", value(memory.map(|m| m.working_set_bytes))),
+            ("Private memory", value(memory.map(|m| m.private_bytes))),
+            ("GPU memory, dedicated", value(gpu.map(|g| g.dedicated_bytes))),
+            ("GPU memory, shared", value(gpu.map(|g| g.shared_bytes))),
+            ("Data folder", dir.path().display().to_string()),
+            (
+                "Portable mode",
+                if dir.is_portable() { "On" } else { "Off" }.to_string(),
+            ),
+        ];
+        let mut table = div().flex().flex_col().gap(px(6.));
+        for (label, value) in rows {
+            table = table.child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .text_size(px(14.))
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .flex_none()
+                            .text_color(theme::text_muted())
+                            .child(label),
+                    )
+                    .child(div().text_color(theme::text()).child(value)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(subheading("Diagnostics"))
+            .child(table)
+            .child(div().flex().justify_end().child(button(
+                "diagnostics-refresh",
+                "Refresh",
+                ButtonKind::Normal,
+                true,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_diagnostics(true, cx)),
+            )))
+    }
+
+    // ----- About -----
+
+    fn render_about(&self) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(subheading(format!("{APP_NAME} {APP_VERSION}")))
+            .child(paragraph("A native SSH client for Windows."))
+            .child(paragraph("Built with GPUI (Apache-2.0)."))
+            .child(paragraph(WORD_LIST_CREDIT))
+    }
+}
+
+fn save_failed(err: &str) -> Outcome {
+    log::error!("could not save the changed master password: {err}");
+    Outcome {
+        ok: false,
+        text: format!("shellf could not save the change: {err}. Your old password still works.")
+            .into(),
+    }
+}
+
+fn outcome_line(outcome: Outcome) -> gpui::Div {
+    if outcome.ok {
+        div()
+            .text_size(px(13.))
+            .text_color(theme::success())
+            .child(outcome.text)
+    } else {
+        error_text(outcome.text)
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut nav = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(170.))
+            .gap(px(2.))
+            .p(px(10.))
+            .border_r_1()
+            .border_color(theme::border());
+        for (section, label) in SECTIONS {
+            let selected = section == self.section;
+            nav = nav.child(
+                div()
+                    .id(label)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(5.))
+                    .text_size(px(14.))
+                    .cursor_pointer()
+                    .map(|d| {
+                        if selected {
+                            d.bg(theme::button()).text_color(theme::text())
+                        } else {
+                            d.text_color(theme::text_muted())
+                                .hover(|s| s.bg(theme::button()))
+                        }
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.select(section, window, cx)
+                    })),
+            );
+        }
+        let content = match self.section {
+            Section::Security => self.render_security(cx),
+            Section::Password => self.render_password(cx),
+            Section::Recovery => self.render_recovery(cx),
+            Section::Diagnostics => self.render_diagnostics(cx),
+            Section::About => self.render_about(),
+        };
+        div()
+            .id("settings-panel")
+            .key_context("Settings")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::close))
+            .flex()
+            .flex_col()
+            .w(px(760.))
+            .h(px(560.))
+            .rounded(px(10.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .text_color(theme::text())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(heading("Settings").text_size(px(18.)))
+                    .child(button(
+                        "settings-close",
+                        "Close",
+                        ButtonKind::Normal,
+                        true,
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::Close)),
+                    )),
+            )
+            .child(
+                div().flex().flex_1().min_h(px(0.)).child(nav).child(
+                    div()
+                        .id("settings-content")
+                        .flex_1()
+                        .p(px(20.))
+                        .overflow_y_scroll()
+                        .child(content),
+                ),
+            )
+    }
+}
