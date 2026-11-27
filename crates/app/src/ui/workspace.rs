@@ -122,6 +122,11 @@ impl WorkspaceView {
     }
 
     /// Decision 014: after opening the backup, save at once so both files hold good data.
+    ///
+    /// It seals whatever vault the slot holds when it runs, with `ReplaceWithNew`. That is
+    /// safe today because it runs as soon as the workspace opens, before any password
+    /// change can start; if later saves are added, keep them ordered after it (M0 review
+    /// re-check N-C), or a late resave could write back an older password and data key.
     fn resave_after_backup(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
         let slot = services.vault.clone();
