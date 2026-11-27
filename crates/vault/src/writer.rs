@@ -11,11 +11,15 @@ use crate::error::VaultError;
 use crate::store::{BackupPolicy, VaultStore};
 use crate::vault::SealedVault;
 
-/// One queued save.
-struct Job {
-    sealed: SealedVault,
-    policy: BackupPolicy,
-    done: oneshot::Sender<Result<(), VaultError>>,
+/// One queued job.
+enum Job {
+    Save {
+        sealed: SealedVault,
+        policy: BackupPolicy,
+        done: oneshot::Sender<Result<(), VaultError>>,
+    },
+    /// Does nothing; resolving it proves every earlier job has finished.
+    Flush(oneshot::Sender<()>),
 }
 
 /// Handle to the writer thread. Saves run one at a time, in the order they were queued.
@@ -54,9 +58,19 @@ impl VaultWriter {
             .spawn(move || {
                 // Ends when every sender is gone and the queue is empty.
                 for job in queue {
-                    let result = store.save(&job.sealed, job.policy);
                     // The caller may have stopped waiting; that is fine.
-                    let _ = job.done.send(result);
+                    match job {
+                        Job::Save {
+                            sealed,
+                            policy,
+                            done,
+                        } => {
+                            let _ = done.send(store.save(&sealed, policy));
+                        }
+                        Job::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
                 }
             })
             .expect("could not start the vault writer thread");
@@ -74,18 +88,31 @@ impl VaultWriter {
         policy: BackupPolicy,
     ) -> oneshot::Receiver<Result<(), VaultError>> {
         let (done, receiver) = oneshot::channel();
-        let job = Job {
+        let job = Job::Save {
             sealed,
             policy,
             done,
         };
         if let Some(jobs) = &self.jobs
-            && let Err(mpsc::SendError(job)) = jobs.send(job)
+            && let Err(mpsc::SendError(Job::Save { done, .. })) = jobs.send(job)
         {
             // The thread is gone (it panicked): report it instead of hanging.
-            let _ = job.done.send(Err(VaultError::Io(std::io::Error::other(
+            let _ = done.send(Err(VaultError::Io(std::io::Error::other(
                 "the vault writer stopped",
             ))));
+        }
+        receiver
+    }
+
+    /// Resolves once every save queued before this call has finished, whether it succeeded
+    /// or failed (a no-op job in the same queue). The app awaits it when the window closes,
+    /// so a queued save is never cut off. Resolves at once if the writer thread is gone.
+    pub fn flush(&self) -> oneshot::Receiver<()> {
+        let (done, receiver) = oneshot::channel();
+        if let Some(jobs) = &self.jobs
+            && let Err(mpsc::SendError(Job::Flush(done))) = jobs.send(Job::Flush(done))
+        {
+            let _ = done.send(());
         }
         receiver
     }
@@ -170,6 +197,44 @@ mod tests {
             std::fs::read(data_dir.vault_backup_file()).expect("read"),
             last.as_bytes()
         );
+    }
+
+    #[test]
+    fn flush_waits_for_earlier_saves() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = DataDir::at(dir.path());
+        let writer = VaultWriter::spawn(VaultStore::new(&data_dir));
+        let v = vault();
+        let last = v.seal().expect("seal");
+        let mut receivers = Vec::new();
+        for _ in 0..5 {
+            receivers.push(writer.save(v.seal().expect("seal"), BackupPolicy::KeepPrevious));
+        }
+        receivers.push(writer.save(last.clone(), BackupPolicy::ReplaceWithNew));
+        futures::executor::block_on(writer.flush()).expect("flushed");
+        for mut r in receivers {
+            assert!(matches!(r.try_recv(), Ok(Some(Ok(())))));
+        }
+        assert_eq!(
+            std::fs::read(data_dir.vault_backup_file()).expect("read"),
+            last.as_bytes()
+        );
+        // Flushing an empty queue resolves too.
+        futures::executor::block_on(writer.flush()).expect("flushed");
+    }
+
+    #[test]
+    fn flush_resolves_after_a_failed_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"file").expect("write");
+        let writer = VaultWriter::spawn(VaultStore::new(&DataDir::at(blocker.join("sub"))));
+        let mut failed = writer.save(vault().seal().expect("seal"), BackupPolicy::KeepPrevious);
+        futures::executor::block_on(writer.flush()).expect("flushed");
+        assert!(matches!(
+            failed.try_recv(),
+            Ok(Some(Err(VaultError::Io(_))))
+        ));
     }
 
     #[test]

@@ -104,6 +104,13 @@ impl RecoveryPhrase {
             .collect()
     }
 
+    /// A second copy of the phrase (also wiped on drop). Private, so copies stay deliberate.
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            indices: Zeroizing::new(*self.indices),
+        }
+    }
+
     /// The canonical text (12 lower-case words joined by single spaces): the Argon2id input
     /// for the recovery slot and the form stored in the vault body.
     pub(crate) fn canonical(&self) -> Zeroizing<String> {

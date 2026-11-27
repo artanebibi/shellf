@@ -234,24 +234,44 @@ impl UnlockedVault {
         )
     }
 
-    /// Sets a new master password. Also used right after a recovery-key unlock.
+    /// A copy of this vault with a new master password, built in memory; `self` is left
+    /// untouched. Same data and recovery phrase, a **new data key** with both slots wrapped
+    /// fresh (decision 037), and `source` set to `Primary`.
     ///
-    /// Generates a **new data key** and re-wraps both slots with fresh salts (decision 037):
-    /// the recovery slot key is derived again from the phrase held in memory. So an old copy
-    /// of the file plus the old password reveals nothing about later files. Save afterwards
-    /// with `BackupPolicy::ReplaceWithNew`. *Slow* (two Argon2id). Background thread only.
-    ///
+    /// The app seals and saves the result (with `BackupPolicy::ReplaceWithNew`) and swaps it
+    /// in only after the save succeeded, so a failed save leaves the session consistent.
     /// Refuses `params` below [`KdfParams::MINIMUM`] and weak passwords (unless built with
-    /// `test-support`). On error the vault is unchanged.
+    /// `test-support`). *Slow* (two Argon2id). Background thread only.
+    pub fn with_new_password(
+        &self,
+        new_password: &SecretString,
+        params: KdfParams,
+    ) -> Result<UnlockedVault, VaultError> {
+        kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
+        check_password(new_password, kdf::WEAK_ALLOWED)?;
+        let keys = Keys::new(new_password, &self.phrase, params)?;
+        Ok(Self {
+            data_key: keys.data_key,
+            password_slot: keys.password_slot,
+            recovery_slot: keys.recovery_slot,
+            phrase: self.phrase.duplicate(),
+            data: self.data.clone(),
+            source: VaultSource::Primary,
+        })
+    }
+
+    /// Sets a new master password in place: [`Self::with_new_password`] swapped into
+    /// `self` (so `source` becomes `Primary`). Also used right after a recovery-key unlock.
+    ///
+    /// The new data key and fresh slots mean an old copy of the file plus the old password
+    /// reveals nothing about later files. Save afterwards with `BackupPolicy::ReplaceWithNew`.
+    /// *Slow* (two Argon2id). Background thread only. On error the vault is unchanged.
     pub fn change_password(
         &mut self,
         new_password: &SecretString,
         params: KdfParams,
     ) -> Result<(), VaultError> {
-        kdf::check_new_params(params, kdf::WEAK_ALLOWED)?;
-        check_password(new_password, kdf::WEAK_ALLOWED)?;
-        let keys = Keys::new(new_password, &self.phrase, params)?;
-        self.install(keys);
+        *self = self.with_new_password(new_password, params)?;
         Ok(())
     }
 
@@ -573,6 +593,46 @@ pub(crate) mod tests {
         );
         assert!(reopen(&new_file, SlotKind::Password, b"new password").is_ok());
         assert!(reopen(&new_file, SlotKind::Recovery, phrase.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn with_new_password_leaves_self_untouched() {
+        let vault = UnlockedVault::create(&pw("old"), params(), full_model()).expect("create");
+        let new = vault
+            .with_new_password(&pw("new"), params())
+            .expect("new vault");
+        assert_eq!(new.source(), VaultSource::Primary);
+        assert_eq!(new.data(), vault.data());
+        assert_eq!(
+            new.recovery_phrase().canonical(),
+            vault.recovery_phrase().canonical()
+        );
+        assert_ne!(new.data_key.as_bytes(), vault.data_key.as_bytes());
+
+        let old_file = vault.seal().expect("seal");
+        let new_file = new.seal().expect("seal");
+        assert!(vault.verify_password(&pw("old")));
+        assert!(reopen(&old_file, SlotKind::Password, b"old").is_ok());
+        assert!(matches!(
+            reopen(&old_file, SlotKind::Password, b"new"),
+            Err(OpenError::WrongSecret)
+        ));
+        assert!(reopen(&new_file, SlotKind::Password, b"new").is_ok());
+        assert!(matches!(
+            reopen(&new_file, SlotKind::Password, b"old"),
+            Err(OpenError::WrongSecret)
+        ));
+        let phrase = vault.recovery_phrase().canonical();
+        assert!(reopen(&new_file, SlotKind::Recovery, phrase.as_bytes()).is_ok());
+        // Refused settings leave nothing half-made.
+        let absurd = KdfParams {
+            memory_kib: u32::MAX,
+            ..params()
+        };
+        assert!(matches!(
+            vault.with_new_password(&pw("x"), absurd),
+            Err(VaultError::BadKdfParams)
+        ));
     }
 
     #[test]
