@@ -59,6 +59,7 @@ pub struct Services {
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
     /// A master password change is running: vault edits wait in `pending_known_hosts`.
+    /// Keys trusted while locked wait there too (in memory only) until the next unlock.
     vault_busy: Cell<bool>,
     pending_known_hosts: RefCell<Vec<KnownHost>>,
 }
@@ -205,6 +206,12 @@ impl Services {
                 return;
             };
             let _ = cx.update(|cx| {
+                // Keys trusted but not saved yet count too, so nobody is asked twice.
+                let mut known_hosts = known_hosts;
+                crate::logic::known_hosts::merge(
+                    &mut known_hosts,
+                    services.pending_known_hosts.borrow().clone(),
+                );
                 services.sessions.borrow_mut().start(id, known_hosts);
                 services.notify_sessions(cx);
             });
@@ -229,35 +236,39 @@ impl Services {
         self.notify_sessions(cx);
     }
 
-    /// Saves host keys the user trusted (Event::NewHostKey) in the vault.
+    /// Saves host keys the user trusted (Event::NewHostKey) in the vault. While locked, or
+    /// while a password change runs, they wait in memory only (never on disk) and are saved
+    /// by [`Self::flush_pending_known_hosts`] after the next unlock or the change.
     fn save_known_hosts(self: &Rc<Self>, trusted: Vec<KnownHost>, cx: &mut App) {
-        if self.vault_busy.get() {
+        let generation = self.unlocked.get().filter(|_| !self.vault_busy.get());
+        let Some(generation) = generation else {
+            log::info!(
+                "{} trusted host key(s) kept in memory until the vault can be saved",
+                trusted.len()
+            );
             self.pending_known_hosts.borrow_mut().extend(trusted);
             return;
-        }
-        let Some(generation) = self.unlocked.get() else {
-            log::warn!("a trusted host key could not be saved: the vault is locked");
-            return;
         };
-        self.edit_known_hosts(
+        let retry = trusted.clone();
+        let task = self.edit_known_hosts(
             generation,
-            move |hosts| {
-                for known in trusted {
-                    hosts.retain(|k| {
-                        !(k.host.eq_ignore_ascii_case(&known.host)
-                            && k.port == known.port
-                            && k.key_type == known.key_type)
-                    });
-                    hosts.push(known);
-                }
-            },
+            move |hosts| crate::logic::known_hosts::merge(hosts, trusted),
             cx,
-        )
+        );
+        let services = self.clone();
+        cx.spawn(async move |_| {
+            if let Err(EditFailure::Locked) = task.await {
+                // Locked while saving: keep them for the next unlock.
+                log::info!("trusted host key(s) kept in memory until the next unlock");
+                services.pending_known_hosts.borrow_mut().extend(retry);
+            }
+        })
         .detach();
     }
 
-    /// Saves host keys that were trusted while a password change was running.
-    fn flush_pending_known_hosts(self: &Rc<Self>, cx: &mut App) {
+    /// Saves host keys that were trusted while locked or during a password change. Called
+    /// after each unlock and after a password change.
+    pub fn flush_pending_known_hosts(self: &Rc<Self>, cx: &mut App) {
         let pending = std::mem::take(&mut *self.pending_known_hosts.borrow_mut());
         if !pending.is_empty() {
             self.save_known_hosts(pending, cx);
@@ -281,7 +292,7 @@ impl Services {
                 "Wait until the master password change is finished, then try again.".to_string(),
             ));
         }
-        self.edit_known_hosts(
+        let task = self.edit_known_hosts(
             generation,
             move |hosts| {
                 hosts.retain(|k| {
@@ -292,7 +303,13 @@ impl Services {
                 })
             },
             cx,
-        )
+        );
+        cx.spawn(async move |_| {
+            task.await.map_err(|failure| match failure {
+                EditFailure::Locked => "The vault is locked.".to_string(),
+                EditFailure::Failed(message) => message,
+            })
+        })
     }
 
     /// Changes the known hosts list, seals in the background and saves (`KeepPrevious`).
@@ -301,7 +318,7 @@ impl Services {
         generation: Generation,
         edit: impl FnOnce(&mut Vec<KnownHost>) + Send + 'static,
         cx: &mut App,
-    ) -> Task<Result<(), String>> {
+    ) -> Task<Result<(), EditFailure>> {
         let services = self.clone();
         let slot = self.vault.clone();
         cx.spawn(async move |cx| {
@@ -314,21 +331,26 @@ impl Services {
                 })
                 .await;
             let result = match sealed {
-                None => Err("The vault is locked.".to_string()),
-                Some(Err(err)) => Err(crate::ui::plain_vault_error(&err)),
+                None => Err(EditFailure::Locked),
+                Some(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
                 Some(Ok(sealed)) => match services
                     .writer
                     .save(sealed, shellf_vault::BackupPolicy::KeepPrevious)
                     .await
                 {
                     Ok(Ok(())) => Ok(()),
-                    Ok(Err(err)) => Err(crate::ui::plain_vault_error(&err)),
-                    Err(_) => Err("The vault writer stopped.".to_string()),
+                    Ok(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
+                    Err(_) => Err(EditFailure::Failed("The vault writer stopped.".to_string())),
                 },
             };
             match &result {
                 Ok(()) => log::info!("known hosts saved"),
-                Err(err) => log::error!("could not save the known hosts: {err}"),
+                Err(EditFailure::Locked) => {
+                    log::info!("known hosts not saved: the vault is locked")
+                }
+                Err(EditFailure::Failed(err)) => {
+                    log::error!("could not save the known hosts: {err}")
+                }
             }
             result
         })
@@ -411,6 +433,14 @@ impl Services {
         })
         .detach();
     }
+}
+
+/// Why a known-hosts edit was not saved.
+enum EditFailure {
+    /// The vault was locked (or replaced) before the edit could be sealed.
+    Locked,
+    /// Plain words for the screen.
+    Failed(String),
 }
 
 /// How a master password change ended.
