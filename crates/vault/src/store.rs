@@ -210,6 +210,7 @@ impl VaultStore {
     ///   password cannot open it) and the save still succeeds, because the new `vault.bin`
     ///   is in place.
     pub fn save(&self, sealed: &SealedVault, policy: BackupPolicy) -> Result<(), VaultError> {
+        crate::format::check_file_len(sealed.as_bytes().len())?;
         fs::create_dir_all(&self.dir)?;
         let tmp = tmp_path(&self.primary);
         let backup_tmp = tmp_path(&self.backup);
@@ -262,6 +263,7 @@ impl VaultStore {
 
     /// Writes an encrypted backup copy to any path, atomically.
     pub fn export_backup(sealed: &SealedVault, path: &Path) -> Result<(), VaultError> {
+        crate::format::check_file_len(sealed.as_bytes().len())?;
         write_atomic(path, sealed.as_bytes()).map_err(VaultError::Io)
     }
 }
@@ -773,5 +775,23 @@ mod tests {
         let opened = locked.unlock_with_password(&pw("pw")).expect("unlock");
         assert_eq!(opened.source(), VaultSource::External);
         assert!(VaultStore::load_external(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn oversized_files_are_never_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = VaultStore::new(&DataDir::at(dir.path()));
+        let too_big = SealedVault::from_raw_for_tests(vec![0u8; (MAX_FILE_LEN + 1) as usize]);
+        assert!(matches!(
+            store.save(&too_big, BackupPolicy::KeepPrevious),
+            Err(VaultError::TooLarge)
+        ));
+        assert!(!dir.path().join("vault.bin").exists());
+        let external = dir.path().join("backup.shellf");
+        assert!(matches!(
+            VaultStore::export_backup(&too_big, &external),
+            Err(VaultError::TooLarge)
+        ));
+        assert!(!external.exists());
     }
 }

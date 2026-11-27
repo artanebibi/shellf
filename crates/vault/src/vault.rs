@@ -322,6 +322,9 @@ impl UnlockedVault {
             &self.data_key,
             &plaintext,
         )?;
+        // A file that could not be read back must never be written (it would read as
+        // damaged and the next start would fall back to the older backup).
+        format::check_file_len(bytes.len())?;
         Ok(SealedVault { bytes })
     }
 
@@ -348,6 +351,12 @@ impl SealedVault {
     /// The file contents.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Wraps raw bytes, for store tests that need a file image of a given size.
+    #[cfg(test)]
+    pub(crate) fn from_raw_for_tests(bytes: Vec<u8>) -> Self {
+        Self { bytes }
     }
 }
 

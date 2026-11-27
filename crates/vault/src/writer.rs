@@ -80,7 +80,8 @@ impl VaultWriter {
         }
     }
 
-    /// Queues a save. The receiver resolves once the file is safely on disk, or with the
+    /// Queues a save. The receiver resolves once the file is written and flushed (see P-002
+    /// in PROGRESS.md for rename durability after a power cut), or with the
     /// error. Can be awaited from any async executor (the app uses GPUI's).
     pub fn save(
         &self,

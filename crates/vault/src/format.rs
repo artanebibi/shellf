@@ -65,6 +65,15 @@ pub(crate) const HEADER_LEN: usize = BODY_LEN_OFFSET + 8;
 /// before it is read.
 pub(crate) const MAX_FILE_LEN: u64 = 64 * 1024 * 1024;
 
+/// Refuses a vault file image that could not be read back (bigger than [`MAX_FILE_LEN`]).
+pub(crate) fn check_file_len(len: usize) -> Result<(), crate::error::VaultError> {
+    if len as u64 > MAX_FILE_LEN {
+        Err(crate::error::VaultError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
 /// Which key slot: the label is bound into the wrap's associated data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotKind {
@@ -448,5 +457,14 @@ mod tests {
                 "{offset} = {value}"
             );
         }
+    }
+
+    #[test]
+    fn file_length_limit_matches_the_read_limit() {
+        assert!(check_file_len(MAX_FILE_LEN as usize).is_ok());
+        assert!(matches!(
+            check_file_len(MAX_FILE_LEN as usize + 1),
+            Err(crate::error::VaultError::TooLarge)
+        ));
     }
 }

@@ -24,6 +24,10 @@ pub enum VaultError {
     /// and a strength score of "Good").
     #[error("the master password is too weak: use at least 12 characters and a few words")]
     WeakPassword,
+    /// The vault file would be bigger than shellf accepts when reading one (64 MiB), so it
+    /// is not written: saving it would make the next start fall back to the older backup.
+    #[error("the vault is too big to save (over 64 MiB)")]
+    TooLarge,
     /// Encryption, decryption or key derivation failed unexpectedly.
     #[error("a cryptographic operation failed")]
     Crypto,
