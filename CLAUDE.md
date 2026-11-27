@@ -54,5 +54,7 @@ These notes are not part of the spec; they record how this repository works toda
 - **GPUI:** pinned `=0.2.2` (decision 002). Source with examples: `~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2/`.
 - **On a Linux dev box (decision 003):** logic crates build and test natively; the Windows build is checked with `cargo xwin check/clippy --target x86_64-pc-windows-msvc`. A Linux-built `shellf.exe` cannot be shipped (GPUI compiles its shaders with `fxc.exe` only on Windows). Runnable builds come from CI on `windows-latest` or `cargo build --release` on Windows.
 - **Code TODOs** must name an entry in the `PROGRESS.md` register, like `// TODO(P-001): ...`.
-- **Logging:** never log secrets, hosts or users; log session ids instead.
+- **Logging:** never log secrets, hosts or users; log session ids instead. The panic hook logs
+  panic messages, so `expect(...)`/`panic!` texts and error `Display` strings must never contain
+  secrets or machine data either.
 - **Subagents:** the owner asked that subagents run Claude Opus 5.5 at medium effort or lower.

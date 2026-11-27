@@ -48,6 +48,7 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | --- | --- | --- | --- |
 | P-001 | "Export unencrypted": toml's serializer keeps unwiped copies of the plaintext in freed memory; serialize into a zeroizing buffer when the export UI is built | `crates/vault/src/vault.rs` (`export_plaintext`) | M6 |
 | P-002 | Durable rename on Windows (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, through `shellf-win`), so a save survives a power cut right after the rename | `crates/vault/src/store.rs` | M6 |
+| P-004 | If Modern Standby laptops send no suspend event, also lock on the console display turning off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
 
 ## Measurements
