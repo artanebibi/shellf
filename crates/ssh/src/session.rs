@@ -4,10 +4,11 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use shellf_core::{KnownHost, SecretString};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 /// Everything needed to open one session. `Debug` hides the host, user and secrets.
 pub struct ConnectParams {
@@ -216,7 +217,20 @@ pub trait OutputSink: Send + Sync + 'static {
 /// are ignored.
 #[derive(Clone)]
 pub struct SessionHandle {
-    _private: Arc<()>,
+    shared: Arc<Shared>,
+}
+
+/// State shared between the handles and the session task.
+pub(crate) struct Shared {
+    pub(crate) commands: mpsc::UnboundedSender<Command>,
+    pub(crate) closed: AtomicBool,
+    pub(crate) close: Notify,
+}
+
+/// A command for the session task, in the order the app sent it.
+pub(crate) enum Command {
+    Input(Vec<u8>),
+    Resize(PtySize),
 }
 
 impl fmt::Debug for SessionHandle {
@@ -228,25 +242,28 @@ impl fmt::Debug for SessionHandle {
 impl SessionHandle {
     /// Sends bytes to the shell: keyboard input, pasted text, terminal replies.
     pub fn send(&self, bytes: Vec<u8>) {
-        let _ = bytes;
-        unimplemented!("ssh worker")
+        if !self.is_closed() {
+            let _ = self.shared.commands.send(Command::Input(bytes));
+        }
     }
 
     /// Tells the server the new PTY size (spec F3: "Terminal resize sends the new size to the
     /// server immediately").
     pub fn resize(&self, size: PtySize) {
-        let _ = size;
-        unimplemented!("ssh worker")
+        if !self.is_closed() {
+            let _ = self.shared.commands.send(Command::Resize(size));
+        }
     }
 
     /// Closes the session (the receiver then gets `Closed(ByUser)`).
     pub fn close(&self) {
-        unimplemented!("ssh worker")
+        // `notify_one` keeps a permit, so a close before the task waits is not lost.
+        self.shared.close.notify_one();
     }
 
     /// True once the session has ended.
     pub fn is_closed(&self) -> bool {
-        unimplemented!("ssh worker")
+        self.shared.closed.load(Ordering::Acquire)
     }
 }
 
@@ -257,6 +274,181 @@ pub fn start(
     params: ConnectParams,
     output: Arc<dyn OutputSink>,
 ) -> (SessionHandle, mpsc::UnboundedReceiver<Event>) {
-    let _ = (runtime, params, output);
-    unimplemented!("ssh worker")
+    let (events, receiver) = mpsc::unbounded_channel();
+    let (commands, command_rx) = mpsc::unbounded_channel();
+    let shared = Arc::new(Shared {
+        commands,
+        closed: AtomicBool::new(false),
+        close: Notify::new(),
+    });
+    let _ = events.send(Event::Status(Status::Connecting));
+    runtime.spawn(crate::task::run(
+        params,
+        output,
+        events,
+        command_rx,
+        Arc::clone(&shared),
+    ));
+    (SessionHandle { shared }, receiver)
+}
+
+/// A plain sentence for a connection error, without host names or addresses.
+pub(crate) fn russh_error_message(error: &russh::Error) -> String {
+    use russh::Error as E;
+    match error {
+        E::IO(e) => io_error_message(e),
+        E::Disconnect | E::HUP | E::RecvError | E::SendError => {
+            "The server closed the connection.".to_owned()
+        }
+        E::KeepaliveTimeout | E::ConnectionTimeout | E::InactivityTimeout => {
+            "The server stopped responding.".to_owned()
+        }
+        E::NoCommonAlgo { kind, .. } => format!(
+            "The server offers no {} algorithm shellf accepts. Turning on \"allow legacy \
+             algorithms\" for this session may help.",
+            match kind {
+                russh::AlgorithmKind::Kex => "key exchange",
+                russh::AlgorithmKind::Key => "host key",
+                russh::AlgorithmKind::Cipher => "cipher",
+                russh::AlgorithmKind::Compression => "compression",
+                russh::AlgorithmKind::Mac => "MAC",
+            }
+        ),
+        E::Version => "The server did not answer like an SSH server.".to_owned(),
+        E::WrongServerSig | E::PacketAuth | E::DecryptionError => {
+            "The connection failed a security check.".to_owned()
+        }
+        _ => "An SSH protocol error occurred.".to_owned(),
+    }
+}
+
+/// A plain sentence for a socket error (the OS text can name the address, so it is not used).
+pub(crate) fn io_error_message(error: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::ConnectionRefused => "The server refused the connection.",
+        K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe | K::UnexpectedEof => {
+            "The server closed the connection."
+        }
+        K::TimedOut => "The server stopped responding.",
+        K::HostUnreachable | K::NetworkUnreachable | K::AddrNotAvailable => {
+            "The server cannot be reached from this network."
+        }
+        K::NetworkDown => "The network is down.",
+        _ => "A network error occurred.",
+    }
+    .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_hides_machine_data_and_secrets() {
+        let params = ConnectParams {
+            label: "session-7".into(),
+            host: "secret-host.example.com".into(),
+            port: 22,
+            user: "alice-user".into(),
+            auth: AuthPlan::Password(Some(SecretString::from("hunter2-pass"))),
+            term: "xterm-256color".into(),
+            pty: PtySize {
+                cols: 80,
+                rows: 24,
+                width_px: 0,
+                height_px: 0,
+            },
+            known_hosts: vec![KnownHost {
+                host: "secret-host.example.com".into(),
+                port: 22,
+                key_type: "ssh-ed25519".into(),
+                public_key: "AAAAKEYDATA".into(),
+                added_unix_ms: 0,
+            }],
+            timeouts: Timeouts::default(),
+            allow_legacy: false,
+        };
+        let printed = format!("{params:?}");
+        assert!(printed.contains("session-7"), "{printed}");
+        for leak in ["secret-host", "alice-user", "hunter2", "AAAAKEYDATA"] {
+            assert!(!printed.contains(leak), "{printed}");
+        }
+
+        let plans = [
+            AuthPlan::Password(Some(SecretString::from("hunter2-pass"))),
+            AuthPlan::Key(KeySource::Vault(SecretString::from("-----BEGIN hunter2"))),
+            AuthPlan::Key(KeySource::File("C:/Users/alice-user/.ssh/id".into())),
+            AuthPlan::Agent,
+            AuthPlan::KeyboardInteractive,
+            AuthPlan::Auto,
+        ];
+        for plan in &plans {
+            let printed = format!("{plan:?}");
+            assert!(printed.starts_with("AuthPlan::"), "{printed}");
+            assert!(!printed.contains("hunter2") && !printed.contains("alice"));
+        }
+
+        let (tx, _rx) = oneshot::channel();
+        let prompt = Prompt::UnknownHostKey {
+            host: "secret-host".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:abc".into(),
+            other_types_known: false,
+            reply: tx,
+        };
+        assert_eq!(format!("{prompt:?}"), "Prompt::UnknownHostKey");
+        let (tx, _rx) = oneshot::channel();
+        let prompt = Prompt::Password {
+            user: "alice-user".into(),
+            retry: true,
+            reply: tx,
+        };
+        assert_eq!(format!("{prompt:?}"), "Prompt::Password");
+        let (tx, _rx) = oneshot::channel();
+        let prompt = Prompt::KeyboardInteractive {
+            name: "n".into(),
+            instructions: "alice-user".into(),
+            prompts: vec![KbdPrompt {
+                text: "Code".into(),
+                echo: false,
+            }],
+            reply: tx,
+        };
+        assert_eq!(format!("{prompt:?}"), "Prompt::KeyboardInteractive");
+        let event = Event::Prompt(prompt);
+        assert!(!format!("{event:?}").contains("alice"));
+    }
+
+    #[test]
+    fn error_messages_never_carry_the_os_text() {
+        let e = std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connect to 10.1.2.3 failed",
+        );
+        assert_eq!(io_error_message(&e), "The server refused the connection.");
+        let e = russh::Error::IO(std::io::Error::other("10.1.2.3"));
+        assert!(!russh_error_message(&e).contains("10.1.2.3"));
+    }
+
+    #[tokio::test]
+    async fn handle_commands_after_close_are_ignored() {
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            commands,
+            closed: AtomicBool::new(true),
+            close: Notify::new(),
+        });
+        let handle = SessionHandle { shared };
+        handle.send(b"ls".to_vec());
+        handle.resize(PtySize {
+            cols: 1,
+            rows: 1,
+            width_px: 0,
+            height_px: 0,
+        });
+        assert!(handle.is_closed());
+        assert!(rx.try_recv().is_err());
+    }
 }

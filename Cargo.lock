@@ -5127,9 +5127,12 @@ dependencies = [
 name = "shellf-ssh"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "log",
  "russh",
+ "sha2 0.11.2",
  "shellf-core",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",

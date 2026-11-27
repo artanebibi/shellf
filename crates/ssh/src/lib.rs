@@ -13,8 +13,11 @@
 //! INTERFACE CONTRACT: the app crate is written against the public items below. Add items
 //! freely; do not change or remove these signatures without telling the lead.
 
+mod algorithms;
+mod auth;
 pub mod known_hosts;
 mod session;
+mod task;
 
 pub use known_hosts::{HostKeyCheck, check_host_key, fingerprint_sha256};
 pub use session::{
