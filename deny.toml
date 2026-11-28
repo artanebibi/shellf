@@ -49,8 +49,8 @@ unused-allowed-license = "allow"
 exceptions = []
 
 [licenses.private]
-# Our own crates are `publish = false` and carry no licence yet.
-ignore = true
+# Our own crates are checked too: they are MIT OR Apache-2.0 (decision 060).
+ignore = false
 
 [bans]
 multiple-versions = "warn"

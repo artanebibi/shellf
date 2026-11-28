@@ -495,15 +495,45 @@ impl WorkspaceView {
             let subtitle = session.remote_title.clone();
             let bell = session.bell;
             let asks = session.has_dialog();
+            // The × appears in the tab's top-right corner while the pointer is over the tab
+            // (owner request, 28 Nov 2026). Same as Ctrl+Shift+W: closes the session.
+            let group = SharedString::from(format!("tab-{id}"));
+            let close = div()
+                .id(("tab-close", id as usize))
+                .absolute()
+                .top(px(3.))
+                .right(px(4.))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .text_size(px(13.))
+                .text_color(theme::text_muted())
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .hover(|s| s.bg(theme::button()).text_color(theme::text()))
+                .child("×")
+                .tooltip(tooltip("Close this session (Ctrl+Shift+W)"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    // Close only: the click must not also select the tab underneath.
+                    cx.stop_propagation();
+                    this.services.sessions.borrow_mut().close_tab(id);
+                    this.services.notify_sessions(cx);
+                    this.initial_focus(window, cx);
+                }));
             bar = bar.child(
                 div()
                     .id(("tab", id as usize))
+                    .group(group)
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
                     .h(px(28.))
                     .px(px(10.))
+                    .pr(px(28.))
                     .rounded_t(px(5.))
                     .text_size(px(13.))
                     .cursor_pointer()
@@ -534,6 +564,7 @@ impl WorkspaceView {
                     .when(asks, |t| {
                         t.child(div().text_color(theme::warning()).child("?"))
                     })
+                    .child(close)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.services.sessions.borrow_mut().set_active(id);
                         this.terminal.read(cx).focus(window);

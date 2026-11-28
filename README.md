@@ -83,3 +83,10 @@ machine (decision 003). For a ready-to-run **test** exe, use
 compiles the shaders at start-up with Windows' own `d3dcompiler_47.dll` (decision 039) and
 writes `dist/shellf-<version>-<commit>-test.exe`. Official builds come from CI or a
 Windows PC.
+
+## Licence
+
+shellf is open source, under the MIT licence or the Apache Licence 2.0, at your choice
+(`LICENSE-MIT`, `LICENSE-APACHE`, decision 060). Bundled third-party parts keep their own
+licences and are credited on the About screen: the Cascadia Mono font (SIL Open Font
+License) and the EFF word list used for recovery keys (CC BY 4.0).

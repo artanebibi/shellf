@@ -7,7 +7,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
-# The project licence is still an open question for the owner (see docs/SPEC.md, "Open questions").
+# Open source, owner's choice of 28 Nov 2026 (decision 060).
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Our own crates.

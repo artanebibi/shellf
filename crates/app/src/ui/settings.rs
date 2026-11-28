@@ -910,6 +910,9 @@ impl SettingsView {
             .gap(px(10.))
             .child(subheading(format!("{APP_NAME} {APP_VERSION}")))
             .child(paragraph("A native SSH client for Windows."))
+            .child(paragraph(format!(
+                "{APP_NAME} is open source: MIT or Apache-2.0, at your choice."
+            )))
             .child(paragraph("Built with GPUI (Apache-2.0)."))
             .child(paragraph(WORD_LIST_CREDIT))
             .child(paragraph(super::terminal_font::CREDIT))

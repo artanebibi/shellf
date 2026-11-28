@@ -510,7 +510,7 @@ After v1.0: Windows Hello unlock, more of our own features, and maybe other oper
 ## Open questions and risks
 
 - [x] **App name.** Decided on 27 Nov 2026: `shellf`.
-- [ ] **Licence.** Open source (MIT/Apache-2.0, matching GPUI's Apache-2.0) or closed?
+- [x] **Licence.** Decided on 28 Nov 2026: open source, MIT OR Apache-2.0 (decision 060).
 - [ ] **Code signing.** An unsigned installer triggers Windows SmartScreen warnings. Buy a code-signing certificate before v1.0, or accept the warning?
 - [ ] **Windows Hello unlock** after v1.0: faster unlock, but adds a second way in. Wanted?
 - [ ] **Own features after v1.0.** Which come first? Ideas: command palette, per-host notes, uptime history on the map, encrypted sync between two PCs.

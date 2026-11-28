@@ -9,6 +9,10 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 Linux dev box passes (310 tests, 22 of them against a real OpenSSH server). Waiting for the
 owner's Windows test (`docs/testing/M1-manual-tests.md`). The M0 Windows boxes stay open below.
 
+**28 Nov 2026, owner:** first Windows run of M1: sessions connect, vim renders fast, the lock
+screen works. Asked for a way to close a tab: an **×** now appears in a tab's top-right corner
+on hover (same as Ctrl+Shift+W).
+
 ### Plan
 
 | # | Task | Crate / files | Owner | Status |
@@ -105,6 +109,14 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 | Output throughput (parser) | ≥ 100 MB/s | 80–100 MB/s on the Linux dev box (release, shared CPU) | Bound by alacritty itself; measure on the owner's laptop |
 | SSH throughput (100 MB through a session) | (none) | 68–99 MB/s on the Linux dev box | Same as OpenSSH's own client here |
 
+## Owner wishes for M2 (28 Nov 2026)
+
+- The saved-session sidebar works like a file system: nested folders to group sessions (spec F1).
+- A saved session can keep its login (password or key passphrase), stored only inside the
+  encrypted vault (hard rule 5). Opening it then logs in straight away, with no prompt.
+- Opening: the spec says double-click (or Enter) opens a saved session and a single click selects
+  it. Decide in M2 whether a single click should open it too (the owner said "when I click").
+
 ## Later milestones
 
 - [ ] M1 First SSH session
@@ -117,9 +129,9 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 ## Open questions for the owner
 
 - [x] App name: **shellf** (27 Nov 2026).
-- [ ] Licence: open source (MIT/Apache-2.0) or closed?
+- [x] Licence: open source, MIT OR Apache-2.0 (owner, 28 Nov 2026; decision 060).
 - [ ] Code signing certificate before v1.0, or accept the SmartScreen warning?
 - [ ] Windows Hello unlock after v1.0?
 - [ ] Which of our own features come first after v1.0?
-- [ ] Where should the code live on GitHub (needed for CI and the downloadable `shellf.exe`)?
+- [x] GitHub: `artanebibi/shellf` (owner, 28 Nov 2026); CI runs there and is green.
 - [ ] Decision 037 changes one spec sentence ("changing the password never re-encrypts the data"): every password or recovery-key change now also replaces the data key. OK to keep?
