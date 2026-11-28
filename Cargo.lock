@@ -5103,6 +5103,7 @@ dependencies = [
  "log",
  "shellf-core",
  "shellf-geo",
+ "shellf-highlight",
  "shellf-ssh",
  "shellf-term",
  "shellf-themes",

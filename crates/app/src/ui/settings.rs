@@ -1,5 +1,5 @@
 //! The Settings panel, an overlay inside the main window (Esc closes it): Security
-//! (auto-lock, disconnect on lock), Terminal, Appearance (themes), Known hosts, Master password, Recovery key,
+//! (auto-lock, disconnect on lock), Terminal, Appearance (themes), Highlighting, Known hosts, Master password, Recovery key,
 //! Diagnostics and About.
 
 use std::rc::Rc;
@@ -15,6 +15,7 @@ use shellf_vault::recovery::WORD_LIST_CREDIT;
 use shellf_win::metrics::{GpuMemoryUsage, MemoryUsage};
 use zeroize::Zeroizing;
 
+use super::highlight_editor::HighlightEditor;
 use super::password_form::{PasswordForm, PasswordSubmitted};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
@@ -42,6 +43,7 @@ enum Section {
     Security,
     Terminal,
     Appearance,
+    Highlighting,
     KnownHosts,
     Password,
     Recovery,
@@ -49,10 +51,11 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str); 8] = [
+const SECTIONS: [(Section, &str); 9] = [
     (Section::Security, "Security"),
     (Section::Terminal, "Terminal"),
     (Section::Appearance, "Appearance"),
+    (Section::Highlighting, "Highlighting"),
     (Section::KnownHosts, "Known hosts"),
     (Section::Password, "Master password"),
     (Section::Recovery, "Recovery key"),
@@ -125,6 +128,9 @@ pub struct SettingsView {
     ticking: bool,
     /// Result of "Add 200 test sessions".
     test_sessions_note: Option<SharedString>,
+    /// Keyword highlighting editor, made when its section is shown (holds machine data:
+    /// dropped by `wipe`).
+    highlight_editor: Option<Entity<HighlightEditor>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,6 +189,7 @@ impl SettingsView {
             known_hosts_outcome: None,
             ticking: false,
             test_sessions_note: None,
+            highlight_editor: None,
             _subscriptions: subscriptions,
         };
         if this.services.guard_ready() {
@@ -217,6 +224,9 @@ impl SettingsView {
         self.recovery_words.clear();
         // The list shows hosts (machine data); reload it when the section opens again.
         self.known_hosts = None;
+        if let Some(editor) = self.highlight_editor.take() {
+            editor.update(cx, |e, cx| e.wipe(cx));
+        }
     }
 
     fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
@@ -240,9 +250,11 @@ impl SettingsView {
                 self.load_known_hosts(cx);
                 window.focus(&self.focus_handle);
             }
-            Section::Security | Section::Terminal | Section::Appearance | Section::About => {
-                window.focus(&self.focus_handle)
-            }
+            Section::Security
+            | Section::Terminal
+            | Section::Appearance
+            | Section::Highlighting
+            | Section::About => window.focus(&self.focus_handle),
         }
         cx.notify();
     }
@@ -1079,7 +1091,7 @@ fn outcome_line(outcome: Outcome) -> gpui::Div {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
             .flex()
             .flex_col()
@@ -1117,6 +1129,14 @@ impl Render for SettingsView {
             Section::Security => self.render_security(cx),
             Section::Terminal => self.render_terminal(cx),
             Section::Appearance => self.render_appearance(cx),
+            Section::Highlighting => {
+                let services = self.services.clone();
+                let editor = self
+                    .highlight_editor
+                    .get_or_insert_with(|| cx.new(|cx| HighlightEditor::new(services, window, cx)))
+                    .clone();
+                div().child(editor)
+            }
             Section::KnownHosts => self.render_known_hosts(cx),
             Section::Password => self.render_password(),
             Section::Recovery => self.render_recovery(cx),

@@ -450,3 +450,24 @@ fn library_resolves_which_sets_are_on() {
     assert!(lib.user_sets().is_empty());
     assert!(lib.is_builtin("errors") && !lib.is_builtin("user-1"));
 }
+
+#[test]
+fn prepared_highlighters_are_used_unless_the_sets_changed() {
+    let mut lib = Library::new();
+    let none = HighlightChoice::default();
+    let ids = lib.active_ids(&none, &none);
+    let work = lib.prepare(&ids);
+    let generation = lib.generation();
+    let prepared = std::thread::spawn(work).join().expect("compile");
+    lib.insert(generation, ids.clone(), prepared);
+    let mut f = frame(&["error"]);
+    assert_eq!(lib.highlighter(&ids).apply(&mut f).matched, 1);
+
+    let stale = lib.prepare(&ids);
+    let generation = lib.generation();
+    lib.set_user_sets(Vec::new());
+    lib.insert(generation, ids.clone(), stale());
+    // Dropped: the library starts over after the change and compiles on demand.
+    let mut f = frame(&["error"]);
+    assert_eq!(lib.highlighter(&ids).apply(&mut f).matched, 1);
+}

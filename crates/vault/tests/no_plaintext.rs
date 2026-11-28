@@ -47,6 +47,7 @@ fn data() -> VaultData {
         theme: None,
         tab_color: None,
         collapsed: false,
+        highlight: Default::default(),
     };
     let mut first = session(
         "orchid-gateway",
@@ -95,6 +96,14 @@ fn data() -> VaultData {
             public_key: "AAAAC3NzaC1lZDI1NTE5AAAAIKnownHostKeyZebu".into(),
             added_unix_ms: 0,
         }],
+        highlight_sets: vec![shellf_core::HighlightSet {
+            name: "Narwhal-Rules".into(),
+            rules: vec![shellf_core::HighlightRule {
+                pattern: "gecko-cluster-9".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
     }
 }
 
@@ -115,6 +124,8 @@ fn needles() -> Vec<String> {
         "Akureyri",
         "Hafnarfjordur",
         "Hyperion-Racks",
+        "Narwhal-Rules",
+        "gecko-cluster-9",
         "zanzibar-tag",
         "kestrel deploy key",
         "quokka",

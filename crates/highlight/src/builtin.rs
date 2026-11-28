@@ -22,7 +22,7 @@ const BRIGHT_WHITE: u8 = 15;
 
 /// Rewrites `\b`, `\d` and `\w` to ASCII forms. Unicode word boundaries would push the
 /// matcher off its DFA for any line with non-ASCII text. Built-in patterns only.
-pub(crate) fn ascii_classes(pattern: &str) -> String {
+pub fn ascii_classes(pattern: &str) -> String {
     pattern
         .replace(r"\b", r"(?-u:\b)")
         .replace(r"\d", "[0-9]")

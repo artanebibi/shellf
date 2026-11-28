@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use shellf_core::{HighlightChoice, HighlightSet};
 
-pub use builtin::builtin_sets;
+pub use builtin::{ascii_classes, builtin_sets};
 pub use matcher::{Match, Matcher, RuleProblem, RuleSource, explain, rule_pattern};
 pub use paint::{ApplyStats, ColSpan, Highlighter};
 
@@ -27,6 +27,7 @@ pub struct Library {
     user: Vec<HighlightSet>,
     compiled: HashMap<Vec<String>, Highlighter>,
     problems: Vec<String>,
+    generation: u64,
 }
 
 impl Default for Library {
@@ -42,6 +43,7 @@ impl Library {
             user: Vec::new(),
             compiled: HashMap::new(),
             problems: Vec::new(),
+            generation: 0,
         }
     }
 
@@ -49,6 +51,7 @@ impl Library {
     pub fn set_user_sets(&mut self, sets: Vec<HighlightSet>) {
         self.user = sets;
         self.compiled.clear();
+        self.generation += 1;
     }
 
     /// Forgets the user's sets and every cache (on lock).
@@ -85,6 +88,52 @@ impl Library {
             })
             .map(|s| s.id.clone())
             .collect()
+    }
+
+    /// Compiling a matcher takes tens of milliseconds, so the app compiles likely
+    /// combinations on a background thread: this returns the work to run there. Hand the
+    /// result to [`Library::insert`].
+    pub fn prepare(
+        &self,
+        ids: &[String],
+    ) -> impl FnOnce() -> (Highlighter, Vec<String>) + Send + use<> {
+        let sets: Vec<HighlightSet> = ids
+            .iter()
+            .filter_map(|id| self.sets().find(|s| &s.id == id).cloned())
+            .collect();
+        let builtin: Vec<bool> = sets.iter().map(|s| self.is_builtin(&s.id)).collect();
+        move || {
+            let refs: Vec<&HighlightSet> = sets.iter().collect();
+            let (matcher, notices) = compile(&refs, |id| {
+                sets.iter().zip(&builtin).any(|(s, b)| *b && s.id == id)
+            });
+            (Highlighter::new(matcher), notices)
+        }
+    }
+
+    /// Stores a highlighter made by [`Library::prepare`] unless one exists already (the
+    /// sets may have changed meanwhile: then `generation` no longer matches and it is
+    /// dropped).
+    pub fn insert(
+        &mut self,
+        generation: u64,
+        ids: Vec<String>,
+        prepared: (Highlighter, Vec<String>),
+    ) {
+        if generation != self.generation || self.compiled.contains_key(&ids) {
+            return;
+        }
+        for p in prepared.1 {
+            if !self.problems.contains(&p) {
+                self.problems.push(p);
+            }
+        }
+        self.compiled.insert(ids, prepared.0);
+    }
+
+    /// Changes whenever the sets change (for [`Library::insert`]).
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The highlighter for these active sets, compiled on first use.

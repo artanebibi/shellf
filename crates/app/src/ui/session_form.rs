@@ -333,6 +333,8 @@ pub struct SessionForm {
     themes: Vec<String>,
     tab_color: Option<RgbColor>,
     cursor: Option<CursorStyle>,
+    /// Highlight sets this session switches on or off (spec F12).
+    highlight: shellf_core::HighlightChoice,
     backspace_ctrl_h: Option<bool>,
     right_click_paste: Option<bool>,
     icon: Option<String>,
@@ -486,6 +488,7 @@ impl SessionForm {
             themes,
             tab_color: None,
             cursor: None,
+            highlight: Default::default(),
             backspace_ctrl_h: None,
             right_click_paste: None,
             icon: None,
@@ -594,6 +597,7 @@ impl SessionForm {
         self.theme_name = s.look.theme.clone();
         self.tab_color = s.look.tab_color;
         self.cursor = s.look.cursor;
+        self.highlight = s.look.highlight.clone();
         if let Some(size) = s.look.font_size {
             set(&self.font_size, &size.to_string(), cx);
         }
@@ -853,6 +857,7 @@ impl SessionForm {
                 theme: self.theme_name.clone(),
                 tab_color: self.tab_color,
                 cursor: self.cursor,
+                highlight: self.highlight.clone(),
                 ..Default::default()
             },
             keys: KeyOptions {
@@ -1441,6 +1446,18 @@ impl SessionForm {
                         (Some(CursorStyle::Underline), "Underline"),
                     ],
                     |t, v| t.cursor = v,
+                    cx,
+                ),
+                None,
+            ))
+            .child(Self::row(
+                "Highlight rule sets",
+                Some("Inherit uses the folder's choice, then Settings → Highlighting."),
+                super::highlight_editor::highlight_choice(
+                    "session-highlight",
+                    &self.services.highlight_set_names(),
+                    &self.highlight,
+                    |t: &mut Self, id, v| t.highlight.set(id, v),
                     cx,
                 ),
                 None,

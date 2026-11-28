@@ -68,6 +68,8 @@ actions!(
         ZoomOut,
         /// Ctrl+Shift+F: search in scrollback.
         SearchScrollback,
+        /// Ctrl+Shift+H: pause or resume keyword highlighting in this tab (spec F12).
+        ToggleHighlight,
     ]
 );
 
@@ -102,6 +104,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-+", ZoomIn, Some("Terminal")),
         KeyBinding::new("ctrl--", ZoomOut, Some("Terminal")),
         KeyBinding::new("ctrl-shift-f", SearchScrollback, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-h", ToggleHighlight, Some("Terminal")),
     ]);
     crate::ui::text_field::bind_keys(cx);
 }
