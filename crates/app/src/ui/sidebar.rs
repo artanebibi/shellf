@@ -163,6 +163,8 @@ impl SidebarView {
 
     /// Wipes every copied display field (on lock).
     pub fn wipe(&mut self, cx: &mut Context<Self>) {
+        // A read that finishes after this (started before the lock) must not refill it.
+        self.load_generation += 1;
         self.tree = TreeData::default();
         self.rows.clear();
         self.menu = None;
@@ -454,6 +456,27 @@ impl SidebarView {
         cx.notify();
     }
 
+    /// "Delete everything in it": the folder, its subfolders and their sessions at any
+    /// depth (decision 085). Keys stored in the vault stay.
+    fn delete_folder_with_contents(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::DeleteFolder(id, _, _)) = self.dialog.take() else {
+            return;
+        };
+        self.edit(
+            move |data| tree::delete_folder_with_contents(data, id),
+            |_, deleted, _| {
+                if let Some(deleted) = deleted {
+                    log::info!(
+                        "a folder was deleted with its contents: {} folder(s), {} session(s)",
+                        deleted.folders,
+                        deleted.sessions
+                    );
+                }
+            },
+            cx,
+        );
+    }
+
     /// The dialog's main button.
     fn confirm_dialog(&mut self, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.take() else {
@@ -465,6 +488,7 @@ impl SidebarView {
                 |_, _, _| log::info!("a saved session was deleted"),
                 cx,
             ),
+            // The main button (and Enter) keeps the contents: the safe choice.
             Dialog::DeleteFolder(id, _, _) => self.edit(
                 move |data| tree::delete_folder(data, id),
                 |_, _, _| log::info!("a folder was deleted; its contents moved up"),
@@ -871,19 +895,64 @@ impl SidebarView {
                      stay open.",
                 ))
                 .child(buttons("Delete", true, cx)),
-            Dialog::DeleteFolder(_, name, (sessions, folders)) => {
-                let what = match (sessions, folders) {
-                    (0, 0) => "The folder is empty.".to_string(),
-                    (s, f) => format!(
-                        "Its {s} session(s) and {f} folder(s) move up into the folder above, \
-                         so nothing is lost."
-                    ),
-                };
-                card.child(
+            Dialog::DeleteFolder(id, name, (sessions, folders)) => {
+                let card = card.child(
                     heading(format!("Delete folder \u{201c}{name}\u{201d}?")).text_size(px(18.)),
-                )
-                .child(paragraph(what))
-                .child(buttons("Delete folder", true, cx))
+                );
+                if (*sessions, *folders) == (0, 0) {
+                    card.child(paragraph("The folder is empty.")).child(buttons(
+                        "Delete folder",
+                        true,
+                        cx,
+                    ))
+                } else {
+                    let all = tree::sessions_in_folder(&self.tree, *id).len();
+                    card.child(paragraph(format!(
+                        "It holds {sessions} session(s) and {folders} folder(s). Choose what \
+                         happens to them."
+                    )))
+                    .child(paragraph(
+                        "Keep its contents: they move up into the folder above, so nothing is \
+                         lost.",
+                    ))
+                    .child(paragraph(format!(
+                        "Delete everything in it: the folder, its subfolders and all {all} \
+                         session(s) in them, with their saved logins. Keys stored in the vault \
+                         stay. This cannot be undone."
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.))
+                            .child(button(
+                                "dialog-cancel",
+                                "Cancel",
+                                ButtonKind::Normal,
+                                true,
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.close_dialog(cx)),
+                            ))
+                            .child(
+                                button(
+                                    "dialog-delete-all",
+                                    "Delete everything in it",
+                                    ButtonKind::Normal,
+                                    true,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.delete_folder_with_contents(cx)
+                                    }),
+                                )
+                                .text_color(theme::error()),
+                            )
+                            .child(button(
+                                "dialog-main",
+                                "Keep its contents",
+                                ButtonKind::Primary,
+                                true,
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_dialog(cx)),
+                            )),
+                    )
+                }
             }
             Dialog::FolderName { folder, field, .. } => card
                 .child(

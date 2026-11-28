@@ -446,13 +446,17 @@ fn move_folder(data: &mut VaultData, id: FolderId, to: Placement) -> Result<(), 
     Ok(())
 }
 
-/// Deletes a folder; what it held (sessions and subfolders) moves up into its parent
-/// (decision 085). Returns false if it did not exist.
+/// Deletes a folder and keeps its contents: what it held (sessions and subfolders) moves
+/// up into its parent (decision 085, "Keep its contents"). Returns false if it did not
+/// exist.
 pub fn delete_folder(data: &mut VaultData, id: FolderId) -> bool {
     let Some(index) = data.folders.iter().position(|f| f.id == id) else {
         return false;
     };
-    let parent = data.folders[index].parent.filter(|p| *p != id);
+    // With data that already has a loop, the parent may sit inside this folder's own
+    // subtree: then its contents go to the top level instead of into the loop.
+    let subtree = folder_subtree(data, id);
+    let parent = data.folders[index].parent.filter(|p| !subtree.contains(p));
     data.folders.remove(index);
     for f in &mut data.folders {
         if f.parent == Some(id) {
@@ -465,6 +469,45 @@ pub fn delete_folder(data: &mut VaultData, id: FolderId) -> bool {
         }
     }
     true
+}
+
+/// A folder and every folder below it, at any depth. Safe with loops in the data.
+fn folder_subtree(data: &VaultData, id: FolderId) -> HashSet<FolderId> {
+    let mut subtree = HashSet::from([id]);
+    let mut queue = vec![id];
+    while let Some(next) = queue.pop() {
+        for f in data.folders.iter().filter(|f| f.parent == Some(next)) {
+            if subtree.insert(f.id) {
+                queue.push(f.id);
+            }
+        }
+    }
+    subtree
+}
+
+/// What [`delete_folder_with_contents`] removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Deleted {
+    pub folders: usize,
+    pub sessions: usize,
+}
+
+/// Deletes a folder with everything in it: its subfolders and their sessions at any depth
+/// (decision 085, "Delete everything in it"). Keys stored in the vault stay. `None` if the
+/// folder did not exist.
+pub fn delete_folder_with_contents(data: &mut VaultData, id: FolderId) -> Option<Deleted> {
+    if !data.folders.iter().any(|f| f.id == id) {
+        return None;
+    }
+    let subtree = folder_subtree(data, id);
+    let (folders, sessions) = (data.folders.len(), data.sessions.len());
+    data.folders.retain(|f| !subtree.contains(&f.id));
+    data.sessions
+        .retain(|s| !s.folder.is_some_and(|f| subtree.contains(&f)));
+    Some(Deleted {
+        folders: folders - data.folders.len(),
+        sessions: sessions - data.sessions.len(),
+    })
 }
 
 /// How many sessions and subfolders sit directly in a folder (for the delete question).
@@ -735,6 +778,78 @@ mod tests {
         // Work into Web is fine now.
         move_node(&mut data, NodeId::Folder(work), Placement::Into(Some(web))).expect("move");
         assert_eq!(data.folders[1].parent, Some(web));
+    }
+
+    #[test]
+    fn deleting_a_folder_in_a_loop_never_parents_into_its_own_subtree() {
+        // A -> B -> C -> A: a loop that older or damaged data may hold.
+        let mut a = Folder::new("A", None);
+        let mut b = Folder::new("B", None);
+        let c = Folder::new("C", Some(b.id));
+        b.parent = Some(a.id);
+        a.parent = Some(c.id);
+        let (a_id, b_id, c_id) = (a.id, b.id, c.id);
+        let mut data = VaultData {
+            folders: vec![a, b, c],
+            sessions: vec![session("in-a", Some(a_id))],
+            ..Default::default()
+        };
+        assert!(delete_folder(&mut data, a_id));
+        // C (A's parent) is inside A's subtree, so A's contents go to the top level.
+        let b = data.folders.iter().find(|f| f.id == b_id).expect("B");
+        assert_eq!(b.parent, None);
+        let c = data.folders.iter().find(|f| f.id == c_id).expect("C");
+        assert_eq!(c.parent, Some(b_id));
+        assert_eq!(data.sessions[0].folder, None);
+        // No folder is its own parent.
+        assert!(data.folders.iter().all(|f| f.parent != Some(f.id)));
+    }
+
+    #[test]
+    fn deleting_a_folder_with_its_contents_removes_every_level() {
+        let mut data = sample();
+        let (work, web) = (data.folders[0].id, data.folders[1].id);
+        let deep = Folder::new("Deep", Some(web));
+        let deep_id = deep.id;
+        data.folders.push(deep);
+        data.sessions.push(session("deep-1", Some(deep_id)));
+        let keys = data.keys.len();
+        let sessions = data.sessions.len();
+        let deleted = delete_folder_with_contents(&mut data, work).expect("deleted");
+        assert_eq!(
+            deleted,
+            Deleted {
+                folders: 3,
+                sessions: 3
+            }
+        );
+        assert!(data.folders.is_empty());
+        assert_eq!(data.sessions.len(), sessions - 3);
+        assert!(data.sessions.iter().all(|s| s.folder.is_none()));
+        assert_eq!(data.keys.len(), keys, "stored keys stay");
+        assert_eq!(delete_folder_with_contents(&mut data, work), None);
+    }
+
+    #[test]
+    fn deleting_a_folder_with_its_contents_survives_a_loop() {
+        let mut a = Folder::new("A", None);
+        let b = Folder::new("B", Some(a.id));
+        a.parent = Some(b.id);
+        let other = Folder::new("Other", None);
+        let (a_id, b_id, other_id) = (a.id, b.id, other.id);
+        let mut data = VaultData {
+            folders: vec![a, b, other],
+            sessions: vec![
+                session("in-b", Some(b_id)),
+                session("elsewhere", Some(other_id)),
+            ],
+            ..Default::default()
+        };
+        let deleted = delete_folder_with_contents(&mut data, a_id).expect("deleted");
+        assert_eq!(deleted.folders, 2);
+        assert_eq!(deleted.sessions, 1);
+        assert_eq!(data.folders.len(), 1);
+        assert_eq!(data.sessions[0].name, "elsewhere");
     }
 
     #[test]

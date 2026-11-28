@@ -233,6 +233,15 @@ impl AuthContext<'_> {
     }
 }
 
+/// The limit for a round trip that includes an SSH agent signature: at least
+/// [`AGENT_SIGN_LIMIT`], because the agent may wait for the user's approval (decision 066).
+fn agent_limit(limit: Duration) -> Duration {
+    limit.max(AGENT_SIGN_LIMIT)
+}
+
+/// How long an SSH agent may take to sign, approval by the user included.
+pub(crate) const AGENT_SIGN_LIMIT: Duration = Duration::from_secs(120);
+
 /// Asks the user and waits; `None` when the reply was dropped or the app is gone.
 async fn ask<T>(
     events: &mpsc::UnboundedSender<Event>,
@@ -434,8 +443,10 @@ async fn agent_step<H: client::Handler>(
             None
         };
         tried.add("SSH agent keys");
+        // The agent may wait for the user's approval (Windows Hello, 1Password): this round
+        // trip gets a longer limit (decision 066).
         let signed = tokio::time::timeout(
-            ctx.limit,
+            agent_limit(ctx.limit),
             handle.authenticate_publickey_with(ctx.user, key, hash, &mut agent),
         )
         .await
@@ -585,12 +596,18 @@ async fn password_step<H: client::Handler>(
     mut saved: Option<SecretString>,
 ) -> Result<StepResult, CloseReason> {
     let mut last = StepResult::NotAttempted;
+    // True while the last wrong password was the saved one.
+    let mut saved_rejected = false;
     for attempt in 0..MAX_TRIES {
         let password = match saved.take() {
-            Some(p) => p,
+            Some(p) => {
+                saved_rejected = true;
+                p
+            }
             None => ask(ctx.events, |reply| Prompt::Password {
                 user: ctx.user.to_owned(),
                 retry: attempt > 0,
+                saved_rejected: std::mem::take(&mut saved_rejected),
                 reply,
             })
             .await
@@ -702,6 +719,18 @@ async fn kbd_step<H: client::Handler>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_signature_gets_at_least_two_minutes() {
+        assert_eq!(
+            agent_limit(Duration::from_secs(15)),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            agent_limit(Duration::from_secs(300)),
+            Duration::from_secs(300)
+        );
+    }
 
     fn kinds(steps: &VecDeque<Step>) -> Vec<&'static str> {
         steps

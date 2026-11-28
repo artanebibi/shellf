@@ -1,6 +1,7 @@
 //! Auto-reconnect (spec F2 "Keys", per session): when a connection drops unexpectedly,
 //! try again after 2, 5, 10, 30 and 60 seconds, then every 60 seconds until it works or
-//! the user stops it with Esc (decision 086).
+//! the user stops it with Esc (decision 086). Only a lost connection or an unreachable
+//! server is retried, never a close during the login (decision 066).
 
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,8 @@ pub enum EndKind {
     HostKey,
     /// The server could not be reached in time.
     Timeout,
+    /// The server stopped answering during the login or while opening the terminal.
+    LoginTimeout,
     /// The connection was lost.
     Network,
     Other,
@@ -31,6 +34,31 @@ impl EndKind {
         matches!(self, Self::Timeout | Self::Network)
     }
 }
+
+/// How far the attempt that closed got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    /// Before the login began (TCP connect, key exchange).
+    Connecting,
+    /// During the login, or while the terminal was being opened.
+    Authenticating,
+    /// The shell was running.
+    Connected,
+}
+
+/// Decision 066: retry only a connection that was up and got lost, or a server that could
+/// not be reached before the login began. A close while logging in is never retried, so
+/// a server that refuses logins (or answers "too many authentication failures") is not
+/// hammered.
+pub fn should_retry(reached: Reached, kind: EndKind) -> bool {
+    match reached {
+        Reached::Authenticating => false,
+        Reached::Connecting | Reached::Connected => kind.retries(),
+    }
+}
+
+/// A connection must stay up this long before the waits start again from 2 s.
+pub const STABLE_AFTER: Duration = Duration::from_secs(30);
 
 /// The wait before try number `attempt` (0 for the first).
 pub fn delay(attempt: usize) -> Duration {
@@ -48,11 +76,19 @@ pub struct Backoff {
     attempts: usize,
     /// When the next try starts, while one is waiting.
     due: Option<Instant>,
+    /// When the current connection came up.
+    up_since: Option<Instant>,
 }
 
 impl Backoff {
-    /// The connection dropped: plan the next try. Returns when it starts.
+    /// The connection dropped: plan the next try. Returns when it starts. A connection that
+    /// stayed up for [`STABLE_AFTER`] starts the waits again from the first one.
     pub fn schedule(&mut self, now: Instant) -> Instant {
+        if let Some(up) = self.up_since.take()
+            && now.saturating_duration_since(up) >= STABLE_AFTER
+        {
+            self.attempts = 0;
+        }
         let due = now + delay(self.attempts);
         self.due = Some(due);
         due
@@ -86,9 +122,20 @@ impl Backoff {
         self.due = None;
     }
 
-    /// The session connected: the next drop starts again at the first delay.
-    pub fn reset(&mut self) {
-        *self = Self::default();
+    /// The session connected at `now`. The waits start again from the first one only once
+    /// it stayed up for [`STABLE_AFTER`] (see [`Self::schedule`]).
+    pub fn connected(&mut self, now: Instant) {
+        self.due = None;
+        self.up_since = Some(now);
+    }
+
+    /// The connection ended without a retry (for example the shell exited).
+    pub fn ended(&mut self, now: Instant) {
+        if let Some(up) = self.up_since.take()
+            && now.saturating_duration_since(up) >= STABLE_AFTER
+        {
+            self.attempts = 0;
+        }
     }
 }
 
@@ -116,6 +163,7 @@ mod tests {
             EndKind::ByUser,
             EndKind::AuthFailed,
             EndKind::HostKey,
+            EndKind::LoginTimeout,
             EndKind::Other,
         ] {
             assert!(!kind.retries(), "{kind:?}");
@@ -140,8 +188,50 @@ mod tests {
         b.stop();
         assert!(!b.take_due(start + Duration::from_secs(60)));
         assert_eq!(b.seconds_left(start), None);
-        b.reset();
-        assert_eq!(b.schedule(start) - start, Duration::from_secs(2));
+        // A connection that stayed up 30 s starts again at 2 s.
+        b.connected(start);
+        assert_eq!(
+            b.schedule(start + STABLE_AFTER) - (start + STABLE_AFTER),
+            Duration::from_secs(2)
+        );
         assert!(banner(5).contains("5 s"));
+    }
+
+    #[test]
+    fn a_link_that_drops_right_after_login_keeps_backing_off() {
+        let start = Instant::now();
+        let mut b = Backoff::default();
+        let mut waits = Vec::new();
+        let mut now = start;
+        for _ in 0..4 {
+            let due = b.schedule(now);
+            waits.push((due - now).as_secs());
+            assert!(b.take_due(due));
+            // It connects, then drops after 3 s.
+            b.connected(due);
+            now = due + Duration::from_secs(3);
+        }
+        assert_eq!(waits, [2, 5, 10, 30]);
+    }
+
+    #[test]
+    fn only_lost_or_unreachable_connections_retry_never_a_login() {
+        use Reached::*;
+        assert!(should_retry(Connected, EndKind::Network));
+        assert!(should_retry(Connected, EndKind::Timeout));
+        assert!(should_retry(Connecting, EndKind::Network));
+        assert!(should_retry(Connecting, EndKind::Timeout));
+        for kind in [
+            EndKind::Network,
+            EndKind::Timeout,
+            EndKind::LoginTimeout,
+            EndKind::AuthFailed,
+            EndKind::Other,
+        ] {
+            assert!(!should_retry(Authenticating, kind), "{kind:?}");
+        }
+        assert!(!should_retry(Connected, EndKind::LoginTimeout));
+        assert!(!should_retry(Connected, EndKind::Exited));
+        assert!(!should_retry(Connecting, EndKind::HostKey));
     }
 }

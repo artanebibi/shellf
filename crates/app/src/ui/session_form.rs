@@ -14,8 +14,8 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, relative,
 };
 use shellf_core::{
-    Auth, ConnectionOptions, CursorStyle, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, Location,
-    Look, OnLogin, RgbColor, SecretString, Session, SessionId, StoredKey, VaultData,
+    Auth, ConnectionOptions, CursorStyle, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, Look,
+    OnLogin, RgbColor, SecretString, Session, SessionId, StoredKey, VaultData,
 };
 use zeroize::Zeroizing;
 
@@ -202,12 +202,14 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
         None => None,
     };
     let old_auth = index.map(|i| data.sessions[i].auth.clone());
-    let (old_password, old_passphrase, old_key) = match old_auth {
-        Some(Auth::Password { saved }) => (saved, None, None),
+    let (old_password, old_passphrase, old_key, old_use_agent) = match old_auth {
+        Some(Auth::Password { saved }) => (saved, None, None, false),
         Some(Auth::Key {
-            key, passphrase, ..
-        }) => (None, passphrase, Some(key)),
-        _ => (None, None, None),
+            key,
+            passphrase,
+            use_agent,
+        }) => (None, passphrase, Some(key), use_agent),
+        _ => (None, None, None, false),
     };
     let auth = match auth {
         AuthSpec::Auto => Auth::Auto,
@@ -235,21 +237,19 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
             };
             Auth::Key {
                 key,
-                use_agent: false,
+                // The form does not show this: an edit keeps it.
+                use_agent: old_use_agent,
                 passphrase: passphrase.resolve(old_passphrase),
             }
         }
         AuthSpec::FileKey { path, passphrase } => Auth::Key {
             key: KeyRef::File(path),
-            use_agent: false,
+            use_agent: old_use_agent,
             passphrase: passphrase.resolve(old_passphrase),
         },
     };
-    let mut location = Location::country(checked.country);
-    if let Some((name, geonames_id)) = city {
-        location.city = Some(name);
-        location.geonames_id = geonames_id;
-    }
+    let old_location = index.map(|i| data.sessions[i].location.clone());
+    let location = crate::logic::session_form::merge_location(old_location, checked.country, city);
     let session = match index {
         Some(i) => &mut data.sessions[i],
         None => {
@@ -416,9 +416,6 @@ impl SessionForm {
                 cx.notify();
             }),
         );
-        // The country list is built on first use; do that off the UI thread.
-        cx.background_spawn(async { shellf_geo::preload() })
-            .detach();
 
         let themes = services
             .themes
@@ -502,13 +499,17 @@ impl SessionForm {
         this
     }
 
-    /// Reads the folder list (and in edit mode the session, without its secrets).
+    /// Reads the folder list (and in edit mode the session, without its secrets). The
+    /// country and city lists are built off the UI thread too; the fields are filled only
+    /// once both are ready, so showing a country name never waits on the UI thread.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editing = self.editing;
         let read = self
             .services
             .read_vault(move |data| read_seed(data, editing), cx);
+        let geo = cx.background_spawn(async { shellf_geo::preload() });
         cx.spawn_in(window, async move |this, cx| {
+            geo.await;
             let Some(seed) = read.await else {
                 return;
             };
@@ -665,10 +666,7 @@ impl SessionForm {
                 .map_or_else(|| "key".to_string(), |n| n.to_string_lossy().into_owned());
             let read = cx
                 .background_spawn(async move {
-                    let bytes = Zeroizing::new(
-                        std::fs::read(&path)
-                            .map_err(|_| "That file could not be read.".to_string())?,
-                    );
+                    let bytes = crate::logic::session_form::read_key_file(&path)?;
                     let text = Zeroizing::new(
                         String::from_utf8(bytes.to_vec())
                             .map_err(|_| "This is not a private key file.".to_string())?,
@@ -728,7 +726,9 @@ impl SessionForm {
         if field.read(cx).is_empty() {
             SecretChange::Keep
         } else {
-            SecretChange::Set(field.update(cx, |f, cx| f.take_secret(cx)))
+            // A copy: the field keeps it until the save worked, so a failed save loses
+            // nothing.
+            SecretChange::Set(field.read(cx).copy_secret())
         }
     }
 
@@ -810,12 +810,13 @@ impl SessionForm {
                 let passphrase = Self::secret_change(&self.passphrase, self.save_passphrase, cx);
                 match self.key_from {
                     KeyFrom::Vault => AuthSpec::VaultKey {
-                        new_key: self.new_key.take().map(|k| StoredKey {
+                        // A copy: the chosen key stays until the save worked.
+                        new_key: self.new_key.as_ref().map(|k| StoredKey {
                             id: KeyId::new(),
-                            name: k.name,
+                            name: k.name.clone(),
                             kind: k.kind,
-                            private_key: k.private_key,
-                            public_key: k.public_key,
+                            private_key: k.private_key.clone(),
+                            public_key: k.public_key.clone(),
                         }),
                         passphrase,
                     },
@@ -875,6 +876,10 @@ impl SessionForm {
                 match result {
                     Ok(Ok(id)) => {
                         log::info!("a saved session was stored in the vault");
+                        // Now in the vault: the form's copies go.
+                        this.new_key = None;
+                        this.password.update(cx, |f, cx| f.clear(cx));
+                        this.passphrase.update(cx, |f, cx| f.clear(cx));
                         cx.emit(SessionFormEvent::Saved { id, connect });
                     }
                     Ok(Err(message)) | Err(message) => {

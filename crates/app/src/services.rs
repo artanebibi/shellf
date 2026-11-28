@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
@@ -67,10 +68,15 @@ pub struct Services {
     pub themes: RefCell<shellf_themes::ThemeRegistry>,
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
-    /// A master password change is running: vault edits wait in `pending_known_hosts`.
+    /// A master password change is running. Shared with the background tasks: every vault
+    /// edit checks it while it holds the vault, so no edit of the old vault is saved after
+    /// the new one (decision 057). Trusted host keys wait in `pending_known_hosts` meanwhile.
     /// Keys trusted while locked wait there too (in memory only) until the next unlock.
-    vault_busy: Cell<bool>,
+    vault_busy: Arc<AtomicBool>,
     pending_known_hosts: RefCell<Vec<KnownHost>>,
+    /// Passwords accepted with "Save in the vault" while a password change ran: kept in
+    /// memory only (zeroized on drop), saved after the change, wiped on lock.
+    pending_logins: RefCell<Vec<(shellf_core::SessionId, shellf_core::SecretString)>>,
 }
 
 impl Services {
@@ -110,8 +116,9 @@ impl Services {
             vault_changed,
             themes: RefCell::new(shellf_themes::ThemeRegistry::builtin()),
             unlocked: Cell::new(None),
-            vault_busy: Cell::new(false),
+            vault_busy: Arc::new(AtomicBool::new(false)),
             pending_known_hosts: RefCell::new(Vec::new()),
+            pending_logins: RefCell::new(Vec::new()),
         });
         services.clone().start_pump(ui_rx, cx);
         crate::ui::theme::set(&services.window_theme());
@@ -198,6 +205,8 @@ impl Services {
     /// "Disconnect SSH sessions when shellf locks" every session is closed.
     pub fn on_lock(&self, cx: &mut App) {
         self.unlocked.set(None);
+        // Wiped (zeroized) now: they may only wait in memory while unlocked.
+        self.pending_logins.borrow_mut().clear();
         let disconnect = self.settings.borrow().disconnect_on_lock;
         self.sessions.borrow_mut().lock(disconnect);
         self.notify_sessions(cx);
@@ -234,18 +243,15 @@ impl Services {
         let Some(generation) = self.unlocked.get() else {
             return Task::ready(Err("The vault is locked.".to_string()));
         };
-        if self.vault_busy.get() {
-            return Task::ready(Err(
-                "Wait until the master password change is finished, then try again.".to_string(),
-            ));
+        if self.is_vault_busy() {
+            return Task::ready(Err(EditFailure::Busy.into_message()));
         }
         let task = self.edit_vault_at(generation, edit, cx);
-        cx.spawn(async move |_| {
-            task.await.map_err(|failure| match failure {
-                EditFailure::Locked => "The vault is locked.".to_string(),
-                EditFailure::Failed(message) => message,
-            })
-        })
+        cx.spawn(async move |_| task.await.map_err(EditFailure::into_message))
+    }
+
+    fn is_vault_busy(&self) -> bool {
+        self.vault_busy.load(Ordering::SeqCst)
     }
 
     fn edit_vault_at<R: Send + 'static>(
@@ -257,22 +263,30 @@ impl Services {
         let services = self.clone();
         let slot = self.vault.clone();
         let writer = self.writer.clone();
+        let busy = self.vault_busy.clone();
         cx.spawn(async move |cx| {
             let queued = cx
                 .background_spawn(async move {
                     slot.with(generation, |v| {
+                        // Checked while the vault is held: a password change that started
+                        // before this point gets nothing from this edit (decision 057).
+                        if busy.load(Ordering::SeqCst) {
+                            return Err(EditFailure::Busy);
+                        }
                         let out = edit(v.data_mut());
-                        v.seal().map(|sealed| {
-                            let done =
-                                writer.save(sealed, shellf_vault::BackupPolicy::KeepPrevious);
-                            (out, done)
-                        })
+                        v.seal()
+                            .map(|sealed| {
+                                let done =
+                                    writer.save(sealed, shellf_vault::BackupPolicy::KeepPrevious);
+                                (out, done)
+                            })
+                            .map_err(|err| EditFailure::Failed(crate::ui::plain_vault_error(&err)))
                     })
                 })
                 .await;
             let result = match queued {
                 None => Err(EditFailure::Locked),
-                Some(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
+                Some(Err(failure)) => Err(failure),
                 Some(Ok((out, done))) => match done.await {
                     Ok(Ok(())) => Ok(out),
                     Ok(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
@@ -360,10 +374,14 @@ impl Services {
                             .mark_closed(id, "This saved session (or its stored key) was deleted.");
                     }
                     Some(Some(fresh)) => {
-                        services
-                            .sessions
-                            .borrow_mut()
-                            .start(id, known_hosts, Some(fresh))
+                        // The saved session's look may have changed since the tab opened:
+                        // palette, cursor, scrollback and font size follow it.
+                        let config = services.term_config_for(Some(&fresh.0.look));
+                        let mut sessions = services.sessions.borrow_mut();
+                        if let Some(session) = sessions.get(id) {
+                            session.terminal.set_config(config);
+                        }
+                        sessions.start(id, known_hosts, Some(fresh));
                     }
                     None => services.sessions.borrow_mut().start(id, known_hosts, None),
                 }
@@ -381,8 +399,25 @@ impl Services {
         password: shellf_core::SecretString,
         cx: &mut App,
     ) {
-        let task = self.edit_vault(
+        let Some(generation) = self.unlocked.get() else {
+            // Wiped: a password is never kept while locked.
+            log::info!("login not saved: the vault is locked");
+            return;
+        };
+        if self.is_vault_busy() {
+            log::info!("login kept in memory until the master password change is finished");
+            self.pending_logins.borrow_mut().push((saved, password));
+            return;
+        }
+        // The edit takes the password out of this cell; if it never runs, it is still here.
+        let cell = Arc::new(std::sync::Mutex::new(Some(password)));
+        let in_edit = cell.clone();
+        let task = self.edit_vault_at(
+            generation,
             move |data| {
+                let Some(password) = in_edit.lock().ok().and_then(|mut p| p.take()) else {
+                    return false;
+                };
                 let session = data.sessions.iter_mut().find(|s| s.id == saved);
                 match session.map(|s| &mut s.auth) {
                     Some(shellf_core::Auth::Password { saved: slot }) => {
@@ -396,6 +431,17 @@ impl Services {
         );
         let services = self.clone();
         cx.spawn(async move |cx| match task.await {
+            Err(EditFailure::Busy) => {
+                let password = cell.lock().ok().and_then(|mut p| p.take());
+                if let Some(password) = password {
+                    log::info!("login kept in memory until the master password change is finished");
+                    let _ = cx.update(|_| {
+                        if services.unlocked.get().is_some() {
+                            services.pending_logins.borrow_mut().push((saved, password));
+                        }
+                    });
+                }
+            }
             Ok(true) => {
                 log::info!("a login password was saved in the vault");
                 let _ = cx.update(|cx| {
@@ -404,9 +450,17 @@ impl Services {
                 });
             }
             Ok(false) => log::info!("login not saved: the saved session changed meanwhile"),
-            Err(err) => log::warn!("could not save the login: {err}"),
+            Err(failure) => log::warn!("could not save the login: {}", failure.into_message()),
         })
         .detach();
+    }
+
+    /// Saves the logins accepted while a master password change ran.
+    fn flush_pending_logins(self: &Rc<Self>, cx: &mut App) {
+        let pending = std::mem::take(&mut *self.pending_logins.borrow_mut());
+        for (saved, password) in pending {
+            self.save_login(saved, password, cx);
+        }
     }
 
     /// Answers a key passphrase question with the passphrase saved in the vault, read and
@@ -480,7 +534,7 @@ impl Services {
     /// while a password change runs, they wait in memory only (never on disk) and are saved
     /// by [`Self::flush_pending_known_hosts`] after the next unlock or the change.
     fn save_known_hosts(self: &Rc<Self>, trusted: Vec<KnownHost>, cx: &mut App) {
-        let generation = self.unlocked.get().filter(|_| !self.vault_busy.get());
+        let generation = self.unlocked.get().filter(|_| !self.is_vault_busy());
         let Some(generation) = generation else {
             log::info!(
                 "{} trusted host key(s) kept in memory until the vault can be saved",
@@ -497,9 +551,10 @@ impl Services {
         );
         let services = self.clone();
         cx.spawn(async move |_| {
-            if let Err(EditFailure::Locked) = task.await {
-                // Locked while saving: keep them for the next unlock.
-                log::info!("trusted host key(s) kept in memory until the next unlock");
+            if let Err(EditFailure::Locked | EditFailure::Busy) = task.await {
+                // Locked, or a password change started: keep them for the next unlock or
+                // the end of the change.
+                log::info!("trusted host key(s) kept in memory until the vault can be saved");
                 services.pending_known_hosts.borrow_mut().extend(retry);
             }
         })
@@ -527,10 +582,8 @@ impl Services {
         let Some(generation) = self.unlocked.get() else {
             return Task::ready(Err("The vault is locked.".to_string()));
         };
-        if self.vault_busy.get() {
-            return Task::ready(Err(
-                "Wait until the master password change is finished, then try again.".to_string(),
-            ));
+        if self.is_vault_busy() {
+            return Task::ready(Err(EditFailure::Busy.into_message()));
         }
         let task = self.edit_known_hosts(
             generation,
@@ -544,12 +597,7 @@ impl Services {
             },
             cx,
         );
-        cx.spawn(async move |_| {
-            task.await.map_err(|failure| match failure {
-                EditFailure::Locked => "The vault is locked.".to_string(),
-                EditFailure::Failed(message) => message,
-            })
-        })
+        cx.spawn(async move |_| task.await.map_err(EditFailure::into_message))
     }
 
     /// Changes the known hosts list, seals in the background and saves (`KeepPrevious`).
@@ -566,6 +614,9 @@ impl Services {
                 Ok(()) => log::info!("known hosts saved"),
                 Err(EditFailure::Locked) => {
                     log::info!("known hosts not saved: the vault is locked")
+                }
+                Err(EditFailure::Busy) => {
+                    log::info!("known hosts not saved yet: the master password is changing")
                 }
                 Err(EditFailure::Failed(err)) => {
                     log::error!("could not save the known hosts: {err}")
@@ -654,12 +705,27 @@ impl Services {
     }
 }
 
-/// Why a known-hosts edit was not saved.
+/// Why a vault edit was not saved.
 enum EditFailure {
     /// The vault was locked (or replaced) before the edit could be sealed.
     Locked,
+    /// A master password change is running; nothing was changed.
+    Busy,
     /// Plain words for the screen.
     Failed(String),
+}
+
+impl EditFailure {
+    /// Plain words for the screen.
+    fn into_message(self) -> String {
+        match self {
+            Self::Locked => "The vault is locked.".to_string(),
+            Self::Busy => {
+                "Wait until the master password change is finished, then try again.".to_string()
+            }
+            Self::Failed(message) => message,
+        }
+    }
 }
 
 /// How a master password change ended.
@@ -697,14 +763,19 @@ impl Services {
     ) -> PasswordChange {
         // Other vault edits (trusted host keys) wait until the new vault is in place, so no
         // save of the old vault can land after the new one (M0 review re-check N-C).
-        self.vault_busy.set(true);
+        // Set before the change reads the vault; edits check it while they hold the vault.
+        self.vault_busy.store(true, Ordering::SeqCst);
         let result = self
             .clone()
             .change_master_password_inner(generation, current, new, cx)
             .await;
-        self.vault_busy.set(false);
+        // Cleared after the swap (or the failure).
+        self.vault_busy.store(false, Ordering::SeqCst);
         let services = self.clone();
-        let _ = cx.update(|cx| services.flush_pending_known_hosts(cx));
+        let _ = cx.update(|cx| {
+            services.flush_pending_known_hosts(cx);
+            services.flush_pending_logins(cx);
+        });
         result
     }
 

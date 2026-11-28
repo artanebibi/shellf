@@ -149,7 +149,8 @@ impl PlacePicker {
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.field.read(cx).text().trim().to_string();
         let was_selected = self.selected.take().is_some();
-        self.results = if query.is_empty() {
+        // Never build the lists on the UI thread: the form loads them in the background.
+        self.results = if query.is_empty() || !shellf_geo::is_loaded() {
             Vec::new()
         } else {
             match self.kind {
