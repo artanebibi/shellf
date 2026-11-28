@@ -176,6 +176,8 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-100 | Status checks switched on per folder or globally (today per session) | `crates/core/src/model.rs` | M5 follow-up (decision 130) |
 | P-101 | Status dot on tabs (today: sidebar, status bar, map) | `crates/app/src/ui/workspace.rs` | M5 follow-up (decision 130) |
 | P-102 | Optional Windows notification when a machine goes offline or comes back (spec F14) | `crates/app/src/status.rs` | M5 follow-up (decision 130) |
+| P-103 | Session form: place a custom city by clicking on the map (spec F13) | `crates/app/src/ui/map_view.rs` | M5 follow-up (decision 131) |
+| P-104 | Map: mask IPs in screen-share mode (spec F9, F13) once that mode exists | `crates/app/src/ui/map_view.rs` | with screen-share mode (decision 131) |
 
 ## Measurements
 

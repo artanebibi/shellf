@@ -26,7 +26,7 @@ use super::widgets::{ButtonKind, button, error_text, tooltip};
 use crate::actions::{
     CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusQuickConnect,
     NewSession, NextTab, OpenThemePicker, PrevTab, SplitDown, SplitRight, ToggleFilePanel,
-    ToggleMultiExec, ToggleSidebar,
+    ToggleMap, ToggleMultiExec, ToggleSidebar,
 };
 use crate::logic::format::auto_lock_status;
 use crate::logic::multiexec::label as multiexec_label;
@@ -36,8 +36,6 @@ use crate::logic::slot::Generation;
 use crate::logic::tabs::{status_line, tab_count};
 use crate::services::Services;
 use crate::sessions::{AuthChoice, Place, SessionId, Target};
-
-const LATER: &str = "Coming in a later version";
 
 /// The workspace asks the root view to lock.
 pub struct LockRequested;
@@ -71,6 +69,8 @@ pub struct WorkspaceView {
     /// The theme picker (Ctrl+Shift+T), floating over the top right while open.
     theme_picker: Option<Entity<ThemePicker>>,
     _theme_picker_subscription: Option<Subscription>,
+    /// The machine map (spec F13), replacing the terminal area while open.
+    map: Option<(Entity<super::map_view::MapView>, Subscription)>,
 }
 
 impl EventEmitter<LockRequested> for WorkspaceView {}
@@ -187,6 +187,7 @@ impl WorkspaceView {
             save_offer: None,
             prompt: None,
             _subscriptions: subscriptions,
+            map: None,
             _overlay_subscription: None,
             theme_picker: None,
             _theme_picker_subscription: None,
@@ -211,6 +212,49 @@ impl WorkspaceView {
     }
 
     /// Keyboard focus to the focused pane (if any).
+    fn toggle_map(&mut self, _: &ToggleMap, window: &mut Window, cx: &mut Context<Self>) {
+        if self.map.is_some() {
+            self.close_map(window, cx);
+            return;
+        }
+        if !self.services.is_unlocked() {
+            return;
+        }
+        let services = self.services.clone();
+        let map = cx.new(|cx| super::map_view::MapView::new(services, window, cx));
+        let subscription = cx.subscribe_in(
+            &map,
+            window,
+            |this, _, event: &super::map_view::MapEvent, window, cx| {
+                use super::map_view::MapEvent;
+                match event {
+                    MapEvent::Close => this.close_map(window, cx),
+                    MapEvent::Open(id) => {
+                        this.close_map(window, cx);
+                        this.services.open_saved(*id, cx);
+                    }
+                    MapEvent::OpenFiles(id) => {
+                        this.close_map(window, cx);
+                        this.show_files = true;
+                        this.services.open_saved(*id, cx);
+                    }
+                    MapEvent::Edit(id) => this.open_form(FormStart::Edit(*id), window, cx),
+                }
+            },
+        );
+        self.map = Some((map, subscription));
+        cx.notify();
+    }
+
+    /// Closes the map; its copied machine data is wiped.
+    fn close_map(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((map, _)) = self.map.take() {
+            map.update(cx, |m, cx| m.wipe(cx));
+            self.focus_terminal(window, cx);
+            cx.notify();
+        }
+    }
+
     fn focus_terminal(&self, window: &mut Window, cx: &mut gpui::App) {
         self.panes.update(cx, |p, cx| p.focus_current(window, cx));
     }
@@ -554,9 +598,6 @@ impl WorkspaceView {
                 sessions.multiexec_count(),
             )
         };
-        let later = |id: &'static str, label: &'static str| {
-            button(id, label, ButtonKind::Normal, false, |_, _, _| {}).tooltip(tooltip(LATER))
-        };
         div()
             .flex()
             .flex_none()
@@ -626,7 +667,22 @@ impl WorkspaceView {
                         )
                         .tooltip(tooltip("Local, remote and SOCKS tunnels")),
                     )
-                    .child(later("tb-map", "Map"))
+                    .child(
+                        button(
+                            "tb-map",
+                            if self.map.is_some() {
+                                "Terminals"
+                            } else {
+                                "Map"
+                            },
+                            ButtonKind::Normal,
+                            true,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_map(&ToggleMap, window, cx)
+                            }),
+                        )
+                        .tooltip(tooltip("Machine map (Ctrl+Shift+G)")),
+                    )
                     .child(div().w(px(10.)))
                     .child(
                         button(
@@ -995,16 +1051,20 @@ impl Render for WorkspaceView {
             .flex_1()
             .min_h(px(0.))
             .when(self.show_sidebar, |d| d.child(self.sidebar.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(self.render_tab_bar(cx))
-                    .child(self.render_terminal_area(cx)),
-            )
-            .when(self.show_files, |d| d.child(self.file_panel.clone()));
+            .map(|d| match &self.map {
+                Some((map, _)) => d.child(map.clone()),
+                None => d
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(self.render_tab_bar(cx))
+                            .child(self.render_terminal_area(cx)),
+                    )
+                    .when(self.show_files, |d| d.child(self.file_panel.clone())),
+            });
 
         let overlay = |id: &'static str, child: gpui::AnyElement| {
             div()
@@ -1041,6 +1101,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::focus_quick_connect))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::theme_picker_action))
+            .on_action(cx.listener(Self::toggle_map))
             .on_drop(cx.listener(Self::drop_files))
             .bg(theme::bg())
             .text_color(theme::text())

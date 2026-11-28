@@ -11,6 +11,7 @@ pub mod icons;
 pub mod keymap;
 pub mod known_hosts;
 pub mod logfile;
+pub mod map;
 pub mod multiexec;
 pub mod panes;
 pub mod paste;

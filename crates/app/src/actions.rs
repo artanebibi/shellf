@@ -43,8 +43,11 @@ actions!(
         CloseOverlay,
         /// Open the theme picker (Ctrl+Shift+T).
         OpenThemePicker,
+        ToggleMap,
     ]
 );
+
+actions!(map, [CloseMap, MapZoomIn, MapZoomOut]);
 
 actions!(
     sidebar,
@@ -106,6 +109,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-up", FocusPaneUp, Some("Workspace")),
         KeyBinding::new("ctrl-shift-down", FocusPaneDown, Some("Workspace")),
         KeyBinding::new("ctrl-shift-t", OpenThemePicker, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-g", ToggleMap, Some("Workspace")),
+        KeyBinding::new("escape", CloseMap, Some("MapView")),
+        KeyBinding::new("+", MapZoomIn, Some("MapCanvas")),
+        KeyBinding::new("=", MapZoomIn, Some("MapCanvas")),
+        KeyBinding::new("shift-=", MapZoomIn, Some("MapCanvas")),
+        KeyBinding::new("-", MapZoomOut, Some("MapCanvas")),
         KeyBinding::new("escape", CloseOverlay, Some("Overlay")),
         KeyBinding::new("up", SelectUp, Some("Sidebar")),
         KeyBinding::new("down", SelectDown, Some("Sidebar")),

@@ -185,6 +185,11 @@ impl StatusService {
             .unwrap_or(State::NotChecked)
     }
 
+    /// Every known state, for the map.
+    pub fn states(&self) -> HashMap<SessionId, State> {
+        self.states.borrow().clone()
+    }
+
     /// The status bar text ("42 online · 3 offline"), or `None` when nothing is checked.
     pub fn summary(&self) -> Option<String> {
         Summary::of(self.states.borrow().values()).text()
