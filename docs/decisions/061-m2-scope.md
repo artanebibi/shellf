@@ -1,0 +1,5 @@
+# 061: What M2 builds of F1 and F2
+
+- **Context:** the spec's session form (F2) has Advanced sections for features that arrive in later milestones (jump hosts and proxies, file panel: M4; macros: M6; highlight sets: M3; status checks: M5), and F1's "Open in split" and "open a folder as tiled panes" need split view (M3).
+- **Decision:** M2 builds the Basic fields and the Advanced sections whose features work now: Auth, Connection (connect timeout, keepalive, compression, older algorithms), On login (command, stay open, environment variables), Look (theme, tab border colour, font size, cursor, scrollback) and Keys (Backspace, right-click paste, auto-reconnect). The other fields appear with their milestone. "Open in split" and "Open as tiled panes" arrive with split view in M3; P-007 (link target on hover) moves to M3 with the terminal view work there.
+- **Why:** a form that shows settings which do nothing yet is confusing (spec "UX": clear beats complete). The data model grows one section at a time with serde defaults, so older vaults keep opening.

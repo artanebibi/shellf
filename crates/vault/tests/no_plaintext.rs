@@ -21,6 +21,12 @@ fn session(name: &str, host: &str, user: &str, city: &str, auth: Auth) -> Sessio
         host: host.into(),
         port: 22,
         user: user.into(),
+        icon: None,
+        color: None,
+        connection: Default::default(),
+        on_login: Default::default(),
+        look: Default::default(),
+        keys: Default::default(),
         tags: vec!["zanzibar-tag".into()],
         location: Location {
             country: CountryCode::parse("IS").expect("valid"),
@@ -38,6 +44,9 @@ fn data() -> VaultData {
         id: FolderId::new(),
         name: "Hyperion-Racks".into(),
         parent: None,
+        theme: None,
+        tab_color: None,
+        collapsed: false,
     };
     let mut first = session(
         "orchid-gateway",
@@ -61,6 +70,7 @@ fn data() -> VaultData {
                 Auth::Key {
                     key: KeyRef::Vault(key_id),
                     use_agent: false,
+                    passphrase: None,
                 },
             ),
             session(

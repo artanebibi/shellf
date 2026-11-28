@@ -437,6 +437,8 @@ impl SessionManager {
             known_hosts,
             timeouts: Timeouts::default(),
             allow_legacy: target.allow_legacy,
+            compression: false,
+            on_login: shellf_ssh::LoginActions::default(),
         };
         let sink = Arc::new(Sink {
             terminal: session.terminal.clone(),

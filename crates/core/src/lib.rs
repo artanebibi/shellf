@@ -10,8 +10,9 @@ pub mod secret;
 pub mod settings;
 
 pub use model::{
-    Auth, Coordinates, CountryCode, Folder, FolderId, KeyId, KeyKind, KeyRef, KnownHost, Location,
-    ModelError, SCHEMA_VERSION, Session, SessionId, StoredKey, VaultData,
+    Auth, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar, Folder, FolderId,
+    KeyId, KeyKind, KeyOptions, KeyRef, KnownHost, Location, Look, ModelError, OnLogin, RgbColor,
+    SCHEMA_VERSION, Session, SessionId, StoredKey, VaultData,
 };
 pub use secret::{Secret, SecretString};
 

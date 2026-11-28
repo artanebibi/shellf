@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/core", "crates/ssh", "crates/term", "crates/vault", "crates/win"]
+members = [
+    "crates/app",
+    "crates/core",
+    "crates/geo",
+    "crates/ssh",
+    "crates/term",
+    "crates/themes",
+    "crates/vault",
+    "crates/win",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,8 +22,10 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # Our own crates.
 shellf-core = { path = "crates/core" }
+shellf-geo = { path = "crates/geo" }
 shellf-ssh = { path = "crates/ssh" }
 shellf-term = { path = "crates/term" }
+shellf-themes = { path = "crates/themes" }
 shellf-vault = { path = "crates/vault" }
 shellf-win = { path = "crates/win" }
 

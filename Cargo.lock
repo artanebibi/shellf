@@ -5102,8 +5102,10 @@ dependencies = [
  "gpui",
  "log",
  "shellf-core",
+ "shellf-geo",
  "shellf-ssh",
  "shellf-term",
+ "shellf-themes",
  "shellf-vault",
  "shellf-win",
  "tokio",
@@ -5121,6 +5123,13 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "shellf-geo"
+version = "0.1.0"
+dependencies = [
+ "shellf-core",
 ]
 
 [[package]]
@@ -5145,6 +5154,13 @@ dependencies = [
  "alacritty_terminal",
  "log",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "shellf-themes"
+version = "0.1.0"
+dependencies = [
+ "shellf-core",
 ]
 
 [[package]]

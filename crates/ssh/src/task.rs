@@ -308,6 +308,9 @@ async fn session_inner(
         known_hosts,
         timeouts,
         allow_legacy,
+        // TODO(P-008): the ssh worker turns these on in M2 (compression, env, command).
+        compression: _,
+        on_login: _,
     } = params;
 
     let config = Arc::new(client::Config {

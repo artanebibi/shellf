@@ -3,7 +3,36 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M1 First SSH session
+## Current milestone: M2 Sessions and themes
+
+**Started 28 Nov 2026.** Roadmap: sidebar tree, search, quick connect (F1); session form with
+Basic and Advanced, including country and city (F2); themes (F11). Scope: decision 061.
+
+### Plan
+
+| # | Task | Crate / files | Owner | Status |
+| --- | --- | --- | --- | --- |
+| M2.1 | Contracts: core model (folder theme and tab colour, session icon, colour and Advanced options, `Auth::Auto`, saved key passphrase), settings (appearance, sidebar), `themes` and `geo` skeletons, SSH login options, `Services::read_vault` / `edit_vault`, decisions 061–063 | root, `crates/core`, `crates/app` | lead | done |
+| M2.2 | Countries and cities: `xtask geo` turns GeoNames files into compact data in `assets/geo/`; `shellf-geo` search API; licence notes and About credit | `xtask`, `crates/geo`, `assets/geo`, `scripts/` | geo worker | started |
+| M2.3 | SSH: compression, environment variables, command on login, stay open, time limit for the login phase (P-005, P-008); integration tests | `crates/ssh` | ssh worker | started |
+| M2.4 | Themes: built-ins, import and export (Windows Terminal, iTerm2, base16), contrast check, theme files, picker with live preview, editor, window colours follow the terminal theme, per-folder and per-session theme and tab border | `crates/themes`, `assets/themes`, theme UI in `crates/app` | themes worker | started |
+| M2.5 | Sessions: sidebar tree with nested folders, drag and drop, icons and colours, live search, right-click menus, session form (Basic and Advanced, country and city), saved logins, save from quick connect, open on double-click or Enter, auto-reconnect, per-session terminal options | `crates/app` | sessions worker | started |
+| M2.6 | Integration, fresh combined milestone and security review, check suite, test exe, owner test list | all | lead, reviewer | |
+
+### Acceptance criteria (Roadmap "Done when")
+
+- [ ] 200 sessions load instantly and survive a restart
+- [ ] A new session needs only host, user and country
+- [ ] A Windows Terminal scheme imports and previews live
+- [ ] A per-folder theme works
+
+Owner wishes (28 Nov 2026), part of M2:
+
+- [ ] The sidebar works like a file system: folders inside folders (spec F1).
+- [ ] A saved session can keep its login (password or key passphrase), only inside the encrypted
+  vault; opening it logs in straight away with no prompt (decisions 062, 063).
+
+## Previous milestone: M1 First SSH session (waiting for the owner's Windows test)
 
 **Started 27 Nov 2026; built, reviewed and fixed 28 Nov 2026.** Everything checkable on the
 Linux dev box passes (310 tests, 22 of them against a real OpenSSH server). Waiting for the
@@ -30,7 +59,7 @@ on hover (same as Ctrl+Shift+W).
 - [x] Integration tests pass against a real OpenSSH server (25 tests incl. 22 server logins, `crates/ssh/tests/openssh.rs`; CI job `ssh-integration`)
 - [ ] Password, key, agent and keyboard-interactive auth; PTY; terminal view (F3); resize; host-key prompt with known hosts in the vault (all tested here except the Windows agent pipe, Pageant and the UI; owner tests 1–3, 5–9, 11–13)
 
-## Previous milestone: M0 Foundation and vault (waiting for the owner's Windows test)
+## Earlier milestone: M0 Foundation and vault (waiting for the owner's Windows test)
 
 **Status:** built, reviewed and fixed. Everything that can be checked on the Linux dev box
 passes. A ready-to-run test `shellf.exe` is made on Linux (decisions 039–041: run-time
@@ -93,7 +122,8 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
 | P-005 | Time limit for the login phase too (today the connect timeout covers TCP and key exchange; a server that stalls during login leaves the tab in "Authenticating" until closed) | `crates/ssh/src/task.rs` | M2 |
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |
-| P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M2 |
+| P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M3 (decision 061) |
+| P-008 | Connection compression and the "On login" actions (environment variables, command, stay open) are in the connect contract but not sent to the server yet | `crates/ssh/src/task.rs` | M2 (ssh worker) |
 | P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 
 ## Measurements
@@ -108,14 +138,6 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 | GPU memory, 30 open tabs | < 150 MB | not yet | Owner; `shellf.exe --stress-tabs 30` (real terminal renderer since M1) |
 | Output throughput (parser) | ≥ 100 MB/s | 80–100 MB/s on the Linux dev box (release, shared CPU) | Bound by alacritty itself; measure on the owner's laptop |
 | SSH throughput (100 MB through a session) | (none) | 68–99 MB/s on the Linux dev box | Same as OpenSSH's own client here |
-
-## Owner wishes for M2 (28 Nov 2026)
-
-- The saved-session sidebar works like a file system: nested folders to group sessions (spec F1).
-- A saved session can keep its login (password or key passphrase), stored only inside the
-  encrypted vault (hard rule 5). Opening it then logs in straight away, with no prompt.
-- Opening: the spec says double-click (or Enter) opens a saved session and a single click selects
-  it. Decide in M2 whether a single click should open it too (the owner said "when I click").
 
 ## Later milestones
 

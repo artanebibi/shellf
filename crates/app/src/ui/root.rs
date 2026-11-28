@@ -194,7 +194,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         // Sessions take input again, and trusted host keys can be saved (decision 044).
-        self.services.on_unlock(generation);
+        self.services.on_unlock(generation, cx);
         // Host keys trusted while locked are saved now (they were kept in memory only).
         self.services.flush_pending_known_hosts(cx);
         let services = self.services.clone();

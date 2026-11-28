@@ -21,6 +21,6 @@ mod task;
 
 pub use known_hosts::{HostKeyCheck, check_host_key, fingerprint_sha256};
 pub use session::{
-    AuthPlan, CloseReason, ConnectParams, Event, KbdPrompt, KeySource, OutputSink, Prompt, PtySize,
-    SessionHandle, Status, Timeouts, start,
+    AuthPlan, CloseReason, ConnectParams, Event, KbdPrompt, KeySource, LoginActions, OutputSink,
+    Prompt, PtySize, SessionHandle, Status, Timeouts, start,
 };

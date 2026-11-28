@@ -11,15 +11,19 @@ use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Entity, Task};
-use shellf_core::KnownHost;
 use shellf_core::paths::DataDir;
 use shellf_core::settings::Settings;
+use shellf_core::{KnownHost, VaultData};
 use shellf_vault::{UnlockGuard, UnlockedVault, VaultStore, VaultWriter};
 
 use crate::logic::gate::AttemptGate;
 use crate::logic::sequencer::Sequencer;
 use crate::logic::slot::{Generation, Slot};
 use crate::sessions::{SessionId, SessionManager, Target, UiMsg};
+
+/// Views observe this entity; it is notified after every saved vault edit, after unlock and
+/// on lock, so views that show vault data (the sidebar) re-read or wipe it. Carries no data.
+pub struct VaultChanged;
 
 /// Views observe this entity; it is notified whenever any session changed (new output,
 /// status, prompts). Carries no data.
@@ -29,8 +33,9 @@ pub struct SessionsChanged;
 pub struct Services {
     pub data_dir: DataDir,
     pub store: VaultStore,
-    /// The single vault writer thread (threading rule 6).
-    pub writer: VaultWriter,
+    /// The single vault writer thread (threading rule 6). Shared with background tasks so
+    /// [`Services::edit_vault`] can queue a save while it still holds the vault.
+    pub writer: Arc<VaultWriter>,
     /// The one place the unlocked vault lives.
     pub vault: Arc<Slot<UnlockedVault>>,
     /// A vault with a new master password while it is being saved (M0 review N-A): kept
@@ -56,6 +61,14 @@ pub struct Services {
     pub sessions: RefCell<SessionManager>,
     /// Notified when sessions change.
     pub sessions_changed: Entity<SessionsChanged>,
+    /// Notified when the vault's contents change (see [`VaultChanged`]).
+    pub vault_changed: Entity<VaultChanged>,
+    /// Built-in and user themes (spec F11). No machine data, so it survives locks.
+    #[expect(
+        dead_code,
+        reason = "contract for the M2 theme worker, who removes this"
+    )]
+    pub themes: RefCell<shellf_themes::ThemeRegistry>,
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
     /// A master password change is running: vault edits wait in `pending_known_hosts`.
@@ -72,7 +85,7 @@ impl Services {
         stress_tabs: Option<usize>,
         cx: &mut App,
     ) -> anyhow::Result<Rc<Self>> {
-        let writer = VaultWriter::spawn(store.clone());
+        let writer = Arc::new(VaultWriter::spawn(store.clone()));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("shellf-ssh")
@@ -81,6 +94,7 @@ impl Services {
         let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
         let sessions = RefCell::new(SessionManager::new(runtime.handle().clone(), ui_tx));
         let sessions_changed = cx.new(|_| SessionsChanged);
+        let vault_changed = cx.new(|_| VaultChanged);
         let services = Rc::new(Self {
             data_dir,
             store,
@@ -97,6 +111,8 @@ impl Services {
             _runtime: runtime,
             sessions,
             sessions_changed,
+            vault_changed,
+            themes: RefCell::new(shellf_themes::ThemeRegistry::builtin()),
             unlocked: Cell::new(None),
             vault_busy: Cell::new(false),
             pending_known_hosts: RefCell::new(Vec::new()),
@@ -153,10 +169,25 @@ impl Services {
         }
     }
 
+    /// Tells the views that the vault's contents changed (or it locked or unlocked).
+    pub fn notify_vault(&self, cx: &mut App) {
+        self.vault_changed.update(cx, |_, cx| cx.notify());
+    }
+
+    /// True while the vault is unlocked.
+    #[expect(
+        dead_code,
+        reason = "contract for the M2 sidebar worker, who removes this"
+    )]
+    pub fn is_unlocked(&self) -> bool {
+        self.unlocked.get().is_some()
+    }
+
     /// The vault was unlocked (generation `generation`): sessions take input again.
-    pub fn on_unlock(&self, generation: Generation) {
+    pub fn on_unlock(&self, generation: Generation, cx: &mut App) {
         self.unlocked.set(Some(generation));
         self.sessions.borrow_mut().unlock();
+        self.notify_vault(cx);
     }
 
     /// The app locks: no input reaches sessions, open prompts are cancelled, and with
@@ -166,13 +197,93 @@ impl Services {
         let disconnect = self.settings.borrow().disconnect_on_lock;
         self.sessions.borrow_mut().lock(disconnect);
         self.notify_sessions(cx);
+        self.notify_vault(cx);
     }
 
     /// A copy of the vault's known hosts, read on a background thread.
     pub fn known_hosts(&self, cx: &App) -> Task<Option<Vec<KnownHost>>> {
+        self.read_vault(|data| data.known_hosts.clone(), cx)
+    }
+
+    /// Reads from the unlocked vault on a background thread (threading rule 1). `None` if
+    /// it is locked. Copy out only what the caller needs: anything copied must be wiped when
+    /// the app locks (hard rule 5), and secrets only where a connection needs them.
+    pub fn read_vault<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(&VaultData) -> R + Send + 'static,
+        cx: &App,
+    ) -> Task<Option<R>> {
         let slot = self.vault.clone();
         let generation = self.unlocked.get();
-        cx.background_spawn(async move { slot.with(generation?, |v| v.data().known_hosts.clone()) })
+        cx.background_spawn(async move { slot.with(generation?, |v| read(v.data())) })
+    }
+
+    /// Changes the vault on a background thread, seals it and queues the save, then
+    /// notifies [`Services::vault_changed`]. Resolves to the closure's result, or to plain
+    /// words for the screen. The edit, the seal and the queueing all happen while the vault
+    /// is held, so saves reach the disk in the order the edits were made.
+    #[expect(
+        dead_code,
+        reason = "contract for the M2 sidebar worker, who removes this"
+    )]
+    pub fn edit_vault<R: Send + 'static>(
+        self: &Rc<Self>,
+        edit: impl FnOnce(&mut VaultData) -> R + Send + 'static,
+        cx: &mut App,
+    ) -> Task<Result<R, String>> {
+        let Some(generation) = self.unlocked.get() else {
+            return Task::ready(Err("The vault is locked.".to_string()));
+        };
+        if self.vault_busy.get() {
+            return Task::ready(Err(
+                "Wait until the master password change is finished, then try again.".to_string(),
+            ));
+        }
+        let task = self.edit_vault_at(generation, edit, cx);
+        cx.spawn(async move |_| {
+            task.await.map_err(|failure| match failure {
+                EditFailure::Locked => "The vault is locked.".to_string(),
+                EditFailure::Failed(message) => message,
+            })
+        })
+    }
+
+    fn edit_vault_at<R: Send + 'static>(
+        self: &Rc<Self>,
+        generation: Generation,
+        edit: impl FnOnce(&mut VaultData) -> R + Send + 'static,
+        cx: &mut App,
+    ) -> Task<Result<R, EditFailure>> {
+        let services = self.clone();
+        let slot = self.vault.clone();
+        let writer = self.writer.clone();
+        cx.spawn(async move |cx| {
+            let queued = cx
+                .background_spawn(async move {
+                    slot.with(generation, |v| {
+                        let out = edit(v.data_mut());
+                        v.seal().map(|sealed| {
+                            let done =
+                                writer.save(sealed, shellf_vault::BackupPolicy::KeepPrevious);
+                            (out, done)
+                        })
+                    })
+                })
+                .await;
+            let result = match queued {
+                None => Err(EditFailure::Locked),
+                Some(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
+                Some(Ok((out, done))) => match done.await {
+                    Ok(Ok(())) => Ok(out),
+                    Ok(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
+                    Err(_) => Err(EditFailure::Failed("The vault writer stopped.".to_string())),
+                },
+            };
+            if result.is_ok() {
+                let _ = cx.update(|cx| services.notify_vault(cx));
+            }
+            result
+        })
     }
 
     /// Opens a tab and connects (quick connect or the connect form).
@@ -319,30 +430,9 @@ impl Services {
         edit: impl FnOnce(&mut Vec<KnownHost>) + Send + 'static,
         cx: &mut App,
     ) -> Task<Result<(), EditFailure>> {
-        let services = self.clone();
-        let slot = self.vault.clone();
-        cx.spawn(async move |cx| {
-            let sealed = cx
-                .background_spawn(async move {
-                    slot.with(generation, |v| {
-                        edit(&mut v.data_mut().known_hosts);
-                        v.seal()
-                    })
-                })
-                .await;
-            let result = match sealed {
-                None => Err(EditFailure::Locked),
-                Some(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
-                Some(Ok(sealed)) => match services
-                    .writer
-                    .save(sealed, shellf_vault::BackupPolicy::KeepPrevious)
-                    .await
-                {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(err)) => Err(EditFailure::Failed(crate::ui::plain_vault_error(&err))),
-                    Err(_) => Err(EditFailure::Failed("The vault writer stopped.".to_string())),
-                },
-            };
+        let task = self.edit_vault_at(generation, move |data| edit(&mut data.known_hosts), cx);
+        cx.spawn(async move |_| {
+            let result = task.await;
             match &result {
                 Ok(()) => log::info!("known hosts saved"),
                 Err(EditFailure::Locked) => {

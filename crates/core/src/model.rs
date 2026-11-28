@@ -34,6 +34,8 @@ pub enum ModelError {
     /// A country code must be exactly two letters, such as `DE`.
     #[error("a country code must be two letters, such as DE or US")]
     InvalidCountryCode,
+    #[error("a colour must look like #1e90ff")]
+    InvalidColor,
 }
 
 macro_rules! id_type {
@@ -107,6 +109,31 @@ pub struct Folder {
     #[serde(default)]
     #[zeroize(skip)]
     pub parent: Option<FolderId>,
+    /// Theme for every session in this folder and its subfolders, unless a session or a
+    /// nearer folder sets its own (spec F11). `None` inherits.
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// Coloured tab border for sessions in this folder (spec F11), inherited like `theme`.
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub tab_color: Option<RgbColor>,
+    /// Shown closed in the sidebar.
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+impl Folder {
+    /// A new, open folder with no theme of its own.
+    pub fn new(name: impl Into<String>, parent: Option<FolderId>) -> Self {
+        Self {
+            id: FolderId::new(),
+            name: name.into(),
+            parent,
+            theme: None,
+            tab_color: None,
+            collapsed: false,
+        }
+    }
 }
 
 impl fmt::Debug for Folder {
@@ -135,6 +162,249 @@ pub struct Session {
     pub tags: Vec<String>,
     pub location: Location,
     pub auth: Auth,
+    /// Sidebar icon: the name of one of the app's built-in icons. `None` = the default.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Sidebar colour of the session (spec F1). `None` = the default.
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub color: Option<RgbColor>,
+    /// Spec F2 "Connection" (jump hosts and proxies join in M4).
+    #[serde(default)]
+    pub connection: ConnectionOptions,
+    /// Spec F2 "On login" (the start-up macro joins in M6).
+    #[serde(default)]
+    pub on_login: OnLogin,
+    /// Spec F2 "Look" (highlight rule sets join in M3).
+    #[serde(default)]
+    pub look: Look,
+    /// Spec F2 "Keys".
+    #[serde(default)]
+    pub keys: KeyOptions,
+}
+
+impl Session {
+    /// A new session with every optional setting at its default. The name defaults to the
+    /// host when empty.
+    pub fn new(
+        name: impl Into<String>,
+        host: impl Into<String>,
+        user: impl Into<String>,
+        location: Location,
+        auth: Auth,
+    ) -> Self {
+        let host = host.into();
+        let mut name = name.into();
+        if name.trim().is_empty() {
+            name = host.clone();
+        }
+        Self {
+            id: SessionId::new(),
+            folder: None,
+            name,
+            host,
+            port: default_ssh_port(),
+            user: user.into(),
+            tags: Vec::new(),
+            location,
+            auth,
+            icon: None,
+            color: None,
+            connection: ConnectionOptions::default(),
+            on_login: OnLogin::default(),
+            look: Look::default(),
+            keys: KeyOptions::default(),
+        }
+    }
+}
+
+/// A colour such as a session colour or a tab border, stored as `"#rrggbb"`. No machine data.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Zeroize)]
+pub struct RgbColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl RgbColor {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// `0xRRGGBB`.
+    pub const fn from_u32(v: u32) -> Self {
+        Self::new((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    }
+
+    pub const fn to_u32(self) -> u32 {
+        ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
+    }
+
+    /// Reads `#rrggbb`, `rrggbb`, `#rgb` or `rgb` (any case).
+    pub fn parse_hex(text: &str) -> Result<Self, ModelError> {
+        let hex = text.trim();
+        let hex = hex.strip_prefix('#').unwrap_or(hex);
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ModelError::InvalidColor);
+        }
+        let v = u32::from_str_radix(hex, 16).map_err(|_| ModelError::InvalidColor)?;
+        match hex.len() {
+            6 => Ok(Self::from_u32(v)),
+            3 => {
+                let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+                Ok(Self::new((r * 17) as u8, (g * 17) as u8, (b * 17) as u8))
+            }
+            _ => Err(ModelError::InvalidColor),
+        }
+    }
+
+    /// `#rrggbb`, lower case.
+    pub fn to_hex(self) -> String {
+        format!("#{:06x}", self.to_u32())
+    }
+}
+
+impl Serialize for RgbColor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for RgbColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse_hex(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Spec F2 "Connection". `None` means the app default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct ConnectionOptions {
+    /// Seconds for TCP connect plus key exchange; `None` = 15.
+    pub connect_timeout_secs: Option<u32>,
+    /// Seconds between keepalives; `None` = 30, `Some(0)` = off.
+    pub keepalive_secs: Option<u32>,
+    /// Ask the server for zlib compression.
+    pub compression: bool,
+    /// Also offer older algorithms (the connect form's legacy switch from M1).
+    pub allow_legacy: bool,
+}
+
+/// Spec F2 "On login".
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct OnLogin {
+    /// Run this command instead of the login shell. Machine data: never logged.
+    pub command: Option<String>,
+    /// After the command ends, open a login shell on the same connection instead of
+    /// ending the session.
+    pub stay_open: bool,
+    /// Remote environment variables, sent before the shell or command starts (servers
+    /// ignore names their `AcceptEnv` does not allow).
+    pub env: Vec<EnvVar>,
+}
+
+impl fmt::Debug for OnLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnLogin")
+            .field("command", &self.command.as_ref().map(|_| "[masked]"))
+            .field("stay_open", &self.stay_open)
+            .field("env", &self.env.len())
+            .finish()
+    }
+}
+
+/// One remote environment variable. Machine data: `Debug` hides it.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+pub struct EnvVar {
+    pub name: String,
+    pub value: String,
+}
+
+impl fmt::Debug for EnvVar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EnvVar([masked])")
+    }
+}
+
+/// Spec F2 "Look". Every field `None` = inherit (folder, then the app settings).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct Look {
+    /// Theme name (spec F11); `None` inherits from the folders, then Settings.
+    pub theme: Option<String>,
+    /// Coloured tab border; `None` inherits from the folders.
+    #[zeroize(skip)]
+    pub tab_color: Option<RgbColor>,
+    /// Terminal font size in points.
+    pub font_size: Option<f32>,
+    #[zeroize(skip)]
+    pub cursor: Option<CursorStyle>,
+    pub scrollback_lines: Option<u32>,
+}
+
+/// The cursor shape a session starts with (programs can still change it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorStyle {
+    Block,
+    Bar,
+    Underline,
+}
+
+/// Spec F2 "Keys". `None` = the app setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct KeyOptions {
+    /// Backspace sends Ctrl+H (`^H`) instead of DEL (`^?`).
+    pub backspace_ctrl_h: Option<bool>,
+    /// Right-click copies the selection, or pastes when nothing is selected.
+    pub right_click_paste: Option<bool>,
+    /// Reconnect by itself when the connection drops (not when the user ends it).
+    pub auto_reconnect: bool,
+}
+
+impl VaultData {
+    /// The folder and its parents, nearest first. Stops at a missing folder or a loop.
+    pub fn folder_chain(&self, folder: Option<FolderId>) -> Vec<&Folder> {
+        let mut chain: Vec<&Folder> = Vec::new();
+        let mut next = folder;
+        while let Some(id) = next {
+            if chain.iter().any(|f| f.id == id) {
+                break;
+            }
+            let Some(found) = self.folders.iter().find(|f| f.id == id) else {
+                break;
+            };
+            chain.push(found);
+            next = found.parent;
+        }
+        chain
+    }
+
+    /// The session's look with `theme` and `tab_color` filled in from the nearest folder
+    /// that sets them (spec F11 per-folder override). Other fields are the session's own.
+    pub fn resolved_look(&self, session: &Session) -> Look {
+        let mut look = session.look.clone();
+        for folder in self.folder_chain(session.folder) {
+            if look.theme.is_none() {
+                look.theme = folder.theme.clone();
+            }
+            if look.tab_color.is_none() {
+                look.tab_color = folder.tab_color;
+            }
+        }
+        look
+    }
+
+    /// True if `folder` is `ancestor` or lies inside it (to refuse moving a folder into
+    /// itself).
+    pub fn folder_is_within(&self, folder: FolderId, ancestor: FolderId) -> bool {
+        self.folder_chain(Some(folder))
+            .iter()
+            .any(|f| f.id == ancestor)
+    }
 }
 
 fn default_ssh_port() -> u16 {
@@ -241,10 +511,19 @@ impl<'de> Deserialize<'de> for CountryCode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Zeroize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Auth {
+    /// What OpenSSH does without options: agent keys, the default key files, then
+    /// keyboard-interactive, then a password prompt. Sessions saved from quick connect.
+    Auto,
     /// A password: the saved one, or asked for at every connect when `saved` is `None`.
     Password { saved: Option<SecretString> },
     /// A private key, stored in the vault or read from a file, optionally through the agent.
-    Key { key: KeyRef, use_agent: bool },
+    /// `passphrase` is the saved key passphrase; `None` asks when the key needs one.
+    Key {
+        key: KeyRef,
+        use_agent: bool,
+        #[serde(default)]
+        passphrase: Option<SecretString>,
+    },
     /// Keys from the Windows OpenSSH agent or Pageant.
     Agent,
     /// Prompts driven by the server, for example two-factor codes.
@@ -339,11 +618,146 @@ impl fmt::Debug for KnownHost {
 mod tests {
     use super::*;
 
+    #[test]
+    fn colours_read_and_write_hex() {
+        assert_eq!(
+            RgbColor::parse_hex("#1E90ff").unwrap(),
+            RgbColor::new(0x1e, 0x90, 0xff)
+        );
+        assert_eq!(
+            RgbColor::parse_hex("f80").unwrap(),
+            RgbColor::new(0xff, 0x88, 0x00)
+        );
+        assert_eq!(RgbColor::new(1, 2, 3).to_hex(), "#010203");
+        for bad in ["", "#12345", "#gggggg", "1234567", "+12345"] {
+            assert!(RgbColor::parse_hex(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn look_inherits_from_the_nearest_folder() {
+        let mut top = Folder::new("Production", None);
+        top.theme = Some("production-red".into());
+        top.tab_color = Some(RgbColor::from_u32(0xff0000));
+        let mut child = Folder::new("Web", Some(top.id));
+        child.theme = Some("nord".into());
+        let mut session = Session::new(
+            "",
+            "10.0.0.1",
+            "root",
+            Location::country(CountryCode::parse("DE").unwrap()),
+            Auth::Auto,
+        );
+        assert_eq!(session.name, "10.0.0.1");
+        session.folder = Some(child.id);
+        let data = VaultData {
+            folders: vec![top.clone(), child.clone()],
+            sessions: vec![session.clone()],
+            ..VaultData::default()
+        };
+        let look = data.resolved_look(&session);
+        assert_eq!(look.theme.as_deref(), Some("nord"));
+        assert_eq!(look.tab_color, Some(RgbColor::from_u32(0xff0000)));
+        session.look.theme = Some("dracula".into());
+        assert_eq!(
+            data.resolved_look(&session).theme.as_deref(),
+            Some("dracula")
+        );
+        assert!(data.folder_is_within(child.id, top.id));
+        assert!(data.folder_is_within(top.id, top.id));
+        assert!(!data.folder_is_within(top.id, child.id));
+    }
+
+    #[test]
+    fn folder_loops_do_not_hang() {
+        let mut a = Folder::new("a", None);
+        let mut b = Folder::new("b", Some(a.id));
+        a.parent = Some(b.id);
+        b.parent = Some(a.id);
+        let data = VaultData {
+            folders: vec![a.clone(), b],
+            ..VaultData::default()
+        };
+        assert_eq!(data.folder_chain(Some(a.id)).len(), 2);
+    }
+
+    /// A vault written before M2 (no icon, colour, options or passphrase fields) still opens.
+    #[test]
+    fn data_from_before_m2_still_loads() {
+        #[derive(Serialize)]
+        struct OldFolder {
+            id: FolderId,
+            name: String,
+            parent: Option<FolderId>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum OldAuth {
+            Key { key: KeyRef, use_agent: bool },
+        }
+        #[derive(Serialize)]
+        struct OldSession {
+            id: SessionId,
+            folder: Option<FolderId>,
+            name: String,
+            host: String,
+            port: u16,
+            user: String,
+            tags: Vec<String>,
+            location: Location,
+            auth: OldAuth,
+        }
+        #[derive(Serialize)]
+        struct OldData {
+            folders: Vec<OldFolder>,
+            sessions: Vec<OldSession>,
+        }
+        let folder = FolderId::new();
+        let old = OldData {
+            folders: vec![OldFolder {
+                id: folder,
+                name: "Production".into(),
+                parent: None,
+            }],
+            sessions: vec![OldSession {
+                id: SessionId::new(),
+                folder: Some(folder),
+                name: "web-01".into(),
+                host: "10.0.1.21".into(),
+                port: 22,
+                user: "deploy".into(),
+                tags: vec![],
+                location: Location::country(CountryCode::parse("DE").unwrap()),
+                auth: OldAuth::Key {
+                    key: KeyRef::File("id_ed25519".into()),
+                    use_agent: false,
+                },
+            }],
+        };
+        let bytes = rmp_serde::to_vec_named(&old).expect("encode");
+        let data: VaultData = rmp_serde::from_slice(&bytes).expect("old data loads");
+        assert_eq!(data.folders[0].theme, None);
+        assert!(!data.folders[0].collapsed);
+        let session = &data.sessions[0];
+        assert_eq!(session.look, Look::default());
+        assert_eq!(session.keys, KeyOptions::default());
+        assert!(matches!(
+            session.auth,
+            Auth::Key {
+                passphrase: None,
+                ..
+            }
+        ));
+    }
+
     fn sample() -> VaultData {
         let folder = Folder {
             id: FolderId::new(),
             name: "Production".into(),
             parent: None,
+            theme: None,
+            tab_color: None,
+            collapsed: false,
         };
         let key = StoredKey {
             id: KeyId::new(),
@@ -359,6 +773,12 @@ mod tests {
             host: "10.0.1.21".into(),
             port: 22,
             user: "deploy".into(),
+            icon: None,
+            color: None,
+            connection: Default::default(),
+            on_login: Default::default(),
+            look: Default::default(),
+            keys: Default::default(),
             tags: vec!["web".into(), "eu".into()],
             location: Location {
                 country: CountryCode::parse("de").expect("valid"),
@@ -369,6 +789,7 @@ mod tests {
             auth: Auth::Key {
                 key: KeyRef::Vault(key.id),
                 use_agent: true,
+                passphrase: None,
             },
         };
         let known = KnownHost {
@@ -392,6 +813,7 @@ mod tests {
         data.sessions[0].auth = Auth::Key {
             key: KeyRef::File("C:\\keys\\id".into()),
             use_agent: true,
+            passphrase: None,
         };
         let mut file_ref = KeyRef::File("C:\\keys\\id".into());
         file_ref.zeroize();

@@ -392,6 +392,12 @@ pub(crate) mod tests {
             host: format!("{name}.example.net"),
             port: 2222,
             user: "operator".into(),
+            icon: None,
+            color: None,
+            connection: Default::default(),
+            on_login: Default::default(),
+            look: Default::default(),
+            keys: Default::default(),
             tags: vec!["t1".into()],
             location: Location {
                 country: CountryCode::parse("NL").expect("valid"),
@@ -412,11 +418,17 @@ pub(crate) mod tests {
             id: FolderId::new(),
             name: "Lab".into(),
             parent: None,
+            theme: None,
+            tab_color: None,
+            collapsed: false,
         };
         let child = Folder {
             id: FolderId::new(),
             name: "Lab racks".into(),
             parent: Some(folder.id),
+            theme: None,
+            tab_color: None,
+            collapsed: false,
         };
         let key = StoredKey {
             id: KeyId::new(),
@@ -442,6 +454,7 @@ pub(crate) mod tests {
                     Auth::Key {
                         key: KeyRef::Vault(key.id),
                         use_agent: false,
+                        passphrase: None,
                     },
                 ),
                 session(
@@ -449,6 +462,7 @@ pub(crate) mod tests {
                     Auth::Key {
                         key: KeyRef::File("C:\\Users\\me\\.ssh\\id_ed25519".into()),
                         use_agent: true,
+                        passphrase: None,
                     },
                 ),
                 session("s-agent", Auth::Agent),

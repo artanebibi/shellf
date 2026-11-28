@@ -27,6 +27,34 @@ pub struct ConnectParams {
     /// Also offer old algorithms (SHA-1 signatures and key exchange, CBC ciphers, `hmac-sha1`).
     /// Off by default (spec "Security": only through a per-session switch with a warning).
     pub allow_legacy: bool,
+    /// Ask the server for zlib compression (spec F2 "Connection"). Off by default.
+    pub compression: bool,
+    /// What to do once logged in (spec F2 "On login").
+    pub on_login: LoginActions,
+}
+
+/// Spec F2 "On login". The default opens a login shell. `Debug` hides the command and the
+/// variables (machine data).
+#[derive(Clone, Default)]
+pub struct LoginActions {
+    /// Remote environment variables (name, value), sent before the shell or command starts.
+    /// Servers ignore names their `AcceptEnv` does not allow; that is not an error.
+    pub env: Vec<(String, String)>,
+    /// Run this command (an `exec` request with the PTY) instead of the login shell.
+    pub command: Option<String>,
+    /// After the command ends, open a login shell on the same connection instead of
+    /// closing the session.
+    pub stay_open: bool,
+}
+
+impl fmt::Debug for LoginActions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginActions")
+            .field("env", &self.env.len())
+            .field("command", &self.command.as_ref().map(|_| "[masked]"))
+            .field("stay_open", &self.stay_open)
+            .finish()
+    }
 }
 
 impl fmt::Debug for ConnectParams {
@@ -427,6 +455,8 @@ mod tests {
             }],
             timeouts: Timeouts::default(),
             allow_legacy: false,
+            compression: false,
+            on_login: LoginActions::default(),
         };
         let printed = format!("{params:?}");
         assert!(printed.contains("session-7"), "{printed}");

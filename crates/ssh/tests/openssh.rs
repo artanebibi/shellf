@@ -121,6 +121,8 @@ fn params(s: &Server, auth: AuthPlan) -> ConnectParams {
         known_hosts: Vec::new(),
         timeouts: Timeouts::default(),
         allow_legacy: false,
+        compression: false,
+        on_login: shellf_ssh::LoginActions::default(),
     }
 }
 
@@ -693,6 +695,8 @@ fn close_while_connecting() {
         known_hosts: vec![],
         timeouts: Timeouts::default(),
         allow_legacy: false,
+        compression: false,
+        on_login: shellf_ssh::LoginActions::default(),
     };
     let (handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));
     handle.close();
@@ -732,6 +736,8 @@ fn connect_timeout_against_a_non_routable_address() {
             keepalive: None,
         },
         allow_legacy: false,
+        compression: false,
+        on_login: shellf_ssh::LoginActions::default(),
     };
     let started = Instant::now();
     let (_handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));
@@ -781,6 +787,8 @@ fn connect_timeout_covers_the_key_exchange() {
             keepalive: None,
         },
         allow_legacy: false,
+        compression: false,
+        on_login: shellf_ssh::LoginActions::default(),
     };
     let started = Instant::now();
     let (handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));

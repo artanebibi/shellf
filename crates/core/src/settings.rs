@@ -32,6 +32,40 @@ pub struct Settings {
     /// Close every SSH session when shellf locks. Off by default: sessions keep running
     /// while locked (spec F9 "Auto-lock").
     pub disconnect_on_lock: bool,
+    /// Themes (spec F11). Theme names only.
+    pub appearance: AppearanceSettings,
+    /// The sessions sidebar (spec F1).
+    pub sidebar: SidebarSettings,
+}
+
+/// The built-in theme used when nothing else is chosen.
+pub const DEFAULT_THEME: &str = "Campbell";
+
+/// Themes (spec F11). No machine data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    /// Terminal theme for sessions whose session and folders set none.
+    pub terminal_theme: String,
+    /// Window theme; `None` follows the terminal theme (spec F11 "App and terminal").
+    pub app_theme: Option<String>,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            terminal_theme: DEFAULT_THEME.to_string(),
+            app_theme: None,
+        }
+    }
+}
+
+/// The sessions sidebar. No machine data (folder open/closed state lives in the vault).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarSettings {
+    /// Open a saved session with one click instead of a double-click (decision 062).
+    pub open_on_single_click: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +75,8 @@ impl Default for Settings {
             window: None,
             terminal: TerminalSettings::default(),
             disconnect_on_lock: false,
+            appearance: AppearanceSettings::default(),
+            sidebar: SidebarSettings::default(),
         }
     }
 }
@@ -200,6 +236,13 @@ mod tests {
                 backspace_sends_ctrl_h: true,
             },
             disconnect_on_lock: true,
+            appearance: AppearanceSettings {
+                terminal_theme: "Nord".into(),
+                app_theme: Some("Solarized Light".into()),
+            },
+            sidebar: SidebarSettings {
+                open_on_single_click: true,
+            },
         };
         assert_eq!(
             Settings::from_toml(&settings.to_toml()).expect("parse"),
