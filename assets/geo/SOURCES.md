@@ -38,3 +38,31 @@ cargo run -p xtask -- geo /some/empty/dir
 All files are UTF-8, tab-separated, one record per line, `\n` line ends, no header. Re-running
 `xtask` on the same downloads gives the same bytes. Total size about 1.7 MB (budget 3 MB,
 decision 080).
+
+# Country borders
+
+## Source
+
+- Publisher: Natural Earth, <https://www.naturalearthdata.com/>
+- File, downloaded on 28 Nov 2026: `ne_50m_admin_0_countries.zip` (version 5.1.1) from
+  <https://naciscdn.org/naturalearth/50m/cultural/>
+- Licence: public domain ("All versions of Natural Earth raster + vector map data found on
+  this website are in the public domain", <https://www.naturalearthdata.com/about/terms-of-use/>).
+  Credit line on the About screen anyway: `shellf_geo::map::CREDIT`.
+
+## How the file here is made
+
+```sh
+scripts/fetch-map-data.sh /some/empty/dir
+cargo run -p xtask --release -- borders /some/empty/dir
+```
+
+`xtask` (see `xtask/src/borders.rs`) reads the shapefile and its `.dbf` (only `ISO_A2_EH`,
+falling back to `ISO_A2`, and the `LABEL_X`/`LABEL_Y` label point) and writes `borders.bin`:
+each country's outer rings at two levels of detail (Douglas-Peucker at 0.12° and 0.025°,
+dropping rings under 0.08 and 0.002 square degrees but always keeping a country's biggest
+ring), coordinates in hundredths of a degree, cut into triangles by ear clipping. Holes are
+dropped (they are enclaves, drawn on top as their own countries: countries are stored largest
+first). 242 shapes, 14,147 / 44,425 points, 571 KB. The binary layout is described at the top
+of `xtask/src/borders.rs`. Re-running gives the same bytes. All map data together: 2.3 MB
+(budget 10 MB).

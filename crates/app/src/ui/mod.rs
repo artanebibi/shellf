@@ -6,6 +6,7 @@ pub mod context_menu;
 pub mod detached;
 pub mod file_panel;
 pub mod highlight_editor;
+pub mod map_view;
 pub mod new_password;
 pub mod panes;
 pub mod password_form;

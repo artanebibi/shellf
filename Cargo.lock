@@ -5220,6 +5220,7 @@ dependencies = [
  "shellf-highlight",
  "shellf-sftp",
  "shellf-ssh",
+ "shellf-status",
  "shellf-term",
  "shellf-themes",
  "shellf-vault",
@@ -5281,6 +5282,16 @@ dependencies = [
  "shellf-core",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "shellf-status"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "shellf-core",
  "tokio",
  "zeroize",
 ]

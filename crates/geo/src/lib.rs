@@ -2,7 +2,9 @@
 //!
 //! The lists come from GeoNames (see `assets/geo/SOURCES.md`), turned into compact files by
 //! `cargo run -p xtask -- geo`, compiled into the binary and parsed once on first use.
-//! M5 adds country shapes and the map projection here.
+//! Country shapes and the map projection (M5) are in [`map`].
+
+pub mod map;
 
 use std::ops::Range;
 use std::sync::OnceLock;

@@ -143,6 +143,7 @@ impl SidebarView {
         let search = cx.new(|cx| TextField::new(cx, "Search sessions", false, 1));
         let subscriptions =
             vec![
+                cx.observe(&services.status.changed, |_, _, cx| cx.notify()),
                 cx.observe(&services.vault_changed, |this, _, cx| {
                     if this.services.is_unlocked() {
                         this.load(cx);
@@ -593,6 +594,14 @@ impl SidebarView {
                 }),
             ),
             MenuItem::new(
+                "Check now",
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.menu = None;
+                    this.services.status.check_now(id);
+                    cx.notify();
+                }),
+            ),
+            MenuItem::new(
                 "Edit\u{2026}",
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.menu = None;
@@ -735,6 +744,7 @@ impl SidebarView {
                 .drop_hint
                 .filter(|(n, _)| *n == row.node)
                 .map(|(_, z)| z);
+            let mut status = None;
             let (arrow, icon, color, label, tip): (
                 &str,
                 &str,
@@ -747,9 +757,15 @@ impl SidebarView {
                     let arrow = if row.open { "\u{25BE}" } else { "\u{25B8}" };
                     (arrow, "", None, f.name.clone(), None)
                 }
-                NodeId::Session(_) => {
+                NodeId::Session(id) => {
                     let s = &self.tree.sessions[row.index];
-                    let tip = format!("{}@{}", s.user, s.host);
+                    let state = self.services.status.state(id);
+                    let mut tip = format!("{}@{}", s.user, s.host);
+                    if state != shellf_status::State::NotChecked {
+                        tip.push_str(" \u{2013} ");
+                        tip.push_str(&crate::status::describe(&state));
+                        status = Some(state);
+                    }
                     (
                         " ",
                         glyph(s.icon.as_deref()),
@@ -816,6 +832,15 @@ impl SidebarView {
                         .text_color(theme::text())
                         .child(SharedString::from(label)),
                 )
+                .when_some(status, |d, state| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(theme::status(&state)),
+                    )
+                })
                 .when_some(tip, |d, tip| d.tooltip(tooltip(tip)))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     window.focus(&this.focus_handle);

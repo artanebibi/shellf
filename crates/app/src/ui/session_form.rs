@@ -136,6 +136,7 @@ struct SaveRequest {
     /// Proxy kind, address, user and password change.
     proxy: Option<ProxySpec>,
     files: shellf_core::FileOptions,
+    status: shellf_core::StatusOptions,
 }
 
 /// The proxy part of a save.
@@ -223,6 +224,7 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
         jump,
         proxy,
         files,
+        status,
     } = request;
     let index = match editing {
         Some(id) => Some(
@@ -333,6 +335,12 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
     session.keys = keys;
     session.network = shellf_core::NetworkOptions { jump, proxy };
     session.files = files;
+    session.status = shellf_core::StatusOptions {
+        interval_secs: checked
+            .status_interval_secs
+            .unwrap_or(shellf_core::StatusOptions::DEFAULT_INTERVAL),
+        ..status
+    };
     Ok(session.id)
 }
 
@@ -356,6 +364,7 @@ pub struct SessionForm {
     key_path: Entity<TextField>,
     connect_timeout: Entity<TextField>,
     keepalive: Entity<TextField>,
+    status_interval: Entity<TextField>,
     command: Entity<TextField>,
     env: Entity<TextField>,
     font_size: Entity<TextField>,
@@ -372,6 +381,8 @@ pub struct SessionForm {
     jump_list_open: bool,
     file_panel: shellf_core::FilePanel,
     follow_cwd: bool,
+    status_enabled: bool,
+    status_method: shellf_core::StatusMethod,
     auth: AuthKind,
     key_from: KeyFrom,
     show_password: bool,
@@ -455,6 +466,7 @@ impl SessionForm {
         let key_path = field(cx, "C:\\Users\\you\\.ssh\\id_ed25519", false);
         let connect_timeout = field(cx, "15", false);
         let keepalive = field(cx, "30", false);
+        let status_interval = field(cx, "60", false);
         let proxy_host = field(cx, "proxy.example.com", false);
         let proxy_port = field(cx, "8080 or 1080", false);
         let proxy_user = field(cx, "Optional", false);
@@ -527,6 +539,7 @@ impl SessionForm {
             key_path,
             connect_timeout,
             keepalive,
+            status_interval,
             command,
             env,
             font_size,
@@ -542,6 +555,8 @@ impl SessionForm {
             jump_list_open: false,
             file_panel: shellf_core::FilePanel::Sftp,
             follow_cwd: true,
+            status_enabled: false,
+            status_method: shellf_core::StatusMethod::Both,
             auth: AuthKind::Auto,
             key_from: KeyFrom::Vault,
             show_password: false,
@@ -678,6 +693,11 @@ impl SessionForm {
         }
         self.file_panel = s.files.panel;
         self.follow_cwd = s.files.follow_cwd;
+        self.status_enabled = s.status.enabled;
+        self.status_method = s.status.method;
+        if s.status.interval_secs != shellf_core::StatusOptions::DEFAULT_INTERVAL {
+            set(&self.status_interval, &s.status.interval().to_string(), cx);
+        }
         if let Some(command) = &s.on_login.command {
             set(&self.command, command, cx);
         }
@@ -715,6 +735,7 @@ impl SessionForm {
             &self.key_path,
             &self.connect_timeout,
             &self.keepalive,
+            &self.status_interval,
             &self.command,
             &self.env,
             &self.font_size,
@@ -846,6 +867,7 @@ impl SessionForm {
                 tags: self.tags.read(cx).text(),
                 connect_timeout: self.connect_timeout.read(cx).text(),
                 keepalive: self.keepalive.read(cx).text(),
+                status_interval: self.status_interval.read(cx).text(),
                 env: self.env.read(cx).text(),
                 font_size: self.font_size.read(cx).text(),
                 scrollback: self.scrollback.read(cx).text(),
@@ -894,6 +916,7 @@ impl SessionForm {
                     | Field::Scrollback
                     | Field::ProxyHost
                     | Field::ProxyPort
+                    | Field::StatusInterval
             )
         });
         let invalid_country = errors.iter().any(|e| e.field == Field::Country);
@@ -999,6 +1022,11 @@ impl SessionForm {
             files: shellf_core::FileOptions {
                 panel: self.file_panel,
                 follow_cwd: self.follow_cwd,
+            },
+            status: shellf_core::StatusOptions {
+                enabled: self.status_enabled,
+                method: self.status_method,
+                ..Default::default()
             },
         };
         self.saving = true;
@@ -1701,6 +1729,37 @@ impl SessionForm {
             .child(Self::help(
                 "The file panel opens the folder you cd to (the shell must report it: OSC 7, or \
                  the user@host: folder title that Debian and Ubuntu set).",
+            ))
+            .child(Self::section("Status"))
+            .child(toggle(
+                "status-enabled",
+                self.status_enabled,
+                "Check whether this machine is online",
+                |t| t.status_enabled = !t.status_enabled,
+                cx,
+            ))
+            .child(Self::help(
+                "Off by default: when on, shellf pings the machine and tries its SSH port \
+                 every interval while unlocked. Behind a jump host it is checked through the \
+                 jump host's open session.",
+            ))
+            .child(Self::label("Check by"))
+            .child(self.option_chips(
+                "status-method",
+                self.status_method,
+                &[
+                    (shellf_core::StatusMethod::Both, "Ping and SSH port"),
+                    (shellf_core::StatusMethod::Ping, "Ping"),
+                    (shellf_core::StatusMethod::Port, "SSH port"),
+                ],
+                |t, v| t.status_method = v,
+                cx,
+            ))
+            .child(Self::row(
+                "Interval (seconds)",
+                Some("Empty: 60. At least 10."),
+                self.status_interval.clone(),
+                self.error_for(Field::StatusInterval),
             ))
             .child(Self::section("Look"))
             .child(Self::row(

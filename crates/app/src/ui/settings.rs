@@ -1067,6 +1067,7 @@ impl SettingsView {
             .child(paragraph(super::terminal_font::CREDIT))
             .child(paragraph(shellf_themes::CREDIT))
             .child(paragraph(shellf_geo::CREDIT))
+            .child(paragraph(shellf_geo::map::CREDIT))
     }
 }
 

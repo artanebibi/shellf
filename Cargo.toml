@@ -7,6 +7,7 @@ members = [
     "crates/sftp",
     "crates/highlight",
     "crates/ssh",
+    "crates/status",
     "crates/term",
     "crates/themes",
     "crates/vault",
@@ -29,6 +30,7 @@ shellf-geo = { path = "crates/geo" }
 shellf-highlight = { path = "crates/highlight" }
 shellf-sftp = { path = "crates/sftp" }
 shellf-ssh = { path = "crates/ssh" }
+shellf-status = { path = "crates/status" }
 shellf-term = { path = "crates/term" }
 shellf-themes = { path = "crates/themes" }
 shellf-vault = { path = "crates/vault" }

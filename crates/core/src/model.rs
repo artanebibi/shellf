@@ -199,6 +199,9 @@ pub struct Session {
     /// File panel (spec F2 "Files").
     #[serde(default)]
     pub files: FileOptions,
+    /// Status checks (spec F2 "Status", F14). Off unless the user turns them on (hard rule 4).
+    #[serde(default)]
+    pub status: StatusOptions,
 }
 
 impl Session {
@@ -234,6 +237,7 @@ impl Session {
             keys: KeyOptions::default(),
             network: NetworkOptions::default(),
             files: FileOptions::default(),
+            status: StatusOptions::default(),
         }
     }
 }
@@ -445,6 +449,54 @@ impl Default for FileOptions {
             follow_cwd: true,
         }
     }
+}
+
+/// Status checks for one session (spec F14). Off by default: a check is network traffic,
+/// so only checks the user turns on run (hard rule 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct StatusOptions {
+    pub enabled: bool,
+    /// Seconds between checks; at least [`StatusOptions::MIN_INTERVAL`].
+    pub interval_secs: u32,
+    pub method: StatusMethod,
+}
+
+impl StatusOptions {
+    /// Spec F14: default interval 60 seconds, minimum 10.
+    pub const DEFAULT_INTERVAL: u32 = 60;
+    pub const MIN_INTERVAL: u32 = 10;
+    /// The longest interval the form accepts (one day).
+    pub const MAX_INTERVAL: u32 = 86_400;
+
+    /// The interval, clamped to the allowed range.
+    pub fn interval(&self) -> u32 {
+        self.interval_secs
+            .clamp(Self::MIN_INTERVAL, Self::MAX_INTERVAL)
+    }
+}
+
+impl Default for StatusOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: Self::DEFAULT_INTERVAL,
+            method: StatusMethod::Both,
+        }
+    }
+}
+
+/// How a machine is checked (spec F14).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusMethod {
+    /// ICMP echo only.
+    Ping,
+    /// TCP connect to the SSH port only.
+    Port,
+    /// Both (the default: many servers block ping).
+    #[default]
+    Both,
 }
 
 /// The file panel beside the terminal.
@@ -1001,6 +1053,7 @@ mod tests {
             keys: Default::default(),
             network: Default::default(),
             files: Default::default(),
+            status: Default::default(),
             tags: vec!["web".into(), "eu".into()],
             location: Location {
                 country: CountryCode::parse("de").expect("valid"),

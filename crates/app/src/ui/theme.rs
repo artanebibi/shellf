@@ -98,3 +98,14 @@ pub fn strength(score: u8) -> Rgba {
 pub const MONO_FONT: &str = super::terminal_font::FAMILY;
 /// UI font. Ships with Windows 10 and 11.
 pub const UI_FONT: &str = "Segoe UI";
+
+/// The dot and pin colour of a status (spec F14): green, yellow, red, grey.
+pub fn status(state: &shellf_status::State) -> Rgba {
+    use shellf_status::State;
+    match state {
+        State::Online { .. } => success(),
+        State::PingOnly { .. } => warning(),
+        State::Offline { .. } => error(),
+        State::Checking | State::NotChecked | State::BehindJump => text_disabled(),
+    }
+}
