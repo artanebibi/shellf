@@ -25,6 +25,7 @@ use shellf_ssh::{
 };
 use shellf_term::{TermConfig, TermHost, TermSize, Terminal};
 
+use crate::logic::reconnect::{Reached, should_retry};
 use crate::logic::tabs::{TabState, tab_label};
 
 /// Identifies one tab for the lifetime of the app.
@@ -447,10 +448,15 @@ impl Session {
                 fingerprint: fingerprint.clone(),
                 other_types_known: *other_types_known,
             },
-            Dialog::Prompt(Prompt::Password { user, retry, .. }) => DialogInfo::Password {
+            Dialog::Prompt(Prompt::Password {
+                user,
+                retry,
+                saved_rejected,
+                ..
+            }) => DialogInfo::Password {
                 user: user.clone(),
                 retry: *retry,
-                save: self.save_offer(*retry),
+                save: self.save_offer(*saved_rejected),
             },
             Dialog::Prompt(Prompt::KeyPassphrase { key, retry, .. }) => DialogInfo::KeyPassphrase {
                 key: key.clone(),
@@ -483,12 +489,9 @@ impl Session {
         Some((*id, info))
     }
 
-    fn save_offer(&self, retry: bool) -> SaveOffer {
-        match self.target.as_ref().and_then(|t| t.saved) {
-            Some(saved) if saved.password_auth && !saved.has_saved_password => SaveOffer::Save,
-            Some(saved) if saved.password_auth && retry => SaveOffer::Replace,
-            _ => SaveOffer::No,
-        }
+    /// `saved_rejected`: the wrong password was the saved one (not one the user typed).
+    fn save_offer(&self, saved_rejected: bool) -> SaveOffer {
+        save_offer(self.target.as_ref().and_then(|t| t.saved), saved_rejected)
     }
 
     /// The saved session this tab was opened from.
@@ -940,7 +943,7 @@ impl SessionManager {
                         };
                         log::info!("session {}: {}", session.label, session.state.word());
                         if status == Status::Connected {
-                            session.backoff.reset();
+                            session.backoff.connected(std::time::Instant::now());
                             // The server accepted the password: now it may be saved.
                             match (session.pending_login.take(), session.saved_id()) {
                                 (Some(password), Some(saved)) => {
@@ -1024,6 +1027,12 @@ impl SessionManager {
                         );
                         // Closed by shellf itself ("disconnect on lock"): never retried.
                         let by_lock = session.close_note.is_some();
+                        // How far this attempt got (decision 066).
+                        let reached = match session.state {
+                            TabState::Connected => Reached::Connected,
+                            TabState::Authenticating => Reached::Authenticating,
+                            _ => Reached::Connecting,
+                        };
                         session.state = TabState::Disconnected {
                             reason: session
                                 .close_note
@@ -1037,17 +1046,17 @@ impl SessionManager {
                             .target
                             .as_ref()
                             .is_some_and(|t| t.keys.auto_reconnect);
-                        if wanted && !by_lock && end_kind(&reason).retries() {
-                            let due = session.backoff.schedule(std::time::Instant::now());
-                            let secs = due
-                                .saturating_duration_since(std::time::Instant::now())
-                                .as_secs();
+                        let now = std::time::Instant::now();
+                        if wanted && !by_lock && should_retry(reached, end_kind(&reason)) {
+                            let due = session.backoff.schedule(now);
+                            let secs = due.saturating_duration_since(now).as_secs();
                             log::info!(
                                 "session {}: auto-reconnect in about {secs} s",
                                 session.label
                             );
                             Some(FollowUp::RetryScheduled(id))
                         } else {
+                            session.backoff.ended(now);
                             None
                         }
                     }
@@ -1070,6 +1079,17 @@ fn pty_size(size: TermSize) -> PtySize {
     }
 }
 
+/// Whether the password prompt of saved session `saved` offers to keep the typed password.
+/// "Replace" (and "The saved password was not accepted") only when the try that failed
+/// really used the saved password.
+fn save_offer(saved: Option<SavedRef>, saved_rejected: bool) -> SaveOffer {
+    match saved {
+        Some(saved) if saved.password_auth && !saved.has_saved_password => SaveOffer::Save,
+        Some(saved) if saved.password_auth && saved_rejected => SaveOffer::Replace,
+        _ => SaveOffer::No,
+    }
+}
+
 /// The kind of close reason, for auto-reconnect.
 fn end_kind(reason: &shellf_ssh::CloseReason) -> crate::logic::reconnect::EndKind {
     use crate::logic::reconnect::EndKind as K;
@@ -1080,9 +1100,8 @@ fn end_kind(reason: &shellf_ssh::CloseReason) -> crate::logic::reconnect::EndKin
         R::AuthFailed(_) => K::AuthFailed,
         R::HostKeyRejected | R::HostKeyChanged => K::HostKey,
         R::Timeout => K::Timeout,
-        // A server that stops answering during login is treated like one that cannot be
-        // reached in time; a finished login command is like an exited shell.
-        R::LoginTimeout => K::Timeout,
+        // A finished login command is like an exited shell.
+        R::LoginTimeout => K::LoginTimeout,
         R::CommandExited(_) => K::Exited,
         R::Network(_) => K::Network,
         R::Other(_) => K::Other,

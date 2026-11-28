@@ -162,6 +162,8 @@ pub enum Prompt {
     Password {
         user: String,
         retry: bool,
+        /// The wrong one was the saved password (not one the user typed).
+        saved_rejected: bool,
         reply: oneshot::Sender<Option<SecretString>>,
     },
     /// The passphrase of a private key; `key` names it (a file name, or "stored key").
@@ -528,6 +530,7 @@ mod tests {
         let prompt = Prompt::Password {
             user: "alice-user".into(),
             retry: true,
+            saved_rejected: false,
             reply: tx,
         };
         assert_eq!(format!("{prompt:?}"), "Prompt::Password");

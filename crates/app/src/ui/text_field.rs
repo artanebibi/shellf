@@ -127,6 +127,11 @@ impl TextField {
     }
 
     /// Hands the content out as a secret and clears the field.
+    /// A copy of the content as a secret; the field keeps it.
+    pub fn copy_secret(&self) -> SecretString {
+        SecretString::new(self.buffer.text().to_owned())
+    }
+
     pub fn take_secret(&mut self, cx: &mut Context<Self>) -> SecretString {
         let taken: Zeroizing<String> = self.buffer.take();
         self.forget_layout();

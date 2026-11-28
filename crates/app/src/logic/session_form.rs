@@ -4,7 +4,7 @@
 //! else has a default. Number fields left empty mean "use the app default".
 
 use shellf_core::settings::{FONT_SIZE_RANGE, MAX_SCROLLBACK_LINES};
-use shellf_core::{CountryCode, EnvVar, quick_connect};
+use shellf_core::{CountryCode, EnvVar, Location, quick_connect};
 
 /// The form's fields that can be wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,9 +292,96 @@ pub fn sentence(text: &str) -> String {
     out
 }
 
+/// The saved location: the country and city from the form. When both are unchanged, what
+/// the form does not show (the GeoNames id if the picker has none, the coordinates of a
+/// custom place) is kept.
+pub fn merge_location(
+    old: Option<Location>,
+    country: CountryCode,
+    city: Option<(String, Option<u32>)>,
+) -> Location {
+    let mut location = Location::country(country);
+    if let Some((name, geonames_id)) = city {
+        location.city = Some(name);
+        location.geonames_id = geonames_id;
+    }
+    if let Some(old) = old
+        && old.country == location.country
+        && old.city == location.city
+    {
+        location.geonames_id = location.geonames_id.or(old.geonames_id);
+        location.coordinates = old.coordinates;
+    }
+    location
+}
+
+/// Private key files are small; anything bigger is refused before it is read.
+pub const MAX_KEY_FILE: u64 = 64 * 1024;
+
+/// Reads a key file, refusing one over [`MAX_KEY_FILE`] before reading it.
+pub fn read_key_file(path: &std::path::Path) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    use std::io::Read;
+    let unreadable = |_| "That file could not be read.".to_string();
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let len = file.metadata().map_err(unreadable)?.len();
+    if len > MAX_KEY_FILE {
+        return Err("This file is too big to be a private key (over 64 KB).".to_string());
+    }
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    // Never more than the limit, even if the file grew meanwhile.
+    file.take(MAX_KEY_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_KEY_FILE {
+        return Err("This file is too big to be a private key (over 64 KB).".to_string());
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_keeps_what_the_form_does_not_show() {
+        let de = CountryCode::parse("DE").expect("DE");
+        let fr = CountryCode::parse("FR").expect("FR");
+        let mut old = Location::country(de);
+        old.city = Some("Ulm".into());
+        old.geonames_id = Some(7);
+        old.coordinates = Some(shellf_core::Coordinates {
+            lat: 48.4,
+            lon: 10.0,
+        });
+        // Same city, the picker knows no id: id and coordinates stay.
+        let kept = merge_location(Some(old.clone()), de, Some(("Ulm".into(), None)));
+        assert_eq!(kept.geonames_id, Some(7));
+        assert!(kept.coordinates.is_some());
+        // Another city: the old ones would be wrong.
+        let moved = merge_location(Some(old.clone()), de, Some(("Bonn".into(), Some(9))));
+        assert_eq!(moved.geonames_id, Some(9));
+        assert!(moved.coordinates.is_none());
+        let other_country = merge_location(Some(old), fr, Some(("Ulm".into(), None)));
+        assert!(other_country.coordinates.is_none());
+        assert_eq!(other_country.geonames_id, None);
+        let new = merge_location(None, de, None);
+        assert_eq!(new.city, None);
+    }
+
+    #[test]
+    fn a_key_file_over_64_kib_is_refused() {
+        let dir = std::env::temp_dir().join(format!("shellf-keyfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let small = dir.join("small");
+        let big = dir.join("big");
+        std::fs::write(&small, b"key").expect("write");
+        std::fs::write(&big, vec![b'a'; MAX_KEY_FILE as usize + 1]).expect("write");
+        assert_eq!(read_key_file(&small).expect("small").as_slice(), b"key");
+        let refused = read_key_file(&big).expect_err("too big");
+        assert!(refused.contains("too big"), "{refused}");
+        assert!(read_key_file(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn de() -> Option<CountryCode> {
         CountryCode::parse("DE").ok()

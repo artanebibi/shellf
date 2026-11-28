@@ -53,9 +53,15 @@ struct Data {
     by_id: Vec<(u32, usize)>,
 }
 
+static DATA: OnceLock<Data> = OnceLock::new();
+
 fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(parse)
+}
+
+/// True once the data is loaded, so a lookup cannot wait (for example on the UI thread).
+pub fn is_loaded() -> bool {
+    DATA.get().is_some()
 }
 
 /// Folds text for search: lower case, and common Latin letters with diacritics become their

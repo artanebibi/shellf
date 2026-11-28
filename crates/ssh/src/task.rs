@@ -400,7 +400,13 @@ async fn session_inner(
     };
     loop {
         let current = size.lock().map(|s| *s).unwrap_or(pty);
-        let channel = open_channel(handle, &term, current, &env, start).await?;
+        // The channel and its requests get the connect timeout too (decision 066).
+        let channel = tokio::time::timeout(
+            timeouts.connect,
+            open_channel(handle, &term, current, &env, start),
+        )
+        .await
+        .map_err(|_| stalled(&label))??;
         let (mut read, write) = channel.split();
         let writer = tokio::spawn(writer(
             write,
@@ -408,7 +414,16 @@ async fn session_inner(
             Arc::clone(&size),
             Arc::clone(shared),
         ));
-        let result = pump(&label, handle, &mut read, events, &*output, start).await;
+        let result = pump(
+            &label,
+            handle,
+            &mut read,
+            events,
+            &*output,
+            start,
+            timeouts.connect,
+        )
+        .await;
         writer.abort();
         let _ = writer.await;
         let reason = match (start, result.reason) {
@@ -429,6 +444,12 @@ async fn session_inner(
         }
         return Ok(reason);
     }
+}
+
+/// The server stopped answering after the login, before the shell ran.
+fn stalled(label: &str) -> CloseReason {
+    log::warn!("[{label}] the server stopped answering while opening the terminal");
+    CloseReason::LoginTimeout
 }
 
 /// What a session channel runs.
@@ -551,9 +572,13 @@ async fn pump(
     events: &mpsc::UnboundedSender<Event>,
     output: &dyn OutputSink,
     start: Start<'_>,
+    reply_limit: Duration,
 ) -> PumpResult {
-    // Replies still expected: the PTY request, then the shell or exec request.
+    // Replies still expected: the PTY request, then the shell or exec request. They must
+    // arrive within `reply_limit` (decision 066).
     let mut pending_replies = 2u8;
+    let replies_due = tokio::time::sleep(reply_limit);
+    tokio::pin!(replies_due);
     let mut exited = false;
     let mut exit_status = None;
     let started = match start {
@@ -614,6 +639,9 @@ async fn pump(
                     };
                 }
             },
+            () = &mut replies_due, if pending_replies > 0 => {
+                return result(stalled(label), false, exit_status);
+            }
             ended = &mut *handle => {
                 let reason = match ended {
                     _ if exited => CloseReason::Exited,
@@ -717,15 +745,26 @@ mod tests {
         assert!(!handle.is_closed());
     }
 
-    /// A russh server on a local TCP port that rejects `none` and answers passwords as
-    /// `stall` says: never (a server that stopped answering) or with a quick rejection.
-    async fn login_test_server(stall: bool) -> (u16, KnownHost) {
+    /// How the login test server behaves.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Behaviour {
+        /// Never answers a password (a server that stopped answering).
+        StallLogin,
+        /// Rejects every password at once.
+        Reject,
+        /// Accepts the password, then never answers the channel open.
+        StallChannel,
+    }
+
+    /// A russh server on a local TCP port that rejects `none` and answers as `behaviour`
+    /// says.
+    async fn login_test_server(behaviour: Behaviour) -> (u16, KnownHost) {
         use russh::keys::PrivateKey;
         use russh::keys::ssh_key::private::Ed25519Keypair;
         use russh::server;
 
         struct Server {
-            stall: bool,
+            behaviour: Behaviour,
         }
         impl server::Handler for Server {
             type Error = russh::Error;
@@ -737,8 +776,10 @@ mod tests {
                 _user: &str,
                 _password: &str,
             ) -> Result<server::Auth, Self::Error> {
-                if self.stall {
-                    std::future::pending::<()>().await;
+                match self.behaviour {
+                    Behaviour::StallLogin => std::future::pending::<()>().await,
+                    Behaviour::StallChannel => return Ok(server::Auth::Accept),
+                    Behaviour::Reject => {}
                 }
                 Ok(server::Auth::Reject {
                     proceed_with_methods: Some(russh::MethodSet::from(
@@ -746,6 +787,15 @@ mod tests {
                     )),
                     partial_success: false,
                 })
+            }
+            async fn channel_open_session(
+                &mut self,
+                _channel: russh::Channel<server::Msg>,
+                _reply: server::ChannelOpenHandle,
+                _session: &mut server::Session,
+            ) -> Result<(), Self::Error> {
+                std::future::pending::<()>().await;
+                Ok(())
             }
         }
 
@@ -770,7 +820,7 @@ mod tests {
         });
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("accept");
-            if let Ok(running) = server::run_stream(config, stream, Server { stall }).await {
+            if let Ok(running) = server::run_stream(config, stream, Server { behaviour }).await {
                 let _ = running.await;
             }
         });
@@ -810,7 +860,7 @@ mod tests {
     /// Decision 065: a server that stops answering during login closes the session plainly.
     #[tokio::test]
     async fn a_server_that_stalls_during_login_times_out() {
-        let (port, known) = login_test_server(true).await;
+        let (port, known) = login_test_server(Behaviour::StallLogin).await;
         let params = login_test_params(port, known, Some("pw"));
         let (_handle, mut events) = crate::start(
             &tokio::runtime::Handle::current(),
@@ -834,10 +884,36 @@ mod tests {
         );
     }
 
+    /// Decision 066: a server that never opens the terminal after the login closes the
+    /// session plainly instead of staying in "Authenticating".
+    #[tokio::test]
+    async fn a_server_that_stalls_after_login_times_out() {
+        let (port, known) = login_test_server(Behaviour::StallChannel).await;
+        let params = login_test_params(port, known, Some("pw"));
+        let (_handle, mut events) = crate::start(
+            &tokio::runtime::Handle::current(),
+            params,
+            Arc::new(NoOutput),
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = events.recv().await {
+                match event {
+                    Event::Status(Status::Connected) => panic!("never connected"),
+                    Event::Closed(reason) => return reason,
+                    _ => {}
+                }
+            }
+            panic!("no Closed event");
+        })
+        .await
+        .expect("opening the terminal has a time limit");
+        assert_eq!(closed, CloseReason::LoginTimeout);
+    }
+
     /// Decision 065: time the user spends on a password prompt does not count.
     #[tokio::test]
     async fn time_on_the_password_prompt_does_not_count_toward_the_login_limit() {
-        let (port, known) = login_test_server(false).await;
+        let (port, known) = login_test_server(Behaviour::Reject).await;
         let params = login_test_params(port, known, None);
         let (_handle, mut events) = crate::start(
             &tokio::runtime::Handle::current(),
