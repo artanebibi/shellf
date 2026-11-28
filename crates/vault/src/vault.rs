@@ -400,6 +400,7 @@ pub(crate) mod tests {
             keys: Default::default(),
             network: Default::default(),
             files: Default::default(),
+            status: Default::default(),
             tags: vec!["t1".into()],
             location: Location {
                 country: CountryCode::parse("NL").expect("valid"),

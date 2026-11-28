@@ -29,6 +29,7 @@ fn session(name: &str, host: &str, user: &str, city: &str, auth: Auth) -> Sessio
         keys: Default::default(),
         network: Default::default(),
         files: Default::default(),
+        status: Default::default(),
         tags: vec!["zanzibar-tag".into()],
         location: Location {
             country: CountryCode::parse("IS").expect("valid"),

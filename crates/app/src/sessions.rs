@@ -697,6 +697,17 @@ impl SessionManager {
         self.get(id)?.handle.clone()
     }
 
+    /// The connection handles of every open tab of a saved session, newest first (status
+    /// checks reach machines behind a jump host through them, decision 130).
+    pub fn saved_handles(&self) -> Vec<(shellf_core::SessionId, SessionHandle)> {
+        self.sessions
+            .iter()
+            .rev()
+            .filter(|s| !matches!(s.state, TabState::Disconnected { .. }))
+            .filter_map(|s| Some((s.saved_id()?, s.handle.clone()?)))
+            .collect()
+    }
+
     /// The runtime the sessions run on.
     pub fn runtime(&self) -> tokio::runtime::Handle {
         self.runtime.clone()

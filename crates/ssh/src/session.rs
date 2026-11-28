@@ -476,6 +476,42 @@ impl SessionHandle {
     }
 }
 
+impl SessionHandle {
+    /// Asks the server to open a TCP connection to `host:port` and closes it again (spec
+    /// F14: a machine behind this jump host is checked through its open connection).
+    /// `None` while the session is not logged in (or has ended): nothing was tried.
+    /// `Some(Ok(time))` when the server reached the port, `Some(Err(()))` when it could not
+    /// or did not answer within `timeout`.
+    pub fn probe_port(
+        &self,
+        host: String,
+        port: u16,
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Option<Result<Duration, ()>>> + Send + 'static {
+        let conn = self.shared.conn.subscribe();
+        async move {
+            let handle = match &*conn.borrow() {
+                Conn::Up(handle) => Arc::clone(handle),
+                Conn::Pending | Conn::Ended => return None,
+            };
+            let started = std::time::Instant::now();
+            let opened = tokio::time::timeout(
+                timeout,
+                handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0),
+            )
+            .await;
+            match opened {
+                Ok(Ok(channel)) => {
+                    let elapsed = started.elapsed();
+                    let _ = channel.close().await;
+                    Some(Ok(elapsed))
+                }
+                Ok(Err(_)) | Err(_) => Some(Err(())),
+            }
+        }
+    }
+}
+
 /// Starts one session task on `runtime`. Events arrive on the returned receiver, starting
 /// with `Status(Connecting)` and always ending with exactly one `Closed`.
 pub fn start(

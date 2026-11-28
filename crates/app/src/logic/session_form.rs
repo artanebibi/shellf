@@ -4,7 +4,7 @@
 //! else has a default. Number fields left empty mean "use the app default".
 
 use shellf_core::settings::{FONT_SIZE_RANGE, MAX_SCROLLBACK_LINES};
-use shellf_core::{CountryCode, EnvVar, Location, quick_connect};
+use shellf_core::{CountryCode, EnvVar, Location, StatusOptions, quick_connect};
 
 /// The form's fields that can be wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub enum Field {
     Scrollback,
     ProxyHost,
     ProxyPort,
+    StatusInterval,
 }
 
 /// One wrong field and why, shown under it.
@@ -51,6 +52,7 @@ pub struct FormInput<'a> {
     pub env: &'a str,
     pub font_size: &'a str,
     pub scrollback: &'a str,
+    pub status_interval: &'a str,
 }
 
 /// A form that passed the checks. Machine data: `Debug` hides it.
@@ -68,6 +70,7 @@ pub struct Checked {
     pub env: Vec<EnvVar>,
     pub font_size: Option<f32>,
     pub scrollback_lines: Option<u32>,
+    pub status_interval_secs: Option<u32>,
 }
 
 impl std::fmt::Debug for Checked {
@@ -114,6 +117,18 @@ pub fn check(input: &FormInput<'_>) -> Result<Checked, Vec<FieldError>> {
         &format!("Scrollback must be a number of lines from 0 to {MAX_SCROLLBACK_LINES}."),
         &mut errors,
     );
+    let status_interval_secs = number(
+        input.status_interval,
+        StatusOptions::MIN_INTERVAL,
+        StatusOptions::MAX_INTERVAL,
+        Field::StatusInterval,
+        &format!(
+            "The check interval must be a number of seconds from {} to {}.",
+            StatusOptions::MIN_INTERVAL,
+            StatusOptions::MAX_INTERVAL
+        ),
+        &mut errors,
+    );
     let font_size = match input.font_size.trim() {
         "" => None,
         text => match text.replace(',', ".").parse::<f32>() {
@@ -157,6 +172,7 @@ pub fn check(input: &FormInput<'_>) -> Result<Checked, Vec<FieldError>> {
                 env,
                 font_size,
                 scrollback_lines,
+                status_interval_secs,
             })
         }
         _ => Err(errors),
@@ -478,6 +494,7 @@ mod tests {
             font_size: "100",
             scrollback: "-1",
             env: "no equals",
+            status_interval: "5",
             ..Default::default()
         })
         .expect_err("invalid");
@@ -490,6 +507,7 @@ mod tests {
                 Field::ConnectTimeout,
                 Field::Keepalive,
                 Field::Scrollback,
+                Field::StatusInterval,
                 Field::FontSize,
                 Field::Env
             ]
@@ -511,11 +529,13 @@ mod tests {
             env: "LANG=C.UTF-8; _X = a b ",
             font_size: "12,5",
             scrollback: "5000",
+            status_interval: "120",
         })
         .expect("valid");
         assert_eq!(checked.host, "2001:db8::1");
         assert_eq!(checked.tags, ["web", "prod"]);
         assert_eq!(checked.keepalive_secs, Some(0));
+        assert_eq!(checked.status_interval_secs, Some(120));
         assert_eq!(checked.font_size, Some(12.5));
         assert_eq!(checked.env.len(), 2);
         assert_eq!(checked.env[1].name, "_X");

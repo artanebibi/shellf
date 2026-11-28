@@ -91,6 +91,8 @@ pub struct Services {
     pub lock_request: Entity<LockRequest>,
     /// File panel uploads and downloads (spec F6), on the tokio runtime.
     pub transfers: shellf_sftp::TransferQueue,
+    /// Status checks (spec F14) on the same runtime.
+    pub status: Rc<crate::status::StatusService>,
 }
 
 impl Services {
@@ -110,6 +112,7 @@ impl Services {
         let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
         let transfers = shellf_sftp::TransferQueue::new(runtime.handle());
         let sessions = RefCell::new(SessionManager::new(runtime.handle().clone(), ui_tx));
+        let status = crate::status::StatusService::new(runtime.handle(), cx);
         let sessions_changed = cx.new(|_| SessionsChanged);
         let vault_changed = cx.new(|_| VaultChanged);
         let lock_request = cx.new(|_| LockRequest);
@@ -140,7 +143,9 @@ impl Services {
             next_window: Cell::new(MAIN_WINDOW + 1),
             lock_request,
             transfers,
+            status,
         });
+        crate::status::StatusService::attach(&services, cx);
         services.clone().start_pump(ui_rx, cx);
         crate::ui::theme::set(&services.window_theme());
         services.load_user_themes(cx);
@@ -234,6 +239,7 @@ impl Services {
         // Wiped (zeroized) now: they may only wait in memory while unlocked.
         self.pending_logins.borrow_mut().clear();
         self.clear_highlight();
+        self.status.pause(cx);
         let disconnect = self.settings.borrow().disconnect_on_lock;
         self.close_detached_windows(cx);
         self.sessions.borrow_mut().lock(disconnect);

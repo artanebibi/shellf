@@ -21,6 +21,8 @@ mod services;
 #[cfg(windows)]
 mod sessions;
 #[cfg(windows)]
+mod status;
+#[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]

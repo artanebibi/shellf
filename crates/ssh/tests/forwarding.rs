@@ -421,3 +421,29 @@ async fn a_proxy_that_refuses_gives_a_plain_error() {
         "closed:Proxy: The proxy does not allow connections to this server."
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_port_through_the_session() {
+    let Some(s) = server("probe_port_through_the_session") else {
+        return;
+    };
+    let echo = echo_server().await;
+    let (handle, mut log) = open(&s, params(&s)).await;
+    let timeout = Duration::from_secs(5);
+    // Not logged in yet: nothing is tried.
+    assert_eq!(
+        handle.probe_port("127.0.0.1".into(), echo, timeout).await,
+        None
+    );
+    connected(&mut log).await;
+    let open = handle.probe_port("127.0.0.1".into(), echo, timeout).await;
+    assert!(matches!(open, Some(Ok(_))), "{open:?}");
+    let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let closed_port = closed.local_addr().expect("addr").port();
+    drop(closed);
+    let refused = handle
+        .probe_port("127.0.0.1".into(), closed_port, timeout)
+        .await;
+    assert_eq!(refused, Some(Err(())));
+    close(handle, log).await;
+}

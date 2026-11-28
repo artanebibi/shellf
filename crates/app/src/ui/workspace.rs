@@ -103,6 +103,7 @@ impl WorkspaceView {
             cx.new(|cx| super::file_panel::FilePanel::new(services, window, cx))
         };
         let subscriptions = vec![
+            cx.observe(&services.status.changed, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &sidebar,
                 window,
@@ -944,10 +945,19 @@ impl WorkspaceView {
         let left = match sessions.active() {
             Some(s) => {
                 let size = s.terminal.size();
-                status_line(&s.title, &s.state, size.cols, size.rows)
+                let mut line = status_line(&s.title, &s.state, size.cols, size.rows);
+                if let Some(saved) = s.saved_id() {
+                    let state = self.services.status.state(saved);
+                    if state != shellf_status::State::NotChecked {
+                        line.push_str(" \u{b7} ");
+                        line.push_str(&crate::status::describe(&state));
+                    }
+                }
+                line
             }
             None => "Not connected".to_string(),
         };
+        let summary = self.services.status.summary();
         let count = tab_count(sessions.layout().tabs_in(MAIN_WINDOW).count());
         div()
             .flex()
@@ -967,7 +977,7 @@ impl WorkspaceView {
                     .flex()
                     .gap(px(16.))
                     .child(count)
-                    .child("0 online \u{b7} 0 offline")
+                    .when_some(summary, |d, text| d.child(SharedString::from(text)))
                     .child(auto_lock_status(minutes)),
             )
     }

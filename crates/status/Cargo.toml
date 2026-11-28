@@ -1,0 +1,20 @@
+[package]
+name = "shellf-status"
+description = "shellf status checks (spec F14): schedule, state rules and the checker on tokio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+shellf-core.workspace = true
+log.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ pub mod reconnect;
 pub mod sequencer;
 pub mod session_form;
 pub mod slot;
+pub mod status;
 pub mod stress;
 pub mod tabs;
 pub mod term_geometry;
