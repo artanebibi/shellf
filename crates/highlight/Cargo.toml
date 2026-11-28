@@ -1,0 +1,16 @@
+[package]
+name = "shellf-highlight"
+description = "shellf keyword highlighting: rule sets, built-in sets, one compiled matcher, per-row cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+regex.workspace = true
+shellf-core.workspace = true
+shellf-term.workspace = true
+
+[lints]
+workspace = true

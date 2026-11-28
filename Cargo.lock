@@ -5133,6 +5133,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shellf-highlight"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "shellf-core",
+ "shellf-term",
+]
+
+[[package]]
 name = "shellf-ssh"
 version = "0.1.0"
 dependencies = [
