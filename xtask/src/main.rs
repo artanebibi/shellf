@@ -2,7 +2,11 @@
 //!
 //! `cargo run -p xtask -- geo <raw-dir>`: reads the GeoNames files downloaded by
 //! `scripts/fetch-geo-data.sh` and writes the compact data files in `assets/geo/`.
+//!
+//! `cargo run -p xtask --release -- borders <raw-dir>`: reads the Natural Earth countries
+//! downloaded by `scripts/fetch-map-data.sh` and writes `assets/geo/borders.bin`.
 
+mod borders;
 mod geo;
 
 use std::path::{Path, PathBuf};
@@ -12,7 +16,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
         [cmd, raw] if cmd == "geo" => run_geo(Path::new(raw)),
-        _ => Err("usage: cargo run -p xtask -- geo <raw-dir>".to_string()),
+        [cmd, raw] if cmd == "borders" => run_borders(Path::new(raw)),
+        _ => Err("usage: cargo run -p xtask -- geo|borders <raw-dir>".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -45,6 +50,22 @@ fn run_geo(raw: &Path) -> Result<(), String> {
         println!("wrote assets/geo/{name} ({} bytes)", text.len());
     }
     println!("{}", out.summary);
+    Ok(())
+}
+
+fn run_borders(raw: &Path) -> Result<(), String> {
+    let (bytes, summary) = borders::generate(raw)?;
+    let path = workspace_root()
+        .join("assets")
+        .join("geo")
+        .join(borders::OUTPUT);
+    std::fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", borders::OUTPUT))?;
+    println!(
+        "wrote assets/geo/{} ({} bytes)",
+        borders::OUTPUT,
+        bytes.len()
+    );
+    println!("{summary}");
     Ok(())
 }
 
