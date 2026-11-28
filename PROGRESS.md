@@ -3,12 +3,18 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M5 Map and status
+## Current milestone: M6 (owner's changes first, decision 064)
+
+**Started 28 Nov 2026**, one development agent: left activity bar (Sessions / SSH browser),
+remote monitoring bar, folder icons, app icon, new home screen. Screen-share mode is dropped.
+Then the rest of M6 (macros, import, backup and restore, installer).
+
+## Built, waiting for the owner's test: M5 Map and status
 
 **Built 28 Nov 2026** by one development agent. 497 tests pass here, including TCP checks
 against the real test server. Status checks (`crates/status`, ICMP in `crates/win`, decision 130)
 and the machine map (Natural Earth borders, 2.3 MB of map data in total, Miller projection,
-decision 131). Open: P-100…P-104. Waiting for the owner's Windows test.
+decision 131). Open: P-100…P-103. Waiting for the owner's Windows test.
 
 Acceptance (owner tests): [ ] the map works with the network adapter disabled; [ ] 1,000 pins at
 60 fps; [ ] 500 machines checked with no typing lag; [ ] machines behind a jump host show the
@@ -188,7 +194,6 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-101 | Status dot on tabs (today: sidebar, status bar, map) | `crates/app/src/ui/workspace.rs` | M5 follow-up (decision 130) |
 | P-102 | Optional Windows notification when a machine goes offline or comes back (spec F14) | `crates/app/src/status.rs` | M5 follow-up (decision 130) |
 | P-103 | Session form: place a custom city by clicking on the map (spec F13) | `crates/app/src/ui/map_view.rs` | M5 follow-up (decision 131) |
-| P-104 | Map: mask IPs in screen-share mode (spec F9, F13) once that mode exists | `crates/app/src/ui/map_view.rs` | with screen-share mode (decision 131) |
 
 ## Measurements
 
