@@ -3,7 +3,12 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M2 Sessions and themes
+## Current milestone: M3 Power layout and highlighting
+
+**Started 28 Nov 2026.** Two development agents, no separate review (owner's instruction, see
+CLAUDE.md): layout (split view, detach, MultiExec, F4, F5) and highlighting (F12).
+
+## Built, waiting for the owner's test: M2 Sessions and themes
 
 **Started 28 Nov 2026; built, reviewed and fixed the same day.** Roadmap: sidebar tree, search,
 quick connect (F1); session form with Basic and Advanced, including country and city (F2);
