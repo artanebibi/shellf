@@ -322,6 +322,7 @@ impl<T: Copy + Eq> Layout<T> {
         }
     }
 
+    #[cfg(test)]
     pub fn tabs(&self) -> &[Tab<T>] {
         &self.tabs
     }
@@ -559,6 +560,7 @@ impl<T: Copy + Eq> Layout<T> {
     }
 
     /// Every window other than the main one that holds a tab.
+    #[cfg(test)]
     pub fn other_windows(&self) -> Vec<WindowKey> {
         let mut out: Vec<WindowKey> = Vec::new();
         for tab in &self.tabs {

@@ -18,9 +18,10 @@ use shellf_core::{KnownHost, VaultData};
 use shellf_vault::{UnlockGuard, UnlockedVault, VaultStore, VaultWriter};
 
 use crate::logic::gate::AttemptGate;
+use crate::logic::panes::{Axis, MAIN_WINDOW, WindowKey};
 use crate::logic::sequencer::Sequencer;
 use crate::logic::slot::{Generation, Slot};
-use crate::sessions::{FollowUp, SessionId, SessionManager, Target, UiMsg};
+use crate::sessions::{FollowUp, Place, SessionId, SessionManager, Target, UiMsg};
 
 /// Views observe this entity; it is notified after every saved vault edit, after unlock and
 /// on lock, so views that show vault data (the sidebar) re-read or wipe it. Carries no data.
@@ -29,6 +30,10 @@ pub struct VaultChanged;
 /// Views observe this entity; it is notified whenever any session changed (new output,
 /// status, prompts). Carries no data.
 pub struct SessionsChanged;
+
+/// The root view observes this entity: a detached window asked to lock the app (its Lock
+/// shortcut). Carries no data.
+pub struct LockRequest;
 
 /// Everything the views share.
 pub struct Services {
@@ -77,6 +82,11 @@ pub struct Services {
     /// Passwords accepted with "Save in the vault" while a password change ran: kept in
     /// memory only (zeroized on drop), saved after the change, wiped on lock.
     pending_logins: RefCell<Vec<(shellf_core::SessionId, shellf_core::SecretString)>>,
+    /// Detached tab windows (spec F4). They close when the app locks (hard rule 6).
+    pub windows: RefCell<Vec<(WindowKey, gpui::AnyWindowHandle)>>,
+    next_window: Cell<WindowKey>,
+    /// Notified when a detached window asks to lock.
+    pub lock_request: Entity<LockRequest>,
 }
 
 impl Services {
@@ -97,6 +107,7 @@ impl Services {
         let sessions = RefCell::new(SessionManager::new(runtime.handle().clone(), ui_tx));
         let sessions_changed = cx.new(|_| SessionsChanged);
         let vault_changed = cx.new(|_| VaultChanged);
+        let lock_request = cx.new(|_| LockRequest);
         let services = Rc::new(Self {
             data_dir,
             store,
@@ -119,6 +130,9 @@ impl Services {
             vault_busy: Arc::new(AtomicBool::new(false)),
             pending_known_hosts: RefCell::new(Vec::new()),
             pending_logins: RefCell::new(Vec::new()),
+            windows: RefCell::new(Vec::new()),
+            next_window: Cell::new(MAIN_WINDOW + 1),
+            lock_request,
         });
         services.clone().start_pump(ui_rx, cx);
         crate::ui::theme::set(&services.window_theme());
@@ -208,9 +222,33 @@ impl Services {
         // Wiped (zeroized) now: they may only wait in memory while unlocked.
         self.pending_logins.borrow_mut().clear();
         let disconnect = self.settings.borrow().disconnect_on_lock;
+        self.close_detached_windows(cx);
         self.sessions.borrow_mut().lock(disconnect);
         self.notify_sessions(cx);
         self.notify_vault(cx);
+    }
+
+    /// A key for a new detached window.
+    pub fn new_window_key(&self) -> WindowKey {
+        let key = self.next_window.get();
+        self.next_window.set(key + 1);
+        key
+    }
+
+    /// Hard rule 6: on lock every detached window closes at once and its tabs go back to
+    /// the main window, which shows only the unlock screen.
+    pub fn close_detached_windows(&self, cx: &mut App) {
+        let windows = std::mem::take(&mut *self.windows.borrow_mut());
+        for (key, handle) in windows {
+            self.sessions.borrow_mut().return_to_main(key);
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    /// A detached window closed (its close button or its last tab left).
+    pub fn forget_window(&self, key: WindowKey) {
+        self.windows.borrow_mut().retain(|(k, _)| *k != key);
+        self.sessions.borrow_mut().return_to_main(key);
     }
 
     /// A copy of the vault's known hosts, read on a background thread.
@@ -303,6 +341,16 @@ impl Services {
     /// Opens a saved session in a new tab and connects at once with its saved login
     /// (decision 062). The vault is read on a background thread; the tab keeps no secret.
     pub fn open_saved(self: &Rc<Self>, saved: shellf_core::SessionId, cx: &mut App) {
+        self.open_saved_at(saved, Place::NewTab(MAIN_WINDOW), cx);
+    }
+
+    /// Like [`Self::open_saved`], with the new pane at `place` ("Open in split").
+    pub fn open_saved_at(
+        self: &Rc<Self>,
+        saved: shellf_core::SessionId,
+        place: Place,
+        cx: &mut App,
+    ) {
         let read = self.read_vault(
             move |data| Target::from_vault(data, saved).map(|(target, _login)| target),
             cx,
@@ -310,7 +358,7 @@ impl Services {
         let services = self.clone();
         cx.spawn(async move |cx| match read.await {
             Some(Some(target)) => {
-                let _ = cx.update(|cx| services.connect(target, cx));
+                let _ = cx.update(|cx| services.connect_at(target, place, cx));
             }
             Some(None) => log::warn!("a saved session could not be opened: it no longer exists"),
             None => log::info!("a saved session was not opened: the vault is locked"),
@@ -318,12 +366,92 @@ impl Services {
         .detach();
     }
 
+    /// Opens saved sessions as tiled panes, up to four per tab (spec F1 "open a folder as
+    /// tiled panes"). One vault read for all of them, on a background thread.
+    pub fn open_saved_tiled(self: &Rc<Self>, saved: Vec<shellf_core::SessionId>, cx: &mut App) {
+        let read = self.read_vault(
+            move |data| {
+                saved
+                    .iter()
+                    .filter_map(|&id| Target::from_vault(data, id).map(|(target, _login)| target))
+                    .collect::<Vec<_>>()
+            },
+            cx,
+        );
+        let services = self.clone();
+        cx.spawn(async move |cx| match read.await {
+            Some(targets) => {
+                let _ = cx.update(|cx| {
+                    let ids: Vec<SessionId> = targets
+                        .into_iter()
+                        .map(|target| {
+                            let config = services.term_config_for(Some(&target.look));
+                            services
+                                .sessions
+                                .borrow_mut()
+                                .open(target, config, Place::Later)
+                        })
+                        .collect();
+                    services.sessions.borrow_mut().tile(&ids, MAIN_WINDOW);
+                    services.notify_sessions(cx);
+                    for id in ids {
+                        services.start_session(id, cx);
+                    }
+                });
+            }
+            None => log::info!("saved sessions were not opened: the vault is locked"),
+        })
+        .detach();
+    }
+
     /// Opens a tab and connects (quick connect or the connect form).
     pub fn connect(self: &Rc<Self>, target: Target, cx: &mut App) {
+        self.connect_at(target, Place::NewTab(MAIN_WINDOW), cx);
+    }
+
+    /// Opens a pane at `place` and connects.
+    pub fn connect_at(self: &Rc<Self>, target: Target, place: Place, cx: &mut App) {
         let config = self.term_config_for(Some(&target.look));
-        let id = self.sessions.borrow_mut().open(target, config);
+        let id = self.sessions.borrow_mut().open(target, config, place);
         self.notify_sessions(cx);
         self.start_session(id, cx);
+    }
+
+    /// Split right / split down (Ctrl+Shift+D / Ctrl+Shift+E): a new session to the same
+    /// machine beside the focused pane of `window`. A saved session reads its login again
+    /// from the vault; a quick-connect one reuses its target (it holds no secret). Returns
+    /// false if there is no pane to split or its tab already has four panes.
+    pub fn split_focused(self: &Rc<Self>, window: WindowKey, axis: Axis, cx: &mut App) -> bool {
+        let (at, target, title) = {
+            let sessions = self.sessions.borrow();
+            let Some(at) = sessions.focused_in(window) else {
+                return false;
+            };
+            if !sessions.layout().can_split(at) {
+                return false;
+            }
+            let Some(session) = sessions.get(at) else {
+                return false;
+            };
+            (at, session.target.clone(), session.title.clone())
+        };
+        let place = Place::Split { at, axis };
+        match target {
+            Some(target) => self.connect_at(target, place, cx),
+            None => {
+                // A demo terminal (`--stress-tabs`): another demo pane.
+                let pattern = crate::logic::stress::ansi_pattern(
+                    at,
+                    crate::logic::stress::GRID_ROWS,
+                    crate::logic::stress::GRID_COLS,
+                );
+                self.sessions
+                    .borrow_mut()
+                    .open_demo(title, self.term_config(), pattern, place);
+                self.notify_sessions(cx);
+            }
+        }
+        true
     }
 
     /// R on a disconnected tab: reconnect with the same parameters.
@@ -523,7 +651,15 @@ impl Services {
                     crate::logic::stress::GRID_ROWS,
                     crate::logic::stress::GRID_COLS,
                 );
-                sessions.open_demo(format!("Test tab {n}"), self.term_config(), pattern);
+                sessions.open_demo(
+                    format!("Test tab {n}"),
+                    self.term_config(),
+                    pattern,
+                    Place::NewTab(MAIN_WINDOW),
+                );
+            }
+            if let Some(first) = sessions.sessions().first().map(|s| s.id) {
+                sessions.set_active(first);
             }
         }
         log::info!("GPU stress mode: {count} demo terminals");

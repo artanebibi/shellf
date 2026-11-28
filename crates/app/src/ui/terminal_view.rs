@@ -36,7 +36,7 @@ use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
 use crate::logic::paste::{PendingPaste, drop_if_gone};
 use crate::logic::tabs::TabState;
 use crate::logic::term_geometry::{
-    SelectionGrow, WheelAccumulator, cell_at, cell_height, grid_size, selection_grow, zoom,
+    SelectionGrow, WheelAccumulator, cell_at, cell_height, grid_size, selection_grow,
 };
 use crate::services::Services;
 use crate::sessions::SessionId;
@@ -63,6 +63,8 @@ enum Drag {
 
 pub struct TerminalView {
     services: Rc<Services>,
+    /// The session this pane shows (split view: one view per pane).
+    session: SessionId,
     focus_handle: FocusHandle,
     layout: Option<GridLayout>,
     drag: Drag,
@@ -118,7 +120,12 @@ fn colour(c: Rgb) -> Hsla {
 }
 
 impl TerminalView {
-    pub fn new(services: Rc<Services>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        services: Rc<Services>,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let subscriptions = vec![
             cx.on_focus(&focus_handle, window, |this, _, cx| {
@@ -130,6 +137,7 @@ impl TerminalView {
         ];
         Self {
             services,
+            session,
             focus_handle,
             layout: None,
             drag: Drag::None,
@@ -146,10 +154,10 @@ impl TerminalView {
         window.focus(&self.focus_handle);
     }
 
-    /// The active session: id, terminal and state.
+    /// This pane's session: id, terminal and state (`None` once it closed).
     fn active(&self) -> Option<(SessionId, Terminal, TabState)> {
         let sessions = self.services.sessions.borrow();
-        let s = sessions.active()?;
+        let s = sessions.get(self.session)?;
         Some((s.id, s.terminal.clone(), s.state.clone()))
     }
 
@@ -163,6 +171,22 @@ impl TerminalView {
         {
             self.send(id, bytes);
         }
+        if focused {
+            // The tab title and status bar follow the focused pane.
+            let changed = {
+                let mut sessions = self.services.sessions.borrow_mut();
+                let tab = sessions.layout().tab_of(self.session);
+                let already = tab.is_some_and(|t| t.focused == self.session)
+                    && sessions.layout().is_visible(self.session);
+                if !already {
+                    sessions.set_active(self.session);
+                }
+                !already
+            };
+            if changed {
+                self.services.notify_sessions(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -170,7 +194,7 @@ impl TerminalView {
     fn session_keys(&self) -> shellf_core::KeyOptions {
         let sessions = self.services.sessions.borrow();
         sessions
-            .active()
+            .get(self.session)
             .and_then(|s| s.target.as_ref())
             .map(|t| t.keys)
             .unwrap_or_default()
@@ -191,11 +215,11 @@ impl TerminalView {
         }
     }
 
-    /// Sends typed bytes: back to live output first, selection gone (spec F3).
-    fn send_typed(&self, id: SessionId, terminal: &Terminal, bytes: Vec<u8>) {
-        terminal.scroll_to_bottom();
-        terminal.clear_selection();
-        self.send(id, bytes);
+    /// Sends typed input or a paste, encoded for each receiving terminal: this pane, or
+    /// with MultiExec every pane that takes part (spec F5). Each goes back to live output
+    /// and loses its selection (spec F3). True if anything was sent.
+    fn send_typed(&self, id: SessionId, encode: impl FnMut(&Terminal) -> Option<Vec<u8>>) -> bool {
+        self.services.sessions.borrow().send_each(id, encode)
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -249,15 +273,11 @@ impl TerminalView {
             m.platform,
         ) {
             KeyDecision::Encode(key, mods) => {
-                let encoded = input::encode_key(
-                    to_key(key),
-                    to_mods(mods),
-                    &terminal.modes(),
-                    self.backspace_mode(),
-                );
-                if let Some(bytes) = encoded {
+                let (key, mods, backspace) = (to_key(key), to_mods(mods), self.backspace_mode());
+                // Decide on this pane's own modes whether the key is for the shell at all.
+                if input::encode_key(key, mods, &terminal.modes(), backspace).is_some() {
                     cx.stop_propagation();
-                    self.send_typed(id, &terminal, bytes);
+                    self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace));
                     cx.notify();
                 }
             }
@@ -266,12 +286,11 @@ impl TerminalView {
     }
 
     fn send_key(&mut self, key: Key, mods: Mods) {
-        if let Some((id, terminal, state)) = self.active()
+        if let Some((id, _, state)) = self.active()
             && !state.can_reconnect()
-            && let Some(bytes) =
-                input::encode_key(key, mods, &terminal.modes(), self.backspace_mode())
         {
-            self.send_typed(id, &terminal, bytes);
+            let backspace = self.backspace_mode();
+            self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace));
         }
     }
 
@@ -339,19 +358,10 @@ impl TerminalView {
         }
     }
 
-    /// Pastes into session `id` only, if it still exists and is connected.
+    /// Pastes into session `id` (and with MultiExec every pane that takes part), if it
+    /// still exists and is connected.
     fn paste_into(&self, id: SessionId, text: &str) {
-        let target = {
-            let sessions = self.services.sessions.borrow();
-            sessions
-                .get(id)
-                .filter(|s| !s.state.can_reconnect())
-                .map(|s| s.terminal.clone())
-        };
-        if let Some(terminal) = target {
-            let bytes = input::encode_paste(text, &terminal.modes());
-            self.send_typed(id, &terminal, bytes);
-        }
+        self.send_typed(id, |t| Some(input::encode_paste(text, &t.modes())));
     }
 
     /// Drops a pending paste whose tab was closed.
@@ -365,10 +375,9 @@ impl TerminalView {
     /// The confirmation shows only on the tab the text was pasted into.
     fn paste_shown(&mut self) -> bool {
         self.drop_stale_paste();
-        let active = self.services.sessions.borrow().active_id();
         self.pending_paste
             .as_ref()
-            .is_some_and(|p| p.shown_on(active))
+            .is_some_and(|p| p.shown_on(Some(self.session)))
     }
 
     fn confirm_pending_paste(&mut self) {
@@ -390,13 +399,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Ctrl+= / Ctrl+-: this pane alone if its session has its own font size (P-009),
+    /// else the Settings font size.
     fn change_zoom(&mut self, step: f32, cx: &mut Context<Self>) {
-        {
-            let mut settings = self.services.settings.borrow_mut();
-            let size = settings.terminal.font_size();
-            settings.terminal.font_size = zoom(size, step, shellf_core::settings::FONT_SIZE_RANGE);
-        }
-        self.services.save_settings(cx).detach();
+        self.services.zoom_pane(self.session, step, cx);
         cx.notify();
     }
 
@@ -849,10 +855,10 @@ impl EntityInputHandler for TerminalView {
         if text.is_empty() || self.paste_shown() {
             return;
         }
-        if let Some((id, terminal, state)) = self.active()
+        if let Some((id, _, state)) = self.active()
             && !state.can_reconnect()
         {
-            self.send_typed(id, &terminal, text.as_bytes().to_vec());
+            self.send_typed(id, |_| Some(text.as_bytes().to_vec()));
             cx.notify();
         }
     }
@@ -1125,7 +1131,8 @@ impl Element for TerminalElement {
         let view = self.view.read(cx);
         let services = view.services.clone();
         let focused = view.focus_handle.is_focused(window);
-        let font_size = px(services.active_font_size());
+        let session = view.session;
+        let font_size = px(services.font_size_of(session));
 
         let mut base = gpui::font(FAMILY);
         base.features = gpui::FontFeatures::disable_ligatures();
@@ -1147,7 +1154,7 @@ impl Element for TerminalElement {
         );
         let (id, terminal) = {
             let sessions = services.sessions.borrow();
-            let s = sessions.active()?;
+            let s = sessions.get(session)?;
             (s.id, s.terminal.clone())
         };
         let scale = window.scale_factor();

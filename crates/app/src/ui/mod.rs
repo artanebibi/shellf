@@ -3,7 +3,9 @@
 
 pub mod color_picker;
 pub mod context_menu;
+pub mod detached;
 pub mod new_password;
+pub mod panes;
 pub mod password_form;
 pub mod place_picker;
 pub mod prompt;

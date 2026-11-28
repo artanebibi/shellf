@@ -36,6 +36,7 @@ impl MenuItem {
     }
 
     /// An item that cannot be used yet, with the reason as its tooltip.
+    #[allow(dead_code)] // For menu items whose feature comes in a later milestone.
     pub fn disabled(label: impl Into<SharedString>, note: &'static str) -> Self {
         Self {
             label: label.into(),

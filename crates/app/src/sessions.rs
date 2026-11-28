@@ -25,8 +25,21 @@ use shellf_ssh::{
 };
 use shellf_term::{TermConfig, TermHost, TermSize, Terminal};
 
+use crate::logic::multiexec::MultiExec;
+use crate::logic::panes::{Axis, Layout, MAIN_WINDOW, Removed, TabId, WindowKey};
 use crate::logic::reconnect::{Reached, should_retry};
 use crate::logic::tabs::{TabState, tab_label};
+
+/// Where a new session's pane goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A new tab in this window.
+    NewTab(WindowKey),
+    /// Beside or below pane `at` (a new tab if that tab is full).
+    Split { at: SessionId, axis: Axis },
+    /// No tab yet: [`SessionManager::tile`] places it.
+    Later,
+}
 
 /// Identifies one tab for the lifetime of the app.
 pub type SessionId = u64;
@@ -423,6 +436,8 @@ pub struct Session {
     pending_login: Option<SecretString>,
     /// Auto-reconnect state.
     backoff: crate::logic::reconnect::Backoff,
+    /// Ctrl+= / Ctrl+- steps for a session with its own font size (P-009); not saved.
+    pub zoom: f32,
 }
 
 impl Session {
@@ -515,7 +530,9 @@ impl Session {
 /// All sessions. Lives in `Services`, used on the UI thread only.
 pub struct SessionManager {
     sessions: Vec<Session>,
-    active: Option<SessionId>,
+    /// Which tab and pane each session is in (split view, detach).
+    layout: Layout<SessionId>,
+    multiexec: MultiExec<SessionId>,
     next_id: SessionId,
     next_dialog: DialogId,
     locked: bool,
@@ -535,7 +552,8 @@ impl SessionManager {
     pub fn new(runtime: tokio::runtime::Handle, ui: UnboundedSender<UiMsg>) -> Self {
         Self {
             sessions: Vec::new(),
-            active: None,
+            layout: Layout::new(),
+            multiexec: MultiExec::new(),
             next_id: 1,
             next_dialog: 1,
             // Nothing can reach a session before the first unlock.
@@ -557,29 +575,155 @@ impl SessionManager {
         self.sessions.iter_mut().find(|s| s.id == id)
     }
 
+    /// The focused pane of the main window's active tab.
     pub fn active(&self) -> Option<&Session> {
-        self.active.and_then(|id| self.get(id))
+        self.active_id().and_then(|id| self.get(id))
     }
 
     pub fn active_id(&self) -> Option<SessionId> {
-        self.active
+        self.layout.focused(MAIN_WINDOW)
     }
 
+    /// The focused pane of `window`'s active tab.
+    pub fn focused_in(&self, window: WindowKey) -> Option<SessionId> {
+        self.layout.focused(window)
+    }
+
+    pub fn layout(&self) -> &Layout<SessionId> {
+        &self.layout
+    }
+
+    pub fn multiexec(&self) -> &MultiExec<SessionId> {
+        &self.multiexec
+    }
+
+    /// Gives pane `id` focus and shows its tab.
     pub fn set_active(&mut self, id: SessionId) {
-        if let Some(session) = self.get_mut(id) {
+        if self.layout.focus(id)
+            && let Some(session) = self.get_mut(id)
+        {
             session.bell = false;
-            self.active = Some(id);
         }
     }
 
-    /// Ctrl+Tab / Ctrl+Shift+Tab.
-    pub fn cycle(&mut self, forward: bool) {
-        let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
-        let Some(current) = self.active.and_then(|a| ids.iter().position(|&i| i == a)) else {
-            return;
+    /// Shows tab `tab` in its window.
+    pub fn activate_tab(&mut self, tab: TabId) {
+        if self.layout.activate_tab(tab)
+            && let Some(id) = self.layout.tab(tab).map(|t| t.focused)
+        {
+            self.set_active(id);
+        }
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab among the tabs of `window`.
+    pub fn cycle(&mut self, window: WindowKey, forward: bool) {
+        self.layout.cycle(window, forward);
+        if let Some(id) = self.layout.focused(window) {
+            self.set_active(id);
+        }
+    }
+
+    /// Moves focus to the pane beside the focused one; returns the pane that got it.
+    pub fn focus_towards(
+        &mut self,
+        window: WindowKey,
+        direction: crate::logic::panes::Direction,
+    ) -> Option<SessionId> {
+        let id = self.layout.focus_towards(window, direction)?;
+        self.set_active(id);
+        Some(id)
+    }
+
+    pub fn set_ratio(&mut self, tab: TabId, key: SessionId, ratio: f32) -> bool {
+        self.layout.set_ratio(tab, key, ratio)
+    }
+
+    /// Detach (or bring back): moves tab `tab` to `window`.
+    pub fn move_tab(&mut self, tab: TabId, window: WindowKey) -> bool {
+        let moved = self.layout.move_tab(tab, window);
+        if moved {
+            log::info!("tab moved to window w{window}");
+        }
+        moved
+    }
+
+    /// A detached window closed: its tabs go back to the main window.
+    pub fn return_to_main(&mut self, window: WindowKey) {
+        self.layout.return_to_main(window);
+    }
+
+    /// Ctrl+Shift+M. Returns the new state.
+    pub fn toggle_multiexec(&mut self) -> bool {
+        let on = self.multiexec.toggle();
+        log::info!("MultiExec {}", if on { "on" } else { "off" });
+        on
+    }
+
+    /// A pane's MultiExec checkbox.
+    pub fn toggle_multiexec_pane(&mut self, id: SessionId) {
+        self.multiexec.toggle_pane(id);
+    }
+
+    /// How many panes take part in MultiExec (0 while off).
+    pub fn multiexec_count(&self) -> usize {
+        self.multiexec.count(self.sessions.iter().map(|s| s.id))
+    }
+
+    /// Typed input and pastes (spec F5): with MultiExec on and `origin` taking part, every
+    /// taking-part pane that is not disconnected gets `encode(its terminal)`; otherwise only
+    /// `origin`. Each pane encodes with its own terminal modes (cursor keys, bracketed
+    /// paste), goes back to live output and loses its selection. Returns true if anything
+    /// was sent. Nothing is sent while locked.
+    pub fn send_each(
+        &self,
+        origin: SessionId,
+        mut encode: impl FnMut(&Terminal) -> Option<Vec<u8>>,
+    ) -> bool {
+        if self.locked {
+            return false;
+        }
+        let broadcast = self.multiexec.is_target(origin);
+        let mut sent = false;
+        for session in &self.sessions {
+            let wanted = if broadcast {
+                self.multiexec.includes(session.id)
+            } else {
+                session.id == origin
+            };
+            if !wanted || session.state.can_reconnect() {
+                continue;
+            }
+            let Some(handle) = &session.handle else {
+                continue;
+            };
+            if let Some(bytes) = encode(&session.terminal) {
+                session.terminal.scroll_to_bottom();
+                session.terminal.clear_selection();
+                handle.send(bytes);
+                sent = true;
+            }
+        }
+        sent
+    }
+
+    /// Ctrl+= / Ctrl+- for a session with its own font size (P-009): changes its zoom so
+    /// the size stays in `range`. False if the session follows the Settings font size.
+    pub fn zoom(&mut self, id: SessionId, step: f32, range: (f32, f32)) -> bool {
+        let Some(session) = self.get_mut(id) else {
+            return false;
         };
-        let next = crate::logic::stress::cycle_index(current, ids.len(), forward);
-        self.set_active(ids[next]);
+        let Some(own) = session
+            .target
+            .as_ref()
+            .and_then(|t| t.look.font_size)
+            .filter(|s| s.is_finite())
+        else {
+            return false;
+        };
+        let own = own.clamp(range.0, range.1);
+        let next = (own + session.zoom + step).clamp(range.0, range.1);
+        session.zoom = next - own;
+        true
     }
 
     fn new_link(&mut self) -> (SessionId, Arc<Link>) {
@@ -595,7 +739,7 @@ impl SessionManager {
 
     /// Opens a tab in the Connecting state; call [`Self::start`] once the known hosts are
     /// ready.
-    pub fn open(&mut self, target: Target, config: TermConfig) -> SessionId {
+    pub fn open(&mut self, target: Target, config: TermConfig, place: Place) -> SessionId {
         let (id, link) = self.new_link();
         let terminal = Terminal::new(START_SIZE, config, link.clone());
         self.sessions.push(Session {
@@ -614,10 +758,22 @@ impl SessionManager {
             close_note: None,
             pending_login: None,
             backoff: Default::default(),
+            zoom: 0.0,
         });
-        self.active = Some(id);
+        self.place(id, place);
         log::info!("session s{id}: opened");
         id
+    }
+
+    /// Puts sessions opened with [`Place::Later`] into tiled tabs of up to four panes
+    /// (spec F1 "open a folder as tiled panes").
+    pub fn tile(&mut self, ids: &[SessionId], window: WindowKey) {
+        let free: Vec<SessionId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.get(id).is_some() && self.layout.tab_of(id).is_none())
+            .collect();
+        self.layout.open_tiled(&free, window);
     }
 
     /// Starts (or restarts) the SSH connection of a tab, with a snapshot of known hosts.
@@ -686,7 +842,7 @@ impl SessionManager {
     }
 
     /// A local terminal with no connection (GPU stress mode), fed with `output`.
-    pub fn open_demo(&mut self, title: String, config: TermConfig, output: Vec<u8>) {
+    pub fn open_demo(&mut self, title: String, config: TermConfig, output: Vec<u8>, place: Place) {
         let (id, link) = self.new_link();
         // Sized like the pattern, so it does not wrap before the view measures itself.
         let size = TermSize {
@@ -714,9 +870,24 @@ impl SessionManager {
             close_note: None,
             pending_login: None,
             backoff: Default::default(),
+            zoom: 0.0,
         });
-        if self.active.is_none() {
-            self.active = Some(id);
+        self.place(id, place);
+    }
+
+    fn place(&mut self, id: SessionId, place: Place) {
+        match place {
+            Place::NewTab(window) => {
+                self.layout.open_tab(id, window);
+            }
+            Place::Split { at, axis } => {
+                if self.layout.split(at, id, axis).is_err() {
+                    // The tab is full (or gone): a new tab in the same window instead.
+                    let window = self.layout.tab_of(at).map_or(MAIN_WINDOW, |t| t.window);
+                    self.layout.open_tab(id, window);
+                }
+            }
+            Place::Later => {}
         }
     }
 
@@ -756,25 +927,35 @@ impl SessionManager {
         }
     }
 
-    /// Ctrl+Shift+W: closes the session and removes its tab.
-    pub fn close_tab(&mut self, id: SessionId) {
-        let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
-            return;
-        };
-        let active_index = self
-            .active
-            .and_then(|a| self.sessions.iter().position(|s| s.id == a))
-            .unwrap_or(index);
+    /// Closes session `id` and removes its pane; a tab with no panes left closes.
+    pub fn close_pane(&mut self, id: SessionId) -> Option<Removed> {
+        let index = self.sessions.iter().position(|s| s.id == id)?;
         let session = self.sessions.remove(index);
         if let Some(handle) = &session.handle {
             handle.close();
         }
         session.link.set_handle(None);
-        log::info!("session {}: tab closed", session.label);
-        self.active =
-            crate::logic::tabs::active_after_close(active_index, index, self.sessions.len() + 1)
-                .and_then(|i| self.sessions.get(i))
-                .map(|s| s.id);
+        self.multiexec.forget(id);
+        log::info!("session {}: pane closed", session.label);
+        let removed = self.layout.remove(id);
+        if let Some(window) = removed.map(|r| r.window)
+            && let Some(next) = self.layout.focused(window)
+        {
+            self.set_active(next);
+        }
+        removed
+    }
+
+    /// The tab close button: closes every pane of tab `tab`.
+    pub fn close_tab(&mut self, tab: TabId) {
+        let panes = self
+            .layout
+            .tab(tab)
+            .map(|t| t.root.panes())
+            .unwrap_or_default();
+        for id in panes {
+            self.close_pane(id);
+        }
     }
 
     /// Keyboard input, paste and mouse reports. Nothing reaches a session while locked.
@@ -913,7 +1094,6 @@ impl SessionManager {
     /// key to save, a login to save, a saved passphrase to send, or a retry to time.
     pub fn apply(&mut self, message: UiMsg) -> Option<FollowUp> {
         let locked = self.locked;
-        let active = self.active;
         match message {
             UiMsg::Wake => None,
             UiMsg::Title(id, title) => {
@@ -923,8 +1103,11 @@ impl SessionManager {
                 None
             }
             UiMsg::Bell(id) => {
+                // A pane on screen in some window has been looked at.
+                let shown = self.layout.is_visible(id)
+                    && self.layout.tab_of(id).is_some_and(|t| t.focused == id);
                 if let Some(s) = self.get_mut(id)
-                    && active != Some(id)
+                    && !shown
                 {
                     s.bell = true;
                 }
