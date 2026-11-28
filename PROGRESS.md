@@ -5,8 +5,11 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 
 ## Current milestone: M2 Sessions and themes
 
-**Started 28 Nov 2026.** Roadmap: sidebar tree, search, quick connect (F1); session form with
-Basic and Advanced, including country and city (F2); themes (F11). Scope: decision 061.
+**Started 28 Nov 2026; built, reviewed and fixed the same day.** Roadmap: sidebar tree, search,
+quick connect (F1); session form with Basic and Advanced, including country and city (F2);
+themes (F11). Scope: decision 061. Everything checkable on the Linux dev box passes (about 400
+tests; CI green on Windows). Waiting for the owner's Windows test
+(`docs/testing/M2-manual-tests.md`).
 
 ### Plan
 
@@ -17,20 +20,24 @@ Basic and Advanced, including country and city (F2); themes (F11). Scope: decisi
 | M2.3 | SSH: compression, environment variables, command on login, stay open, time limit for the login phase (P-005, P-008); integration tests | `crates/ssh` | ssh worker | done: zlib on request, env vars, login command with stay open, per-round-trip login time limit (P-005, P-008 closed); 45 unit and 29 real-server tests (decision 065) |
 | M2.4 | Themes: built-ins, import and export (Windows Terminal, iTerm2, base16), contrast check, theme files, picker with live preview, editor, window colours follow the terminal theme, per-folder and per-session theme and tab border | `crates/themes`, `assets/themes`, theme UI in `crates/app` | themes worker | done: 13 built-ins (MIT/Apache), Windows Terminal / iTerm2 / base16 / TOML import and export, contrast warnings, window colours from the theme, per-tab look, picker with live preview, editor, drag and drop, tab border; 32 tests (decisions 070–072) |
 | M2.5 | Sessions: sidebar tree with nested folders, drag and drop, icons and colours, live search, right-click menus, session form (Basic and Advanced, country and city), saved logins, save from quick connect, open on double-click or Enter, auto-reconnect, per-session terminal options | `crates/app` | sessions worker | done: sidebar tree (nested folders, search, drag and drop, icons and colours, menus), session form (Basic and Advanced, country and city), saved logins (decisions 063, 087), save from quick connect, auto-reconnect (086), 200 test sessions; 81 app tests (decisions 085–087) |
-| M2.6 | Integration, fresh combined milestone and security review, check suite, test exe, owner test list | all | lead, reviewer | |
+| M2.6 | Integration, fresh combined milestone and security review, check suite, test exe, owner test list | all | lead, reviewer | done: review fixes merged (decision 066; 085 and 086 updated); test exe built |
 
 ### Acceptance criteria (Roadmap "Done when")
 
-- [ ] 200 sessions load instantly and survive a restart
-- [ ] A new session needs only host, user and country
-- [ ] A Windows Terminal scheme imports and previews live
-- [ ] A per-folder theme works
+`[ ]` with a note = code done and tested here; the owner's Windows test (number in
+`docs/testing/M2-manual-tests.md`) confirms it.
+
+- [ ] 200 sessions load instantly and survive a restart (tree timing test with 200 and 2,000 sessions; owner test 10)
+- [ ] A new session needs only host, user and country (form check in `logic/session_form.rs`; owner test 1)
+- [ ] A Windows Terminal scheme imports and previews live (importer tests incl. a full `settings.json`; owner tests 11–12)
+- [ ] A per-folder theme works (`resolved_look` tests; owner test 13)
 
 Owner wishes (28 Nov 2026), part of M2:
 
-- [ ] The sidebar works like a file system: folders inside folders (spec F1).
+- [ ] The sidebar works like a file system: folders inside folders (spec F1). (Done; owner tests 6–9.)
 - [ ] A saved session can keep its login (password or key passphrase), only inside the encrypted
-  vault; opening it logs in straight away with no prompt (decisions 062, 063).
+  vault; opening it logs in straight away with no prompt (decisions 062, 063, 087). (Done; owner
+  tests 2–5.)
 
 ### Reviews in M2
 
@@ -38,7 +45,7 @@ Owner wishes (28 Nov 2026), part of M2:
   findings; no hard-rule breaks. Medium: an edit racing a master password change could save the
   vault with the old password (M1), auto-reconnect could retry failed logins and get an IP
   banned (M2, M3), a reconnected tab kept its old colours (M4), editing a session dropped fields
-  the form does not show (M5). These and Low items 6–14 go to a fix worker; item 15 (display
+  the form does not show (M5). All fixed, with Low items 6–14 (decision 066; 085 and 086 updated); item 15 (display
   copies of host and user names are not zeroized; memory only, not disk) is accepted.
 
 Known gaps after M2 (not bugs): the key passphrase prompt has no "Save in the vault" box (the
@@ -149,11 +156,13 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 | GPU memory, 30 open tabs | < 150 MB | not yet | Owner; `shellf.exe --stress-tabs 30` (real terminal renderer since M1) |
 | Output throughput (parser) | ≥ 100 MB/s | 80–100 MB/s on the Linux dev box (release, shared CPU) | Bound by alacritty itself; measure on the owner's laptop |
 | SSH throughput (100 MB through a session) | (none) | 68–99 MB/s on the Linux dev box | Same as OpenSSH's own client here |
+| City list first load (250 countries, 34,251 cities) | (none) | 19–35 ms on the Linux dev box (release) | Loaded in the background when the session form opens |
+| City search in one country | (none) | 9–37 µs on the Linux dev box (release) | Per keystroke |
 
 ## Later milestones
 
-- [ ] M1 First SSH session
-- [ ] M2 Sessions and themes
+- [ ] M1 First SSH session (built, waiting for the owner's test)
+- [ ] M2 Sessions and themes (built, waiting for the owner's test)
 - [ ] M3 Power layout and highlighting
 - [ ] M4 Files and network
 - [ ] M5 Map and status
