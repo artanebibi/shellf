@@ -453,7 +453,7 @@ impl Default for FileOptions {
 pub enum FilePanel {
     #[default]
     Sftp,
-    /// SCP transfers (not built yet: shown like SFTP, decision 124).
+    /// SCP transfers. TODO(P-091): not built yet; works like SFTP (decision 123).
     Scp,
     Off,
 }

@@ -346,6 +346,7 @@ async fn upload(job: &Job, local: &PathBuf, remote_path: &str) -> Result<(), Sft
     let mut file = tokio::fs::File::open(local).await.map_err(local_error)?;
     let meta = file.metadata().await.map_err(local_error)?;
     if !meta.is_file() {
+        // TODO(P-092): folders.
         return Err(SftpError::new("Only files can be uploaded (not folders)."));
     }
     job.total.store(meta.len(), Ordering::Relaxed);

@@ -1699,8 +1699,8 @@ impl SessionForm {
                 cx,
             ))
             .child(Self::help(
-                "The file panel opens the folder you cd to in the shell (needs a prompt that \
-                 reports it; see the help).",
+                "The file panel opens the folder you cd to (the shell must report it: OSC 7, or \
+                 the user@host: folder title that Debian and Ubuntu set).",
             ))
             .child(Self::section("Look"))
             .child(Self::row(

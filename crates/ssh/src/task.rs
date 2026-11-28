@@ -318,7 +318,11 @@ pub(crate) async fn run(
         let bye = handle.disconnect(Disconnect::ByApplication, "", "en");
         let _ = tokio::time::timeout(Duration::from_secs(2), bye).await;
     }
-    log::info!("[{label}] closed: {reason:?}");
+    match &reason {
+        // The jump host's name is machine data: log only that a jump host failed.
+        CloseReason::Jump { reason, .. } => log::info!("[{label}] closed: jump host: {reason:?}"),
+        other => log::info!("[{label}] closed: {other:?}"),
+    }
     shared.closed.store(true, Ordering::Release);
     let _ = events.send(Event::Closed(reason));
 }

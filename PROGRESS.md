@@ -159,6 +159,9 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |
 | P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M3 (decision 061) |
 | P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
+| P-090 | File panel: open a remote file in a local editor and upload it back on save (spec F6) | `crates/app/src/ui/file_panel.rs` | M4 follow-up (decision 123) |
+| P-091 | File panel type SCP: transfers over `scp` instead of SFTP (today SCP works like SFTP) | `crates/core/src/model.rs` | later (decision 123) |
+| P-092 | File panel: upload and download whole folders (files only today) | `crates/sftp/src/transfer.rs` | M4 follow-up (decision 123) |
 
 ## Measurements
 

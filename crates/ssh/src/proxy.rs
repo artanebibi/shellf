@@ -96,7 +96,8 @@ async fn http_connect<S: AsyncRead + AsyncWrite + Unpin>(
         let password = proxy.password.as_ref().map_or("", |p| p.expose());
         let mut plain = format!("{user}:{password}");
         request.push_str("Proxy-Authorization: Basic ");
-        request.push_str(&Base64::encode_string(plain.as_bytes()));
+        let encoded = zeroize::Zeroizing::new(Base64::encode_string(plain.as_bytes()));
+        request.push_str(&encoded);
         request.push_str("\r\n");
         plain.zeroize();
     }
