@@ -33,6 +33,7 @@ use crate::actions::{
     ZoomOut,
 };
 use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
+use crate::logic::paste::{PendingPaste, drop_if_gone};
 use crate::logic::tabs::TabState;
 use crate::logic::term_geometry::{
     SelectionGrow, WheelAccumulator, cell_at, cell_height, grid_size, selection_grow, zoom,
@@ -67,7 +68,7 @@ pub struct TerminalView {
     drag: Drag,
     wheel: WheelAccumulator,
     /// Multi-line text waiting for "Paste" in the confirmation dialog.
-    pending_paste: Option<Zeroizing<String>>,
+    pending_paste: Option<PendingPaste<Zeroizing<String>>>,
     /// The scrollback search bar (Ctrl+Shift+F), while open.
     search: Option<Entity<TextField>>,
     search_message: Option<SharedString>,
@@ -193,15 +194,13 @@ impl TerminalView {
         }
         let ks = &event.keystroke;
         let m = &ks.modifiers;
-        if self.pending_paste.is_some() {
+        if self.paste_shown() {
             // The paste confirmation owns the keyboard: Enter pastes, Esc cancels, and
             // nothing reaches the shell meanwhile.
             cx.stop_propagation();
             match ks.key.as_str() {
                 "enter" => {
-                    if let Some(text) = self.pending_paste.take() {
-                        self.paste_now(&text);
-                    }
+                    self.confirm_pending_paste();
                     cx.notify();
                 }
                 "escape" => {
@@ -311,26 +310,59 @@ impl TerminalView {
             .confirm_multiline_paste
             && input::is_multiline(&text)
         {
-            self.pending_paste = Some(text);
-            cx.notify();
+            // Tied to this tab: switching tabs before confirming never pastes elsewhere.
+            if let Some((id, _, _)) = self.active() {
+                self.pending_paste = Some(PendingPaste::new(id, text));
+                cx.notify();
+            }
             return;
         }
-        self.paste_now(&text);
+        if let Some((id, _, _)) = self.active() {
+            self.paste_into(id, &text);
+        }
     }
 
-    fn paste_now(&self, text: &str) {
-        if let Some((id, terminal, state)) = self.active()
-            && !state.can_reconnect()
-        {
+    /// Pastes into session `id` only, if it still exists and is connected.
+    fn paste_into(&self, id: SessionId, text: &str) {
+        let target = {
+            let sessions = self.services.sessions.borrow();
+            sessions
+                .get(id)
+                .filter(|s| !s.state.can_reconnect())
+                .map(|s| s.terminal.clone())
+        };
+        if let Some(terminal) = target {
             let bytes = input::encode_paste(text, &terminal.modes());
             self.send_typed(id, &terminal, bytes);
         }
     }
 
-    fn confirm_paste(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.pending_paste.take() {
-            self.paste_now(&text);
+    /// Drops a pending paste whose tab was closed.
+    fn drop_stale_paste(&mut self) {
+        let services = self.services.clone();
+        drop_if_gone(&mut self.pending_paste, |id| {
+            services.sessions.borrow().get(id).is_some()
+        });
+    }
+
+    /// The confirmation shows only on the tab the text was pasted into.
+    fn paste_shown(&mut self) -> bool {
+        self.drop_stale_paste();
+        let active = self.services.sessions.borrow().active_id();
+        self.pending_paste
+            .as_ref()
+            .is_some_and(|p| p.shown_on(active))
+    }
+
+    fn confirm_pending_paste(&mut self) {
+        if let Some(pending) = self.pending_paste.take() {
+            let (id, text) = pending.confirm();
+            self.paste_into(id, &text);
         }
+    }
+
+    fn confirm_paste(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_pending_paste();
         self.focus(window);
         cx.notify();
     }
@@ -687,8 +719,11 @@ impl TerminalView {
         }
     }
 
-    fn render_paste_confirm(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let text = self.pending_paste.as_ref()?;
+    fn render_paste_confirm(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.paste_shown() {
+            return None;
+        }
+        let text = self.pending_paste.as_ref()?.text();
         let lines = text.lines().count().max(2);
         Some(
             div()
@@ -790,7 +825,7 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if text.is_empty() || self.pending_paste.is_some() {
+        if text.is_empty() || self.paste_shown() {
             return;
         }
         if let Some((id, terminal, state)) = self.active()

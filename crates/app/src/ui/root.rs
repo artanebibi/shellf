@@ -195,6 +195,8 @@ impl Root {
     ) {
         // Sessions take input again, and trusted host keys can be saved (decision 044).
         self.services.on_unlock(generation);
+        // Host keys trusted while locked are saved now (they were kept in memory only).
+        self.services.flush_pending_known_hosts(cx);
         let services = self.services.clone();
         let view = cx.new(|cx| WorkspaceView::new(services, generation, from_backup, window, cx));
         self._screen_subscriptions =
