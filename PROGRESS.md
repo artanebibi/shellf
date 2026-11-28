@@ -5,25 +5,26 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 
 ## Current milestone: M1 First SSH session
 
-**Started 27 Nov 2026** (the owner moved on before finishing the M0 Windows tests; those
-boxes stay open below).
+**Started 27 Nov 2026; built, reviewed and fixed 28 Nov 2026.** Everything checkable on the
+Linux dev box passes (310 tests, 22 of them against a real OpenSSH server). Waiting for the
+owner's Windows test (`docs/testing/M1-manual-tests.md`). The M0 Windows boxes stay open below.
 
 ### Plan
 
 | # | Task | Crate / files | Owner | Status |
 | --- | --- | --- | --- | --- |
 | M1.1 | Plan, decisions 042–044, core additions (terminal settings, disconnect on lock, quick connect parser, known-host date), `ssh` and `term` contracts, workspace wiring | root, `crates/core`, `crates/ssh`, `crates/term` | lead | done |
-| M1.2 | SSH sessions: connect, host-key check, password / key / agent (Windows OpenSSH agent, Pageant) / keyboard-interactive / auto auth, PTY, resize, keepalive, legacy switch; integration tests against real OpenSSH; test server script; Linux CI job | `crates/ssh`, `scripts/`, `.github/` | ssh worker | in progress |
-| M1.3 | Terminal: alacritty_terminal wrapper, frames, scrollback, selection, search, URLs, input encoding (keys, mouse, paste, focus), Campbell palette; replay tests with vim/htop/tmux/mc output; throughput test | `crates/term` | term worker | in progress |
-| M1.4 | App: tokio runtime, session manager (survives lock), tabs, terminal view, quick connect and connect form, prompts (host key, password, passphrase, 2FA), known hosts in the vault and Settings, terminal settings, copy/paste, zoom, bundled font | `crates/app`, `assets/fonts` | app worker | in progress |
-| M1.5 | Integration, fresh milestone review, SSH security review, tester run, test exe, owner test list | all | lead, reviewers, tester | pending |
+| M1.2 | SSH sessions: connect, host-key check, password / key / agent (Windows OpenSSH agent, Pageant) / keyboard-interactive / auto auth, PTY, resize, keepalive, legacy switch; integration tests against real OpenSSH; test server script; Linux CI job | `crates/ssh`, `scripts/`, `.github/` | ssh worker | done: 62 tests (25 against real OpenSSH); review fixes merged (decisions 045–048) |
+| M1.3 | Terminal: alacritty_terminal wrapper, frames, scrollback, selection, search, URLs, input encoding (keys, mouse, paste, focus), Campbell palette; replay tests with vim/htop/tmux/mc output; throughput test | `crates/term` | term worker | done: 64 tests incl. vim/htop/tmux/mc replays (decisions 050–053) |
+| M1.4 | App: tokio runtime, session manager (survives lock), tabs, terminal view, quick connect and connect form, prompts (host key, password, passphrase, 2FA), known hosts in the vault and Settings, terminal settings, copy/paste, zoom, bundled font | `crates/app`, `assets/fonts` | app worker | done: P1 and P2; 63 logic tests; review fixes merged (decisions 055–058) |
+| M1.5 | Integration, fresh combined milestone + SSH security review, check suite, test exe, owner test list | all | lead, reviewer | done (no Critical/High findings; M1, L1–L3, L5 fixed; L4, L6 registered) |
 
 ### Acceptance criteria (Roadmap "Done when")
 
-- [ ] vim, htop, tmux and mc render correctly (replay tests here; owner checks on Windows)
-- [ ] `cat` of a 100 MB file keeps the UI responsive (throughput tests here; owner checks on Windows)
-- [ ] Integration tests pass against a real OpenSSH server
-- [ ] Password, key, agent and keyboard-interactive auth; PTY; terminal view (F3); resize; host-key prompt with known hosts in the vault
+- [ ] vim, htop, tmux and mc render correctly (replay tests pass here; owner test 4 on Windows)
+- [ ] `cat` of a 100 MB file keeps the UI responsive (parser ~100 MB/s and SSH 68–99 MB/s here, off the UI thread; owner test 10)
+- [x] Integration tests pass against a real OpenSSH server (25 tests incl. 22 server logins, `crates/ssh/tests/openssh.rs`; CI job `ssh-integration`)
+- [ ] Password, key, agent and keyboard-interactive auth; PTY; terminal view (F3); resize; host-key prompt with known hosts in the vault (all tested here except the Windows agent pipe, Pageant and the UI; owner tests 1–3, 5–9, 11–13)
 
 ## Previous milestone: M0 Foundation and vault (waiting for the owner's Windows test)
 
@@ -100,7 +101,9 @@ Performance targets from the spec. "Owner" means measured on the owner's weakest
 | Cold start to unlock screen | < 300 ms | not yet | Owner; Settings → Diagnostics, also in the log. A Linux-made test exe compiles its shaders at start-up, so its number is an upper bound; the CI build counts |
 | Unlock (Argon2id + decrypt) | about 1 s, never over 2 s | 1.1 s per derivation on the Linux dev box (calibrated to 416 MiB, 3 passes) | Calibrated per PC at first run; owner's laptop not yet |
 | Idle memory, unlocked, no sessions | < 80 MB | not yet | Owner; Settings → Diagnostics |
-| GPU memory, 30 open tabs | < 150 MB | not yet | Owner; `shellf.exe --stress-tabs 30` (placeholder tabs until M1) |
+| GPU memory, 30 open tabs | < 150 MB | not yet | Owner; `shellf.exe --stress-tabs 30` (real terminal renderer since M1) |
+| Output throughput (parser) | ≥ 100 MB/s | 80–100 MB/s on the Linux dev box (release, shared CPU) | Bound by alacritty itself; measure on the owner's laptop |
+| SSH throughput (100 MB through a session) | (none) | 68–99 MB/s on the Linux dev box | Same as OpenSSH's own client here |
 
 ## Later milestones
 
