@@ -3,7 +3,18 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M4 Files and network
+## Current milestone: M5 Map and status
+
+**Built 28 Nov 2026** by one development agent. 497 tests pass here, including TCP checks
+against the real test server. Status checks (`crates/status`, ICMP in `crates/win`, decision 130)
+and the machine map (Natural Earth borders, 2.3 MB of map data in total, Miller projection,
+decision 131). Open: P-100…P-104. Waiting for the owner's Windows test.
+
+Acceptance (owner tests): [ ] the map works with the network adapter disabled; [ ] 1,000 pins at
+60 fps; [ ] 500 machines checked with no typing lag; [ ] machines behind a jump host show the
+right state.
+
+## Built, waiting for the owner's test: M4 Files and network
 
 **Built 28 Nov 2026** by one development agent (owner's instruction). 471 tests pass here,
 including real-server tests for a two-hop jump, a SOCKS5 proxy, local, remote and SOCKS tunnels
