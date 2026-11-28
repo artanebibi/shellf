@@ -598,7 +598,9 @@ mod tests {
                 .await
         ));
         assert!(refused(
-            server.channel_open_forwarded_streamlocal("/tmp/x.sock").await
+            server
+                .channel_open_forwarded_streamlocal("/tmp/x.sock")
+                .await
         ));
         assert!(refused(
             server.channel_open_direct_streamlocal("/tmp/x.sock").await

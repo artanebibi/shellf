@@ -255,12 +255,12 @@ impl Shared {
     /// Returns whether the bytes were queued.
     pub(crate) fn queue_input(&self, bytes: Vec<u8>) -> bool {
         let len = bytes.len();
-        let reserved = self
-            .pending_input
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                (pending == 0 || pending.saturating_add(len) <= MAX_PENDING_INPUT)
-                    .then(|| pending.saturating_add(len))
-            });
+        let reserved =
+            self.pending_input
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                    (pending == 0 || pending.saturating_add(len) <= MAX_PENDING_INPUT)
+                        .then(|| pending.saturating_add(len))
+                });
         if reserved.is_err() {
             if !self.overflow_logged.swap(true, Ordering::AcqRel) {
                 log::warn!(
