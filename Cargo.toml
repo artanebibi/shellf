@@ -9,6 +9,7 @@ members = [
     "crates/themes",
     "crates/vault",
     "crates/win",
+    "xtask",
 ]
 
 [workspace.package]

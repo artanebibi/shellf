@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+description = "shellf developer tasks (not shipped): turns GeoNames files into assets/geo/"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
