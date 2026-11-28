@@ -146,7 +146,6 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |
 | P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M3 (decision 061) |
-| P-009 | Ctrl+= / Ctrl+- change only the global font size; a tab with its own font size (session Look) does not zoom | `crates/app/src/ui/terminal_view.rs`, `appearance.rs` | M3 |
 | P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 
 ## Measurements

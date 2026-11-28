@@ -1,0 +1,5 @@
+# 100: How split view works
+
+- **Context:** spec F4 asks for one to four panes per tab, each its own session, but does not say what a new pane connects to, what Ctrl+Shift+W closes, or how to move focus by keyboard.
+- **Decision:** split right/down (Ctrl+Shift+D/E, toolbar Split) opens a new session to the focused pane's machine (a saved session reads its login from the vault again); a full tab (four panes) opens the new session in a new tab instead. Ctrl+Shift+W and the pane header's × close the focused pane (the tab closes with its last one); the tab's × closes the tab with all its panes. Ctrl+Shift+Arrow moves focus between panes; a click does too. Each pane gets a slim header (status, title, ×) only when the tab has more than one pane or MultiExec is on. The pane layout lives in the session manager (`logic/panes.rs`), so it survives a lock like the sessions do (decision 044); ratios are not saved.
+- **Why:** "split the session I am looking at" is what MobaXterm users expect; every app shortcut stays on Ctrl+Shift (spec "UI layout"); keeping layout with the sessions avoids rebuilding it after each unlock.
