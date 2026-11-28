@@ -3,7 +3,18 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M3 Power layout and highlighting
+## Current milestone: M4 Files and network
+
+**Built 28 Nov 2026** by one development agent (owner's instruction). 471 tests pass here,
+including real-server tests for a two-hop jump, a SOCKS5 proxy, local, remote and SOCKS tunnels
+and SFTP with a 32 MB file; a 1 GB upload took 10.7 s with the slowest typed echo at 38 ms.
+Decisions 120–123. Open: P-090 (edit a remote file locally), P-091 (SCP panel works like SFTP),
+P-092 (folder upload and download). Waiting for the owner's Windows test.
+
+Acceptance (owner tests): [ ] a 1 GB upload runs while the terminal stays responsive;
+[ ] local, remote and SOCKS tunnels work; [ ] a two-hop jump works.
+
+## Built, waiting for the owner's test: M3 Power layout and highlighting
 
 **Started and built 28 Nov 2026.** Two development agents, no separate review (owner's
 instruction, see CLAUDE.md). 434 tests pass here; waiting for the owner's Windows test.
