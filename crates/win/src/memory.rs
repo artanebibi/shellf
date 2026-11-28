@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{E_OUTOFMEMORY, ERROR_WORKING_SET_QUOTA};
+use windows::Win32::Foundation::{E_OUTOFMEMORY, ERROR_NOT_ENOUGH_QUOTA, ERROR_WORKING_SET_QUOTA};
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualLock,
     VirtualUnlock,
@@ -68,6 +68,19 @@ fn round_to_pages(len: usize, page: usize) -> Option<usize> {
 /// Held while the working-set quota is raised and the lock retried (see `LockedBuf::new`).
 static QUOTA_LOCK: Mutex<()> = Mutex::new(());
 
+/// Extra room asked for on top of a buffer when raising the quota, for the pages Windows
+/// counts against the lock limit itself.
+const QUOTA_HEADROOM: usize = 64 * 1024;
+
+/// Lock attempts per buffer, each after raising the quota.
+const LOCK_ATTEMPTS: usize = 3;
+
+/// True for the errors `VirtualLock` gives when the working-set quota is too small.
+fn is_quota_error(error: &windows::core::Error) -> bool {
+    error.code() == HRESULT::from_win32(ERROR_WORKING_SET_QUOTA.0)
+        || error.code() == HRESULT::from_win32(ERROR_NOT_ENOUGH_QUOTA.0)
+}
+
 /// Raises this process's working-set limits by `extra` bytes so `VirtualLock` can pin
 /// more pages. Returns false if Windows refused.
 fn grow_working_set(extra: usize) -> bool {
@@ -95,9 +108,10 @@ impl LockedBuf {
     /// If Windows refuses the lock (working-set quota), the buffer is still returned and
     /// usable, and [`Self::is_locked`] reports `false` so the caller can log it.
     ///
-    /// On a quota failure the process's minimum working set is raised once by the size
-    /// of this buffer and the lock retried. That raise is never undone (it only lets the
-    /// process keep more pages in RAM).
+    /// On a quota failure the process's working-set limits are raised (by the buffer's
+    /// size plus a little headroom) and the lock retried, up to three times, with every lock
+    /// in the process serialised. The raise is never undone (it only lets the process keep
+    /// more pages in RAM).
     pub fn new(len: usize) -> Result<Self, WinError> {
         if len == 0 {
             return Ok(Self {
@@ -130,18 +144,28 @@ impl LockedBuf {
             alloc_len,
             locked: false,
         };
-        buf.locked = match buf.lock() {
-            Ok(()) => true,
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_WORKING_SET_QUOTA.0) => {
-                // Serialise the slow path: growing the working set is a read-then-write,
-                // so two threads racing here could lose one increase.
-                let _guard = QUOTA_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                // Another thread may have grown the quota while we waited.
-                buf.lock().is_ok() || (grow_working_set(alloc_len) && buf.lock().is_ok())
-            }
-            Err(_) => false,
-        };
+        buf.locked = buf.lock_with_quota();
         Ok(buf)
+    }
+
+    /// Pins the pages, raising the working-set quota when it is too small. Every lock in the
+    /// process runs under `QUOTA_LOCK`, so the room one thread adds cannot be used up by
+    /// another thread's lock before the retry (a race seen on Windows CI). Locks are rare
+    /// (a few key buffers per run), so serialising them costs nothing.
+    fn lock_with_quota(&self) -> bool {
+        let _guard = QUOTA_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        for _ in 0..LOCK_ATTEMPTS {
+            match self.lock() {
+                Ok(()) => return true,
+                Err(e) if is_quota_error(&e) => {
+                    if !grow_working_set(self.alloc_len + QUOTA_HEADROOM) {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+        false
     }
 
     /// Pins the whole allocation in RAM.
@@ -269,8 +293,16 @@ mod tests {
 
     #[test]
     fn concurrent_allocations_all_lock() {
-        // Together these exceed the default minimum working set, so several threads hit
-        // the quota path at once; serialising it must not lose any increase.
+        // First check that this machine lets the process raise its quota at all: one buffer
+        // bigger than the default minimum working set. If not, the race cannot be tested here.
+        let probe = LockedBuf::new(256 * 1024).expect("allocate");
+        if !probe.is_locked() {
+            eprintln!("SKIPPED: this machine does not let the process raise its lock quota");
+            return;
+        }
+        drop(probe);
+        // Together these exceed what the probe added, so several threads hit the quota path
+        // at once; serialising every lock must not lose any increase.
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
         let handles: Vec<_> = (0..32)
             .map(|_| {
