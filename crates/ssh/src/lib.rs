@@ -15,10 +15,12 @@
 
 mod algorithms;
 mod auth;
+pub mod keyinfo;
 pub mod known_hosts;
 mod session;
 mod task;
 
+pub use keyinfo::{KeyInfo, KeyInfoError, key_info};
 pub use known_hosts::{HostKeyCheck, check_host_key, fingerprint_sha256};
 pub use session::{
     AuthPlan, CloseReason, ConnectParams, Event, KbdPrompt, KeySource, LoginActions, OutputSink,
