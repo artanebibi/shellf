@@ -30,6 +30,8 @@ actions!(
         CloseTab,
         /// Close a dialog or overlay in the workspace (Esc).
         CloseOverlay,
+        /// Open the theme picker (Ctrl+Shift+T).
+        OpenThemePicker,
     ]
 );
 
@@ -65,6 +67,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-n", NewSession, Some("Workspace")),
         KeyBinding::new("ctrl-shift-k", FocusQuickConnect, Some("Workspace")),
         KeyBinding::new("ctrl-shift-w", CloseTab, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-t", OpenThemePicker, Some("Workspace")),
         KeyBinding::new("escape", CloseOverlay, Some("Overlay")),
         KeyBinding::new("tab", SendTab, Some("Terminal")),
         KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),

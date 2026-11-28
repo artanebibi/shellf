@@ -533,6 +533,33 @@ fn set_config_changes_palette_and_keeps_screen() {
 }
 
 #[test]
+fn configured_cursor_shape_is_the_default_until_a_program_changes_it() {
+    let config = TermConfig {
+        cursor_shape: CursorShape::Beam,
+        ..TermConfig::default()
+    };
+    let (t, _) = term_with(10, 2, config.clone());
+    assert_eq!(
+        t.frame(true).cursor.map(|c| c.shape),
+        Some(CursorShape::Beam)
+    );
+    t.set_config(TermConfig {
+        cursor_shape: CursorShape::Underline,
+        ..config
+    });
+    assert_eq!(
+        t.frame(true).cursor.map(|c| c.shape),
+        Some(CursorShape::Underline)
+    );
+    // DECSCUSR 2: steady block, chosen by the program.
+    t.feed(b"\x1b[2 q");
+    assert_eq!(
+        t.frame(true).cursor.map(|c| c.shape),
+        Some(CursorShape::Block)
+    );
+}
+
+#[test]
 fn synchronized_updates_hold_output_until_the_end() {
     let (t, _) = term(10, 2);
     t.feed(b"\x1b[?2026hhidden");

@@ -1,87 +1,97 @@
-//! The one calm dark palette of M0. Real, user-selectable themes arrive in M2 (spec F11);
-//! until then every colour the app draws comes from here.
+//! The window colours in use (spec F11 "App and terminal"). They are derived from a
+//! terminal theme by `shellf_themes::UiColors` and kept per UI thread; `Services` sets them
+//! with [`set`] and refreshes the windows. Every colour the app draws comes from here.
+
+use std::cell::Cell;
 
 use gpui::{Hsla, Rgba, rgb};
+use shellf_core::RgbColor;
+use shellf_themes::{Theme, UiColors};
 
-pub fn bg() -> Rgba {
-    rgb(0x1b1d23)
+thread_local! {
+    static CURRENT: Cell<UiColors> = Cell::new(UiColors::from_theme(&Theme::campbell()));
 }
-/// Panels: toolbar, sidebar, file panel, status bar.
-pub fn panel() -> Rgba {
-    rgb(0x21242b)
+
+/// Uses the window colours that go with `theme` from the next frame on.
+pub fn set(theme: &Theme) {
+    CURRENT.with(|c| c.set(UiColors::from_theme(theme)));
 }
-/// Raised surfaces: cards, dialogs, the settings panel.
-pub fn surface() -> Rgba {
-    rgb(0x282c34)
+
+fn current() -> UiColors {
+    CURRENT.with(Cell::get)
 }
-pub fn field_bg() -> Rgba {
-    rgb(0x16181d)
+
+/// A theme colour as a GPUI colour.
+pub fn rgba(c: RgbColor) -> Rgba {
+    rgb(c.to_u32())
 }
-pub fn border() -> Rgba {
-    rgb(0x3a3f4b)
+
+/// The terminal colours of a theme.
+pub fn palette(theme: &Theme) -> shellf_term::Palette {
+    let c = |c: RgbColor| shellf_term::Rgb {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+    };
+    shellf_term::Palette {
+        foreground: c(theme.foreground),
+        background: c(theme.background),
+        cursor: c(theme.cursor),
+        selection_background: c(theme.effective_selection()),
+        search_match_background: c(shellf_themes::color::mix(
+            theme.background,
+            theme.ansi[3],
+            0.45,
+        )),
+        ansi: theme.ansi.map(c),
+    }
 }
-pub fn border_focus() -> Rgba {
-    rgb(0x6b9bd2)
+
+macro_rules! roles {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+        $(
+            $(#[$doc])*
+            pub fn $name() -> Rgba {
+                rgba(current().$name)
+            }
+        )*
+    };
 }
-pub fn text() -> Rgba {
-    rgb(0xd7dae0)
-}
-pub fn text_muted() -> Rgba {
-    rgb(0x8b919d)
-}
-pub fn text_disabled() -> Rgba {
-    rgb(0x5c6370)
-}
-pub fn accent() -> Rgba {
-    rgb(0x4d78cc)
-}
-pub fn accent_hover() -> Rgba {
-    rgb(0x5a86da)
-}
-pub fn accent_text() -> Rgba {
-    rgb(0xffffff)
-}
-pub fn button() -> Rgba {
-    rgb(0x323743)
-}
-pub fn button_hover() -> Rgba {
-    rgb(0x3c4250)
-}
-pub fn error() -> Rgba {
-    rgb(0xe06c75)
-}
-pub fn warning() -> Rgba {
-    rgb(0xe5c07b)
-}
-pub fn success() -> Rgba {
-    rgb(0x98c379)
-}
-pub fn selection() -> Rgba {
-    rgb(0x3e5a8a)
-}
-pub fn caret() -> Rgba {
-    rgb(0x8fb6ea)
-}
-pub fn placeholder() -> Rgba {
-    rgb(0x5c6370)
-}
-/// The notice banner (for example "the backup copy was opened").
-pub fn notice_bg() -> Rgba {
-    rgb(0x3b3423)
-}
+
+roles!(
+    bg,
+    /// Panels: toolbar, sidebar, file panel, status bar.
+    panel,
+    /// Raised surfaces: cards, dialogs, the settings panel.
+    surface,
+    field_bg,
+    border,
+    border_focus,
+    text,
+    text_muted,
+    text_disabled,
+    accent,
+    accent_hover,
+    accent_text,
+    button,
+    button_hover,
+    error,
+    warning,
+    success,
+    selection,
+    caret,
+    placeholder,
+    /// The notice banner (for example "the backup copy was opened").
+    notice_bg,
+);
+
 pub fn overlay_scrim() -> Hsla {
-    gpui::hsla(0., 0., 0., 0.55)
+    gpui::hsla(0., 0., 0., current().overlay_scrim_alpha)
 }
 
 /// Strength meter colour for a zxcvbn score of 0 to 4.
 pub fn strength(score: u8) -> Rgba {
-    match score {
-        0 => rgb(0xe06c75),
-        1 => rgb(0xd19a66),
-        2 => rgb(0xe5c07b),
-        3 => rgb(0x98c379),
-        _ => rgb(0x56b6c2),
-    }
+    rgba(current().strength[usize::from(score.min(4))])
 }
 
 /// Monospace font for terminal-like text. Ships with every Windows version we support.

@@ -1104,7 +1104,7 @@ impl Element for TerminalElement {
         let view = self.view.read(cx);
         let services = view.services.clone();
         let focused = view.focus_handle.is_focused(window);
-        let font_size = px(services.settings.borrow().terminal.font_size());
+        let font_size = px(services.active_font_size());
 
         let mut base = gpui::font(FAMILY);
         base.features = gpui::FontFeatures::disable_ligatures();

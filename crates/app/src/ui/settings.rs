@@ -1,5 +1,5 @@
 //! The Settings panel, an overlay inside the main window (Esc closes it): Security
-//! (auto-lock, disconnect on lock), Terminal, Known hosts, Master password, Recovery key,
+//! (auto-lock, disconnect on lock), Terminal, Appearance (themes), Known hosts, Master password, Recovery key,
 //! Diagnostics and About.
 
 use std::rc::Rc;
@@ -33,12 +33,15 @@ pub enum SettingsEvent {
     Close,
     /// A setting changed (the status bar shows the auto-lock time).
     Changed,
+    /// Close the panel and open the theme picker.
+    OpenThemePicker,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Security,
     Terminal,
+    Appearance,
     KnownHosts,
     Password,
     Recovery,
@@ -46,9 +49,10 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str); 7] = [
+const SECTIONS: [(Section, &str); 8] = [
     (Section::Security, "Security"),
     (Section::Terminal, "Terminal"),
+    (Section::Appearance, "Appearance"),
     (Section::KnownHosts, "Known hosts"),
     (Section::Password, "Master password"),
     (Section::Recovery, "Recovery key"),
@@ -233,7 +237,7 @@ impl SettingsView {
                 self.load_known_hosts(cx);
                 window.focus(&self.focus_handle);
             }
-            Section::Security | Section::Terminal | Section::About => {
+            Section::Security | Section::Terminal | Section::Appearance | Section::About => {
                 window.focus(&self.focus_handle)
             }
         }
@@ -326,10 +330,76 @@ impl SettingsView {
     ) {
         change(&mut self.services.settings.borrow_mut());
         self.services.save_settings(cx).detach();
-        let config = self.services.term_config();
-        self.services.sessions.borrow().set_config(&config);
+        // Each tab keeps its own theme and look; this re-applies them with the new settings.
+        self.services.apply_appearance(cx);
         cx.emit(SettingsEvent::Changed);
         cx.notify();
+    }
+
+    // ----- Appearance (spec F11) -----
+
+    fn render_appearance(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let appearance = self.services.settings.borrow().appearance.clone();
+        let names: Vec<String> = self
+            .services
+            .themes
+            .borrow()
+            .names()
+            .map(String::from)
+            .collect();
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let mut terminal = div().flex().flex_wrap().gap(px(6.));
+        let mut window_row = div().flex().flex_wrap().gap(px(6.)).child(chip(
+            "app-theme-follow",
+            "Follow the terminal theme",
+            appearance.app_theme.is_none(),
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.change_settings(cx, |s| s.appearance.app_theme = None);
+            }),
+        ));
+        for (i, name) in names.iter().enumerate() {
+            let pick = name.clone();
+            terminal = terminal.child(chip(
+                ("terminal-theme", i),
+                name.clone(),
+                same(&appearance.terminal_theme, name),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let pick = pick.clone();
+                    this.change_settings(cx, |s| s.appearance.terminal_theme = pick);
+                }),
+            ));
+            let pick = name.clone();
+            window_row = window_row.child(chip(
+                ("app-theme", i),
+                name.clone(),
+                appearance
+                    .app_theme
+                    .as_deref()
+                    .is_some_and(|a| same(a, name)),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let pick = pick.clone();
+                    this.change_settings(cx, |s| s.appearance.app_theme = Some(pick));
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(subheading("Terminal theme"))
+            .child(paragraph(
+                "Used by every tab whose session and folders have no theme of their own.",
+            ))
+            .child(terminal)
+            .child(subheading("Window theme"))
+            .child(window_row)
+            .child(div().flex().child(button(
+                "open-theme-picker",
+                "Theme picker with preview, import and editor\u{2026} (Ctrl+Shift+T)",
+                ButtonKind::Normal,
+                true,
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::OpenThemePicker)),
+            )))
     }
 
     // ----- Terminal -----
@@ -916,6 +986,7 @@ impl SettingsView {
             .child(paragraph("Built with GPUI (Apache-2.0)."))
             .child(paragraph(WORD_LIST_CREDIT))
             .child(paragraph(super::terminal_font::CREDIT))
+            .child(paragraph(shellf_themes::CREDIT))
     }
 }
 
@@ -977,6 +1048,7 @@ impl Render for SettingsView {
         let content = match self.section {
             Section::Security => self.render_security(cx),
             Section::Terminal => self.render_terminal(cx),
+            Section::Appearance => self.render_appearance(cx),
             Section::KnownHosts => self.render_known_hosts(cx),
             Section::Password => self.render_password(),
             Section::Recovery => self.render_recovery(cx),

@@ -13,7 +13,8 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{BuildError, Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{
-    Color, CursorShape as AnsiCursorShape, NamedColor, Processor, Rgb as AnsiRgb,
+    Color, CursorShape as AnsiCursorShape, CursorStyle as AnsiCursorStyle, NamedColor, Processor,
+    Rgb as AnsiRgb,
 };
 
 use crate::frame::{Cursor, CursorShape, Frame, FrameLine, Rgb, Run, Underline};
@@ -55,6 +56,9 @@ pub struct TermConfig {
     /// Lines of history kept above the screen (spec F3: default 10,000).
     pub scrollback_lines: usize,
     pub palette: Palette,
+    /// The cursor shape until a program asks for another one (DECSCUSR). Only
+    /// [`CursorShape::Block`], [`CursorShape::Underline`] and [`CursorShape::Beam`] apply.
+    pub cursor_shape: CursorShape,
 }
 
 impl Default for TermConfig {
@@ -62,6 +66,7 @@ impl Default for TermConfig {
         Self {
             scrollback_lines: 10_000,
             palette: Palette::campbell(),
+            cursor_shape: CursorShape::Block,
         }
     }
 }
@@ -254,9 +259,18 @@ fn dims(size: TermSize) -> Dims {
     }
 }
 
-fn term_config(scrollback_lines: usize) -> alacritty_terminal::term::Config {
+fn term_config(config: &TermConfig) -> alacritty_terminal::term::Config {
+    let shape = match config.cursor_shape {
+        CursorShape::Underline => AnsiCursorShape::Underline,
+        CursorShape::Beam => AnsiCursorShape::Beam,
+        CursorShape::Block | CursorShape::HollowBlock => AnsiCursorShape::Block,
+    };
     alacritty_terminal::term::Config {
-        scrolling_history: scrollback_lines,
+        scrolling_history: config.scrollback_lines,
+        default_cursor_style: AnsiCursorStyle {
+            shape,
+            blinking: false,
+        },
         osc52: Osc52::Disabled,
         ..Default::default()
     }
@@ -278,7 +292,7 @@ impl Terminal {
         let proxy = Proxy {
             queue: queue.clone(),
         };
-        let term = Term::new(term_config(config.scrollback_lines), &dims(size), proxy);
+        let term = Term::new(term_config(&config), &dims(size), proxy);
         let inner = Inner {
             term,
             parser: Processor::new(),
@@ -553,9 +567,10 @@ impl Terminal {
 
     /// Applies new options (palette, history length) without losing the screen.
     pub fn set_config(&self, config: TermConfig) {
+        let options = term_config(&config);
         let mut inner = self.shared.inner.lock();
         inner.palette = config.palette;
-        inner.term.set_options(term_config(config.scrollback_lines));
+        inner.term.set_options(options);
         // `set_options` repeats the current title; the host already knows it.
         let _ = inner.queue.take();
     }
