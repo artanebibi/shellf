@@ -36,6 +36,27 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     /// The sessions sidebar (spec F1).
     pub sidebar: SidebarSettings,
+    /// Keyword highlighting (spec F12). Set ids only, never names or patterns.
+    pub highlight: HighlightSettings,
+}
+
+/// Keyword highlighting switches that hold no machine data: which sets are on or off for
+/// every session (folders and sessions can still change it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HighlightSettings {
+    /// Highlighting as a whole; off draws every terminal as the program sent it.
+    pub enabled: bool,
+    pub sets: crate::highlight::HighlightChoice,
+}
+
+impl Default for HighlightSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sets: Default::default(),
+        }
+    }
 }
 
 /// The built-in theme used when nothing else is chosen.
@@ -77,6 +98,7 @@ impl Default for Settings {
             disconnect_on_lock: false,
             appearance: AppearanceSettings::default(),
             sidebar: SidebarSettings::default(),
+            highlight: HighlightSettings::default(),
         }
     }
 }
@@ -242,6 +264,13 @@ mod tests {
             },
             sidebar: SidebarSettings {
                 open_on_single_click: true,
+            },
+            highlight: HighlightSettings {
+                enabled: false,
+                sets: crate::highlight::HighlightChoice {
+                    on: vec!["numbers".into()],
+                    off: vec!["errors".into()],
+                },
             },
         };
         assert_eq!(

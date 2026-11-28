@@ -4,6 +4,7 @@
 pub mod color_picker;
 pub mod context_menu;
 pub mod detached;
+pub mod highlight_editor;
 pub mod new_password;
 pub mod panes;
 pub mod password_form;

@@ -819,6 +819,7 @@ impl Inner {
             default_fg: colors.index(NamedColor::Foreground as usize),
             default_bg: colors.index(NamedColor::Background as usize),
             alt_screen: content.mode.contains(TermMode::ALT_SCREEN),
+            ansi: std::array::from_fn(|i| colors.index(i)),
         }
     }
 }

@@ -18,6 +18,7 @@ embed-resource.workspace = true
 shellf-core.workspace = true
 # Pure crates (no UI, no network): `src/logic` uses them in tests on Linux too.
 shellf-geo.workspace = true
+shellf-highlight.workspace = true
 shellf-themes.workspace = true
 # Pure helpers in `src/logic` (text buffer, log file names...) build everywhere so their unit
 # tests also run on a Linux dev box; they use zeroizing buffers for typed secrets.

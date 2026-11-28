@@ -71,6 +71,8 @@ pub struct Services {
     pub vault_changed: Entity<VaultChanged>,
     /// Built-in and user themes (spec F11). No machine data, so it survives locks.
     pub themes: RefCell<shellf_themes::ThemeRegistry>,
+    /// Keyword highlighting (spec F12); user sets only while unlocked.
+    pub highlight: RefCell<crate::highlighting::HighlightState>,
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
     /// A master password change is running. Shared with the background tasks: every vault
@@ -126,6 +128,7 @@ impl Services {
             sessions_changed,
             vault_changed,
             themes: RefCell::new(shellf_themes::ThemeRegistry::builtin()),
+            highlight: RefCell::new(Default::default()),
             unlocked: Cell::new(None),
             vault_busy: Arc::new(AtomicBool::new(false)),
             pending_known_hosts: RefCell::new(Vec::new()),
@@ -137,6 +140,7 @@ impl Services {
         services.clone().start_pump(ui_rx, cx);
         crate::ui::theme::set(&services.window_theme());
         services.load_user_themes(cx);
+        services.warm_highlight(cx);
         Ok(services)
     }
 
@@ -209,9 +213,10 @@ impl Services {
     }
 
     /// The vault was unlocked (generation `generation`): sessions take input again.
-    pub fn on_unlock(&self, generation: Generation, cx: &mut App) {
+    pub fn on_unlock(self: &Rc<Self>, generation: Generation, cx: &mut App) {
         self.unlocked.set(Some(generation));
         self.sessions.borrow_mut().unlock();
+        self.load_highlight_sets(cx);
         self.notify_vault(cx);
     }
 
@@ -221,6 +226,7 @@ impl Services {
         self.unlocked.set(None);
         // Wiped (zeroized) now: they may only wait in memory while unlocked.
         self.pending_logins.borrow_mut().clear();
+        self.clear_highlight();
         let disconnect = self.settings.borrow().disconnect_on_lock;
         self.close_detached_windows(cx);
         self.sessions.borrow_mut().lock(disconnect);

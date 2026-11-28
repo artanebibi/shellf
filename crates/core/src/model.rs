@@ -22,6 +22,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::highlight::{HighlightChoice, HighlightSet};
 use crate::secret::SecretString;
 
 /// Version of the data model stored in the vault body. The vault refuses to open a body
@@ -87,6 +88,8 @@ pub struct VaultData {
     pub sessions: Vec<Session>,
     pub keys: Vec<StoredKey>,
     pub known_hosts: Vec<KnownHost>,
+    /// The user's own keyword highlight sets (spec F12), in priority order.
+    pub highlight_sets: Vec<HighlightSet>,
 }
 
 impl fmt::Debug for VaultData {
@@ -96,6 +99,7 @@ impl fmt::Debug for VaultData {
             .field("sessions", &self.sessions.len())
             .field("keys", &self.keys.len())
             .field("known_hosts", &self.known_hosts.len())
+            .field("highlight_sets", &self.highlight_sets.len())
             .finish()
     }
 }
@@ -120,6 +124,10 @@ pub struct Folder {
     /// Shown closed in the sidebar.
     #[serde(default)]
     pub collapsed: bool,
+    /// Highlight sets switched on or off for this folder and its subfolders (spec F12),
+    /// inherited like `theme`.
+    #[serde(default)]
+    pub highlight: HighlightChoice,
 }
 
 impl Folder {
@@ -132,6 +140,7 @@ impl Folder {
             theme: None,
             tab_color: None,
             collapsed: false,
+            highlight: HighlightChoice::default(),
         }
     }
 }
@@ -342,6 +351,9 @@ pub struct Look {
     #[zeroize(skip)]
     pub cursor: Option<CursorStyle>,
     pub scrollback_lines: Option<u32>,
+    /// Highlight sets switched on or off for this session (spec F12). In a resolved look
+    /// it also holds the folders' choices, the session's own winning.
+    pub highlight: HighlightChoice,
 }
 
 /// The cursor shape a session starts with (programs can still change it).
@@ -384,10 +396,18 @@ impl VaultData {
     }
 
     /// The session's look with `theme` and `tab_color` filled in from the nearest folder
-    /// that sets them (spec F11 per-folder override). Other fields are the session's own.
+    /// that sets them (spec F11 per-folder override), and `highlight` combined from the
+    /// folders and the session (nearest wins). Other fields are the session's own.
     pub fn resolved_look(&self, session: &Session) -> Look {
         let mut look = session.look.clone();
-        for folder in self.folder_chain(session.folder) {
+        let chain = self.folder_chain(session.folder);
+        let mut highlight = HighlightChoice::default();
+        for folder in chain.iter().rev() {
+            highlight.overlay(&folder.highlight);
+        }
+        highlight.overlay(&session.look.highlight);
+        look.highlight = highlight;
+        for folder in chain {
             if look.theme.is_none() {
                 look.theme = folder.theme.clone();
             }
@@ -669,6 +689,55 @@ mod tests {
     }
 
     #[test]
+    fn highlight_choice_inherits_through_folders() {
+        let mut top = Folder::new("Production", None);
+        top.highlight.set("numbers", Some(true));
+        top.highlight.set("errors", Some(false));
+        let mut child = Folder::new("Web", Some(top.id));
+        child.highlight.set("errors", Some(true));
+        let mut session = Session::new(
+            "web-01",
+            "10.0.1.21",
+            "deploy",
+            Location::country(CountryCode::parse("DE").unwrap()),
+            Auth::Auto,
+        );
+        session.folder = Some(child.id);
+        session.look.highlight.set("numbers", Some(false));
+        let data = VaultData {
+            folders: vec![top, child],
+            ..Default::default()
+        };
+        let look = data.resolved_look(&session);
+        assert_eq!(look.highlight.get("errors"), Some(true));
+        assert_eq!(look.highlight.get("numbers"), Some(false));
+        assert_eq!(look.highlight.get("paths"), None);
+    }
+
+    #[test]
+    fn vaults_without_highlight_fields_still_open() {
+        #[derive(Serialize)]
+        struct OldFolder {
+            id: FolderId,
+            name: String,
+        }
+        #[derive(Serialize)]
+        struct OldData {
+            folders: Vec<OldFolder>,
+        }
+        let old = OldData {
+            folders: vec![OldFolder {
+                id: FolderId::new(),
+                name: "Old".into(),
+            }],
+        };
+        let bytes = rmp_serde::to_vec_named(&old).unwrap();
+        let data: VaultData = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(data.highlight_sets.is_empty());
+        assert!(data.folders[0].highlight.is_empty());
+    }
+
+    #[test]
     fn folder_loops_do_not_hang() {
         let mut a = Folder::new("a", None);
         let mut b = Folder::new("b", Some(a.id));
@@ -758,6 +827,7 @@ mod tests {
             theme: None,
             tab_color: None,
             collapsed: false,
+            highlight: HighlightChoice::default(),
         };
         let key = StoredKey {
             id: KeyId::new(),
@@ -804,6 +874,14 @@ mod tests {
             sessions: vec![session],
             keys: vec![key],
             known_hosts: vec![known],
+            highlight_sets: vec![HighlightSet {
+                name: "Production rules".into(),
+                rules: vec![crate::highlight::HighlightRule {
+                    pattern: "db-primary".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
         }
     }
 

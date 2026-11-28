@@ -6,6 +6,7 @@
 
 pub mod format;
 pub mod gate;
+pub mod highlight_editor;
 pub mod icons;
 pub mod keymap;
 pub mod known_hosts;

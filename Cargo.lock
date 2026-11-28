@@ -5103,6 +5103,7 @@ dependencies = [
  "log",
  "shellf-core",
  "shellf-geo",
+ "shellf-highlight",
  "shellf-ssh",
  "shellf-term",
  "shellf-themes",
@@ -5130,6 +5131,15 @@ name = "shellf-geo"
 version = "0.1.0"
 dependencies = [
  "shellf-core",
+]
+
+[[package]]
+name = "shellf-highlight"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "shellf-core",
+ "shellf-term",
 ]
 
 [[package]]

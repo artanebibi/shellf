@@ -29,8 +29,8 @@ use super::text_field::{ShiftSubmitted, TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{ButtonKind, button, heading, paragraph};
 use crate::actions::{
-    CloseOverlay, CopySelection, PasteClipboard, SearchScrollback, SendBackTab, SendTab, ZoomIn,
-    ZoomOut,
+    CloseOverlay, CopySelection, PasteClipboard, SearchScrollback, SendBackTab, SendTab,
+    ToggleHighlight, ZoomIn, ZoomOut,
 };
 use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
 use crate::logic::paste::{PendingPaste, drop_if_gone};
@@ -415,6 +415,14 @@ impl TerminalView {
     }
 
     // ----- Search in scrollback (Ctrl+Shift+F) -----
+
+    /// Ctrl+Shift+H: pause or resume keyword highlighting in this tab.
+    fn toggle_highlight(&mut self, _: &ToggleHighlight, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, _, _)) = self.active() {
+            self.services.toggle_highlight(id);
+            cx.notify();
+        }
+    }
 
     fn open_search(&mut self, _: &SearchScrollback, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(field) = &self.search {
@@ -919,6 +927,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::toggle_highlight))
             .on_mouse_down(GpuiButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(GpuiButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(GpuiButton::Middle, cx.listener(Self::mouse_down))
@@ -1169,7 +1178,9 @@ impl Element for TerminalElement {
             },
         );
 
-        let frame = terminal.frame(focused);
+        let mut frame = terminal.frame(focused);
+        // Keyword highlighting (spec F12): visible rows only, cached per row.
+        services.highlight_frame(id, &mut frame, cx);
         let background = colour(frame.default_bg);
         let mut quads = Vec::new();
         for (row, line) in frame.lines.iter().enumerate() {

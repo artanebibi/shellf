@@ -1,0 +1,5 @@
+# 110: How keyword highlighting matches and paints
+
+- **Context:** F12 asks for one compiled matcher over all active rules, first match wins, visible rows only, cached, and slow rules switched off.
+- **Decision:** One `RegexSet` per combination of active sets finds which rules match a row; only those then run alone for positions, in priority order (user sets, then built-ins, then rule order). A match that overlaps text an earlier rule claimed is dropped. Rows are cached by their text. Rules paint only plain text (default colours) unless "Also over text the program coloured" is ticked (the Danger set ticks it, so coloured `root@` prompts still warn). Colours are the theme's 16 ANSI colours, so built-ins fit every theme. Built-in patterns use ASCII `\b`, `\d`, `\w`. A rule over 1 ms on three rows is switched off, with a banner notice. Matchers compile on a background thread when sets change.
+- **Why:** linear-time regexes with a one-pass prefilter keep a full new 60-row frame under 1 ms with every set on; text-keyed caching makes scrolling and redraws nearly free; never recolouring program colours keeps `ls --color` and prompts as the program meant.

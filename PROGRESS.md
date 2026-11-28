@@ -5,8 +5,18 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 
 ## Current milestone: M3 Power layout and highlighting
 
-**Started 28 Nov 2026.** Two development agents, no separate review (owner's instruction, see
-CLAUDE.md): layout (split view, detach, MultiExec, F4, F5) and highlighting (F12).
+**Started and built 28 Nov 2026.** Two development agents, no separate review (owner's
+instruction, see CLAUDE.md). 434 tests pass here; waiting for the owner's Windows test.
+
+- M3.1 layout (decisions 100–103): split view (1–4 panes per tab), MultiExec (Ctrl+Shift+M),
+  detach a tab into its own window (closed on lock), "Open in split", "Open as tiled panes",
+  per-pane zoom (P-009 closed).
+- M3.2 highlighting (decisions 110–112): `crates/highlight` with 13 built-in sets, drawn on visible
+  rows only (0.62 ms per frame with 60 new rows, all sets on), off in vim/htop, Ctrl+Shift+H,
+  Settings → Highlighting editor, per-folder and per-session sets.
+
+Acceptance (owner tests): [ ] typing into 16 panes at once has no visible lag; [ ] highlighting
+switches off in vim and htop; [ ] throughput holds with all built-in sets on.
 
 ## Built, waiting for the owner's test: M2 Sessions and themes
 
@@ -144,6 +154,8 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-001 | "Export unencrypted": toml's serializer keeps unwiped copies of the plaintext in freed memory; serialize into a zeroizing buffer when the export UI is built | `crates/vault/src/vault.rs` (`export_plaintext`) | M6 |
 | P-002 | Durable rename on Windows (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, through `shellf-win`), so a save survives a power cut right after the rename | `crates/vault/src/store.rs` | M6 |
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
+| P-080 | Highlight sets: import and export as files to share between PCs (spec F12) | `crates/app/src/ui/highlight_editor.rs` | M3 or M6 (decision 112) |
+| P-081 | Highlight rules: drag to reorder (Move up / Move down buttons today) | `crates/app/src/ui/highlight_editor.rs` | later (decision 112) |
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |
 | P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M3 (decision 061) |
 | P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |

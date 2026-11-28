@@ -973,6 +973,9 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_prompt(window, cx);
+        if self.notice.is_none() {
+            self.notice = self.services.take_highlight_notice().map(Into::into);
+        }
         let notice = self.notice.clone();
         let main = div()
             .flex()

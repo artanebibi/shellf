@@ -11,6 +11,8 @@ mod app;
 #[cfg(windows)]
 mod appearance;
 #[cfg(windows)]
+mod highlighting;
+#[cfg(windows)]
 mod logger;
 #[cfg(windows)]
 mod services;

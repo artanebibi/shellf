@@ -109,6 +109,8 @@ enum Dialog {
         folder: FolderId,
         theme: Option<String>,
         tab_color: Option<RgbColor>,
+        /// Highlight sets this folder switches on or off (spec F12).
+        highlight: shellf_core::HighlightChoice,
     },
 }
 
@@ -555,11 +557,13 @@ impl SidebarView {
                 folder,
                 theme,
                 tab_color,
+                highlight,
             } => self.edit(
                 move |data| {
                     if let Some(f) = data.folders.iter_mut().find(|f| f.id == folder) {
                         f.theme = theme;
                         f.tab_color = tab_color;
+                        f.highlight = highlight;
                     }
                 },
                 |_, _, _| {},
@@ -675,17 +679,18 @@ impl SidebarView {
                 data.folders
                     .iter()
                     .find(|f| f.id == id)
-                    .map(|f| (f.theme.clone(), f.tab_color))
+                    .map(|f| (f.theme.clone(), f.tab_color, f.highlight.clone()))
             },
             cx,
         );
         cx.spawn(async move |this, cx| {
-            if let Some(Some((theme, tab_color))) = read.await {
+            if let Some(Some((theme, tab_color, highlight))) = read.await {
                 let _ = this.update(cx, |this, cx| {
                     this.dialog = Some(Dialog::FolderLook {
                         folder: id,
                         theme,
                         tab_color,
+                        highlight,
                     });
                     cx.notify();
                 });
@@ -1015,8 +1020,20 @@ impl SidebarView {
             Dialog::FolderLook {
                 theme: current,
                 tab_color,
+                highlight,
                 ..
             } => {
+                let highlight = super::highlight_editor::highlight_choice(
+                    "folder-highlight",
+                    &self.services.highlight_set_names(),
+                    highlight,
+                    |t: &mut Self, id, v| {
+                        if let Some(Dialog::FolderLook { highlight, .. }) = &mut t.dialog {
+                            highlight.set(id, v);
+                        }
+                    },
+                    cx,
+                );
                 let mut themes = div().flex().flex_wrap().gap(px(6.)).child(chip(
                     "folder-theme-inherit",
                     "Inherit",
@@ -1110,6 +1127,19 @@ impl SidebarView {
                             .child("Tab colour"),
                     )
                     .child(colors)
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme::text_muted())
+                            .child("Highlight rule sets"),
+                    )
+                    .child(
+                        div()
+                            .id("folder-highlight-list")
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .child(highlight),
+                    )
                     .child(buttons("Save", false, cx))
             }
         };

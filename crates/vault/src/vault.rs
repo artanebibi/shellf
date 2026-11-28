@@ -421,6 +421,7 @@ pub(crate) mod tests {
             theme: None,
             tab_color: None,
             collapsed: false,
+            highlight: Default::default(),
         };
         let child = Folder {
             id: FolderId::new(),
@@ -429,6 +430,7 @@ pub(crate) mod tests {
             theme: None,
             tab_color: None,
             collapsed: false,
+            highlight: Default::default(),
         };
         let key = StoredKey {
             id: KeyId::new(),
@@ -475,6 +477,14 @@ pub(crate) mod tests {
                 key_type: "ssh-ed25519".into(),
                 public_key: "AAAAC3NzaC1lZDI1NTE5".into(),
                 added_unix_ms: 0,
+            }],
+            highlight_sets: vec![shellf_core::HighlightSet {
+                name: "lab rules".into(),
+                rules: vec![shellf_core::HighlightRule {
+                    pattern: "lab-db".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
             }],
         }
     }

@@ -3,12 +3,16 @@
 //! Nothing here talks to the network or the UI. The only file access is reading and
 //! writing the plain `settings.toml`, which by design holds no machine data.
 
+pub mod highlight;
 pub mod model;
 pub mod paths;
 pub mod quick_connect;
 pub mod secret;
 pub mod settings;
 
+pub use highlight::{
+    HighlightChoice, HighlightColor, HighlightRule, HighlightSet, HighlightStyle, new_user_set_id,
+};
 pub use model::{
     Auth, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar, Folder, FolderId,
     KeyId, KeyKind, KeyOptions, KeyRef, KnownHost, Location, Look, ModelError, OnLogin, RgbColor,
