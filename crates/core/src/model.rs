@@ -90,6 +90,8 @@ pub struct VaultData {
     pub known_hosts: Vec<KnownHost>,
     /// The user's own keyword highlight sets (spec F12), in priority order.
     pub highlight_sets: Vec<HighlightSet>,
+    /// Saved tunnels (spec F7).
+    pub tunnels: Vec<Tunnel>,
 }
 
 impl fmt::Debug for VaultData {
@@ -100,6 +102,7 @@ impl fmt::Debug for VaultData {
             .field("keys", &self.keys.len())
             .field("known_hosts", &self.known_hosts.len())
             .field("highlight_sets", &self.highlight_sets.len())
+            .field("tunnels", &self.tunnels.len())
             .finish()
     }
 }
@@ -190,6 +193,12 @@ pub struct Session {
     /// Spec F2 "Keys".
     #[serde(default)]
     pub keys: KeyOptions,
+    /// Jump hosts and proxy (spec F2 "Connection").
+    #[serde(default)]
+    pub network: NetworkOptions,
+    /// File panel (spec F2 "Files").
+    #[serde(default)]
+    pub files: FileOptions,
 }
 
 impl Session {
@@ -223,6 +232,8 @@ impl Session {
             on_login: OnLogin::default(),
             look: Look::default(),
             keys: KeyOptions::default(),
+            network: NetworkOptions::default(),
+            files: FileOptions::default(),
         }
     }
 }
@@ -363,6 +374,145 @@ pub enum CursorStyle {
     Block,
     Bar,
     Underline,
+}
+
+/// Spec F2 "Connection": how the session reaches its server.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct NetworkOptions {
+    /// Jump hosts, first one first (like OpenSSH's `ProxyJump`): saved sessions by id, so
+    /// renames never break them. Each hop uses its own saved login and host key check.
+    #[zeroize(skip)]
+    pub jump: Vec<SessionId>,
+    /// A proxy for the first hop.
+    pub proxy: Option<ProxySettings>,
+}
+
+impl fmt::Debug for NetworkOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NetworkOptions")
+            .field("jump", &self.jump.len())
+            .field("proxy", &self.proxy.is_some())
+            .finish()
+    }
+}
+
+/// Which proxy protocol.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProxyType {
+    #[default]
+    Http,
+    Socks4,
+    Socks5,
+}
+
+/// An HTTP, SOCKS4 or SOCKS5 proxy (address and login are machine data; the password is a
+/// secret).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct ProxySettings {
+    #[serde(default)]
+    pub kind: ProxyType,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub password: Option<SecretString>,
+}
+
+impl fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Spec F2 "Files" and F6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct FileOptions {
+    pub panel: FilePanel,
+    /// The file panel follows `cd` in the shell.
+    pub follow_cwd: bool,
+}
+
+impl Default for FileOptions {
+    fn default() -> Self {
+        Self {
+            panel: FilePanel::Sftp,
+            follow_cwd: true,
+        }
+    }
+}
+
+/// The file panel beside the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilePanel {
+    #[default]
+    Sftp,
+    /// SCP transfers. TODO(P-091): not built yet; works like SFTP (decision 123).
+    Scp,
+    Off,
+}
+
+id_type!(
+    /// Stable id of a saved tunnel.
+    TunnelId
+);
+
+/// Which way a tunnel forwards (spec F7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunnelKind {
+    /// `-L`: a port here goes to a host and port seen from the server.
+    #[default]
+    Local,
+    /// `-R`: a port on the server comes to a host and port seen from here.
+    Remote,
+    /// `-D`: a SOCKS5 proxy here; the server connects wherever the client asks.
+    Dynamic,
+}
+
+/// A saved tunnel (spec F7): runs on the connection of one saved session.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct Tunnel {
+    #[zeroize(skip)]
+    pub id: TunnelId,
+    pub name: String,
+    #[zeroize(skip)]
+    pub session: SessionId,
+    #[serde(default)]
+    pub kind: TunnelKind,
+    /// Where it listens: here for local and dynamic, on the server for remote.
+    #[serde(default = "default_listen_host")]
+    pub listen_host: String,
+    pub listen_port: u16,
+    /// Where connections go (unused for dynamic).
+    #[serde(default)]
+    pub target_host: String,
+    #[serde(default)]
+    pub target_port: u16,
+    /// Start it whenever its session connects.
+    #[serde(default)]
+    pub auto_start: bool,
+}
+
+/// Tunnels listen on loopback unless the user chooses otherwise.
+pub fn default_listen_host() -> String {
+    "127.0.0.1".to_owned()
+}
+
+impl fmt::Debug for Tunnel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tunnel")
+            .field("id", &self.id)
+            .field("session", &self.session)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Spec F2 "Keys". `None` = the app setting.
@@ -849,6 +999,8 @@ mod tests {
             on_login: Default::default(),
             look: Default::default(),
             keys: Default::default(),
+            network: Default::default(),
+            files: Default::default(),
             tags: vec!["web".into(), "eu".into()],
             location: Location {
                 country: CountryCode::parse("de").expect("valid"),
@@ -881,6 +1033,17 @@ mod tests {
                     ..Default::default()
                 }],
                 ..Default::default()
+            }],
+            tunnels: vec![Tunnel {
+                id: TunnelId::new(),
+                name: "db tunnel".into(),
+                session: SessionId::new(),
+                kind: TunnelKind::Local,
+                listen_host: "127.0.0.1".into(),
+                listen_port: 15432,
+                target_host: "db-tunnel.internal".into(),
+                target_port: 5432,
+                auto_start: false,
             }],
         }
     }

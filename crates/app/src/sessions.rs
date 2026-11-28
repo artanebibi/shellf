@@ -104,6 +104,8 @@ pub struct Target {
     pub look: shellf_core::Look,
     /// Per-session Backspace, right-click paste and auto-reconnect (spec F2 "Keys").
     pub keys: shellf_core::KeyOptions,
+    /// The file panel (spec F2 "Files"); SFTP with follow-folder for quick connect.
+    pub files: shellf_core::FileOptions,
 }
 
 impl Target {
@@ -120,17 +122,80 @@ impl Target {
             on_login: Default::default(),
             look: Default::default(),
             keys: Default::default(),
+            files: Default::default(),
         }
     }
 
-    /// The tab of a saved session, read from the vault, and its login with the secret (for
-    /// this one connect only). `None` if the session or its stored key no longer exists.
+    /// The tab of a saved session, read from the vault, and its login, jump hosts and proxy
+    /// with their secrets (for this one connect only). `None` if the session, one of its jump
+    /// hosts or a stored key no longer exists.
     pub fn from_vault(
         data: &shellf_core::VaultData,
         id: shellf_core::SessionId,
-    ) -> Option<(Self, AuthPlan)> {
-        use shellf_core::{Auth, KeyRef};
+    ) -> Option<(Self, Login)> {
         let s = data.sessions.iter().find(|s| s.id == id)?;
+        let (auth, plan, saved) = saved_login(data, s)?;
+        let mut jumps = Vec::new();
+        let mut jump_refs = Vec::new();
+        // Only the session's own list is used: a jump host's own jump hosts are not
+        // followed (decision 120).
+        for jump in &s.network.jump {
+            let hop = data.sessions.iter().find(|j| j.id == *jump)?;
+            let (_, hop_plan, hop_saved) = saved_login(data, hop)?;
+            jumps.push(shellf_ssh::Hop {
+                name: hop.name.clone(),
+                host: hop.host.clone(),
+                port: hop.port,
+                user: hop.user.clone(),
+                auth: hop_plan,
+                allow_legacy: hop.connection.allow_legacy,
+            });
+            jump_refs.push(hop_saved);
+        }
+        let proxy = s.network.proxy.as_ref().map(|p| shellf_ssh::Proxy {
+            kind: match p.kind {
+                shellf_core::ProxyType::Http => shellf_ssh::ProxyKind::Http,
+                shellf_core::ProxyType::Socks4 => shellf_ssh::ProxyKind::Socks4,
+                shellf_core::ProxyType::Socks5 => shellf_ssh::ProxyKind::Socks5,
+            },
+            host: p.host.clone(),
+            port: p.port,
+            user: p.user.clone().filter(|u| !u.is_empty()),
+            password: p.password.clone(),
+        });
+        let target = Self {
+            host: s.host.clone(),
+            port: s.port,
+            user: s.user.clone(),
+            auth,
+            saved: Some(saved),
+            name: Some(s.name.clone()),
+            connection: s.connection,
+            on_login: s.on_login.clone(),
+            look: data.resolved_look(s),
+            keys: s.keys,
+            files: s.files,
+        };
+        Some((
+            target,
+            Login {
+                plan,
+                jumps,
+                jump_refs,
+                proxy,
+            },
+        ))
+    }
+}
+
+/// A saved session's login method and secret, and what it has saved.
+fn saved_login(
+    data: &shellf_core::VaultData,
+    s: &shellf_core::Session,
+) -> Option<(AuthChoice, AuthPlan, SavedRef)> {
+    use shellf_core::{Auth, KeyRef};
+    {
+        let id = s.id;
         let mut saved = SavedRef {
             id,
             password_auth: false,
@@ -169,21 +234,32 @@ impl Target {
                 }
             }
         };
-        let target = Self {
-            host: s.host.clone(),
-            port: s.port,
-            user: s.user.clone(),
-            auth,
-            saved: Some(saved),
-            name: Some(s.name.clone()),
-            connection: s.connection,
-            on_login: s.on_login.clone(),
-            look: data.resolved_look(s),
-            keys: s.keys,
-        };
-        Some((target, plan))
+        Some((auth, plan, saved))
     }
+}
 
+/// The login of one connect, with its secrets: dropped once the session has it.
+pub struct Login {
+    pub plan: AuthPlan,
+    /// Jump hosts, first one first, and what each has saved (for prompts).
+    pub jumps: Vec<shellf_ssh::Hop>,
+    pub jump_refs: Vec<SavedRef>,
+    pub proxy: Option<shellf_ssh::Proxy>,
+}
+
+impl Login {
+    /// A login without jump hosts or proxy (quick connect).
+    fn direct(plan: AuthPlan) -> Self {
+        Self {
+            plan,
+            jumps: Vec::new(),
+            jump_refs: Vec::new(),
+            proxy: None,
+        }
+    }
+}
+
+impl Target {
     fn title(&self) -> String {
         match &self.name {
             Some(name) if !name.trim().is_empty() => name.clone(),
@@ -256,6 +332,13 @@ pub enum FollowUp {
     },
     /// The connection dropped and a retry waits (auto-reconnect).
     RetryScheduled(SessionId),
+    /// A saved session's tab logged in: start its "with the session" tunnels and the ones
+    /// the user started by hand while it connected (spec F7).
+    StartTunnels {
+        id: SessionId,
+        saved: shellf_core::SessionId,
+        manual: Vec<shellf_core::TunnelId>,
+    },
 }
 
 /// A question waiting for the user, shown as a modal over the terminal.
@@ -319,6 +402,8 @@ pub enum UiMsg {
     Title(SessionId, Option<String>),
     Bell(SessionId),
     Event(SessionId, Event),
+    /// The shell reported its folder (follow terminal folder, decision 122).
+    Cwd(SessionId, shellf_sftp::CwdReport),
 }
 
 /// The terminal's host: forwards everything to the UI channel or to the session.
@@ -365,10 +450,25 @@ struct Sink {
     runtime: tokio::runtime::Handle,
     /// A timer for a held-back synchronized update is running.
     sync_timer: Arc<AtomicBool>,
+    /// "Follow terminal folder": scans the output for the shell's folder (on the session
+    /// task, never the UI thread).
+    cwd: Option<CwdScan>,
+}
+
+struct CwdScan {
+    tracker: Mutex<shellf_sftp::CwdTracker>,
+    ui: UnboundedSender<UiMsg>,
+    id: SessionId,
 }
 
 impl OutputSink for Sink {
     fn output(&self, data: &[u8]) {
+        if let Some(scan) = &self.cwd {
+            let found = scan.tracker.lock().ok().and_then(|mut t| t.feed(data));
+            if let Some(report) = found {
+                let _ = scan.ui.unbounded_send(UiMsg::Cwd(scan.id, report));
+            }
+        }
         self.terminal.feed(data);
         arm_sync_timer(&self.terminal, &self.runtime, &self.sync_timer);
     }
@@ -434,10 +534,23 @@ pub struct Session {
     /// A password typed at the prompt with "Save in the vault": kept only until the login
     /// worked (then saved) or failed (then wiped).
     pending_login: Option<SecretString>,
+    /// What each jump host of the current connect has saved, first one first.
+    jump_refs: Vec<SavedRef>,
+    /// The jump host the session is logging in to now (`Some(index)`), or the target.
+    /// Prompts are about this hop.
+    pub hop: Option<(usize, String)>,
     /// Auto-reconnect state.
     backoff: crate::logic::reconnect::Backoff,
     /// Ctrl+= / Ctrl+- steps for a session with its own font size (P-009); not saved.
     pub zoom: f32,
+    /// The file panel of this tab (spec F6).
+    pub files: crate::files::TabFiles,
+    /// Tunnels running on this tab's connection (spec F7).
+    pub tunnels: Vec<(shellf_core::TunnelId, shellf_ssh::TunnelHandle)>,
+    /// Tunnels the user started while this tab was connecting: started once it is up.
+    pub pending_tunnels: Vec<shellf_core::TunnelId>,
+    /// Just logged in: its tunnels are to be started.
+    tunnels_due: bool,
 }
 
 impl Session {
@@ -506,7 +619,19 @@ impl Session {
 
     /// `saved_rejected`: the wrong password was the saved one (not one the user typed).
     fn save_offer(&self, saved_rejected: bool) -> SaveOffer {
+        if self.hop.is_some() {
+            // A jump host's password is saved in its own session (decision 120).
+            return SaveOffer::No;
+        }
         save_offer(self.target.as_ref().and_then(|t| t.saved), saved_rejected)
+    }
+
+    /// The saved session the current prompts are about: a jump host, or this tab's own.
+    fn prompt_saved(&self) -> Option<SavedRef> {
+        match &self.hop {
+            Some((index, _)) => self.jump_refs.get(*index).copied(),
+            None => self.target.as_ref().and_then(|t| t.saved),
+        }
     }
 
     /// The saved session this tab was opened from.
@@ -567,11 +692,89 @@ impl SessionManager {
         &self.sessions
     }
 
+    /// The connection handle of a tab (for the file panel and tunnels).
+    pub fn handle_of(&self, id: SessionId) -> Option<SessionHandle> {
+        self.get(id)?.handle.clone()
+    }
+
+    /// The runtime the sessions run on.
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime.clone()
+    }
+
+    /// A tab of saved session `saved` that is connecting or connected (the newest).
+    pub fn live_tab_of(&self, saved: shellf_core::SessionId) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| {
+                s.saved_id() == Some(saved) && !matches!(s.state, TabState::Disconnected { .. })
+            })
+            .map(|s| s.id)
+    }
+
+    /// Where a saved tunnel is: running on some tab, waiting for one, or `None` (stopped).
+    pub fn tunnel_state(&self, tunnel: shellf_core::TunnelId) -> Option<shellf_ssh::TunnelState> {
+        for s in &self.sessions {
+            if let Some((_, handle)) = s.tunnels.iter().find(|(t, _)| *t == tunnel) {
+                return Some(handle.state());
+            }
+            if s.pending_tunnels.contains(&tunnel) {
+                return Some(shellf_ssh::TunnelState::Waiting);
+            }
+        }
+        None
+    }
+
+    /// Stops a saved tunnel wherever it runs.
+    pub fn stop_tunnel(&mut self, tunnel: shellf_core::TunnelId) {
+        for s in &mut self.sessions {
+            s.pending_tunnels.retain(|t| *t != tunnel);
+            s.tunnels.retain(|(t, handle)| {
+                if *t == tunnel {
+                    handle.stop();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    /// Starts a tunnel on tab `id`'s connection (it waits for the login). A tunnel that is
+    /// already running there is left alone. False if the tab has no connection.
+    pub fn start_tunnel(
+        &mut self,
+        id: SessionId,
+        tunnel: shellf_core::TunnelId,
+        spec: shellf_ssh::TunnelSpec,
+    ) -> bool {
+        let Some(session) = self.get_mut(id) else {
+            return false;
+        };
+        if session.tunnels.iter().any(|(t, h)| {
+            *t == tunnel
+                && !matches!(
+                    h.state(),
+                    shellf_ssh::TunnelState::Stopped | shellf_ssh::TunnelState::Failed(_)
+                )
+        }) {
+            return true;
+        }
+        let Some(handle) = session.handle.clone() else {
+            return false;
+        };
+        session.tunnels.retain(|(t, _)| *t != tunnel);
+        log::info!("session {}: starting a tunnel", session.label);
+        session.tunnels.push((tunnel, handle.start_tunnel(spec)));
+        true
+    }
+
     pub fn get(&self, id: SessionId) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
     }
 
-    fn get_mut(&mut self, id: SessionId) -> Option<&mut Session> {
+    pub fn get_mut(&mut self, id: SessionId) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|s| s.id == id)
     }
 
@@ -757,6 +960,12 @@ impl SessionManager {
             bell: false,
             close_note: None,
             pending_login: None,
+            jump_refs: Vec::new(),
+            hop: None,
+            files: Default::default(),
+            tunnels: Vec::new(),
+            pending_tunnels: Vec::new(),
+            tunnels_due: false,
             backoff: Default::default(),
             zoom: 0.0,
         });
@@ -783,27 +992,35 @@ impl SessionManager {
         &mut self,
         id: SessionId,
         known_hosts: Vec<KnownHost>,
-        fresh: Option<(Target, AuthPlan)>,
+        fresh: Option<(Target, Login)>,
     ) {
         let runtime = self.runtime.clone();
         let ui = self.ui.clone();
         let Some(session) = self.get_mut(id) else {
             return;
         };
-        let (target, plan) = match fresh {
-            Some((target, plan)) => {
+        let (target, login) = match fresh {
+            Some((target, login)) => {
                 session.title = target.title();
                 session.target = Some(target.clone());
-                (target, plan)
+                (target, login)
             }
             None => {
                 let Some(target) = session.target.clone() else {
                     return;
                 };
-                let plan = target.auth.plan();
-                (target, plan)
+                let login = Login::direct(target.auth.plan());
+                (target, login)
             }
         };
+        let Login {
+            plan,
+            jumps,
+            jump_refs,
+            proxy,
+        } = login;
+        session.jump_refs = jump_refs;
+        session.hop = None;
         let size = session.terminal.size();
         let params = ConnectParams {
             label: session.label.clone(),
@@ -818,12 +1035,23 @@ impl SessionManager {
             term: "xterm-256color".to_string(),
             pty: pty_size(size),
             known_hosts,
+            jumps,
+            proxy,
         };
+        let follow = target.files.follow_cwd && target.files.panel != shellf_core::FilePanel::Off;
         let sink = Arc::new(Sink {
             terminal: session.terminal.clone(),
             runtime: runtime.clone(),
             sync_timer: Arc::new(AtomicBool::new(false)),
+            cwd: follow.then(|| CwdScan {
+                tracker: Mutex::new(shellf_sftp::CwdTracker::new()),
+                ui: ui.clone(),
+                id,
+            }),
         });
+        // A new connection: a new file panel connection and new tunnels.
+        session.files = crate::files::TabFiles::default();
+        session.tunnels.clear();
         let (handle, mut events) = shellf_ssh::start(&runtime, params, sink);
         session.link.set_handle(Some(handle.clone()));
         session.handle = Some(handle);
@@ -869,6 +1097,12 @@ impl SessionManager {
             bell: false,
             close_note: None,
             pending_login: None,
+            jump_refs: Vec::new(),
+            hop: None,
+            files: Default::default(),
+            tunnels: Vec::new(),
+            pending_tunnels: Vec::new(),
+            tunnels_due: false,
             backoff: Default::default(),
             zoom: 0.0,
         });
@@ -1091,14 +1325,37 @@ impl SessionManager {
     }
 
     /// Applies one message from the session threads. Returns work for the UI thread: a host
-    /// key to save, a login to save, a saved passphrase to send, or a retry to time.
-    pub fn apply(&mut self, message: UiMsg) -> Option<FollowUp> {
+    /// key to save, a login to save, a saved passphrase to send, a retry to time, tunnels to
+    /// start.
+    pub fn apply(&mut self, message: UiMsg) -> Vec<FollowUp> {
+        let mut out: Vec<FollowUp> = self.apply_one(message).into_iter().collect();
+        for session in &mut self.sessions {
+            if std::mem::take(&mut session.tunnels_due)
+                && let Some(saved) = session.saved_id()
+            {
+                out.push(FollowUp::StartTunnels {
+                    id: session.id,
+                    saved,
+                    manual: std::mem::take(&mut session.pending_tunnels),
+                });
+            }
+        }
+        out
+    }
+
+    fn apply_one(&mut self, message: UiMsg) -> Option<FollowUp> {
         let locked = self.locked;
         match message {
             UiMsg::Wake => None,
             UiMsg::Title(id, title) => {
                 if let Some(s) = self.get_mut(id) {
                     s.remote_title = title.filter(|t| !t.trim().is_empty());
+                }
+                None
+            }
+            UiMsg::Cwd(id, report) => {
+                if let Some(s) = self.get_mut(id) {
+                    s.files.reported = Some(report);
                 }
                 None
             }
@@ -1128,6 +1385,7 @@ impl SessionManager {
                         if status == Status::Connected {
                             session.backoff.connected(std::time::Instant::now());
                             // The server accepted the password: now it may be saved.
+                            session.tunnels_due = true;
                             match (session.pending_login.take(), session.saved_id()) {
                                 (Some(password), Some(saved)) => {
                                     Some(FollowUp::SaveLogin { saved, password })
@@ -1144,15 +1402,23 @@ impl SessionManager {
                         ..
                     }) if !locked
                         && session
-                            .target
-                            .as_ref()
-                            .and_then(|t| t.saved)
+                            .prompt_saved()
                             .is_some_and(|s| s.has_saved_passphrase) =>
                     {
                         // Answered from the vault on a background thread (decision 063).
                         session
-                            .saved_id()
-                            .map(|saved| FollowUp::SavedPassphrase { saved, reply })
+                            .prompt_saved()
+                            .map(|saved| FollowUp::SavedPassphrase {
+                                saved: saved.id,
+                                reply,
+                            })
+                    }
+                    Event::Hop(name) => {
+                        session.hop = name.map(|name| {
+                            let index = session.hop.as_ref().map_or(0, |(i, _)| i + 1);
+                            (index, name)
+                        });
+                        None
                     }
                     Event::Prompt(prompt) => {
                         if matches!(prompt, Prompt::Password { .. }) {
@@ -1287,6 +1553,9 @@ fn end_kind(reason: &shellf_ssh::CloseReason) -> crate::logic::reconnect::EndKin
         R::LoginTimeout => K::LoginTimeout,
         R::CommandExited(_) => K::Exited,
         R::Network(_) => K::Network,
+        // A proxy that refuses needs the user to change something.
+        R::Proxy(_) => K::Other,
+        R::Jump { reason, .. } => end_kind(reason),
         R::Other(_) => K::Other,
     }
 }
@@ -1304,6 +1573,8 @@ fn close_kind(reason: &shellf_ssh::CloseReason) -> &'static str {
         R::LoginTimeout => "server stopped answering during login",
         R::CommandExited(_) => "login command ended",
         R::Network(_) => "network error",
+        R::Proxy(_) => "proxy error",
+        R::Jump { .. } => "jump host failed",
         R::Other(_) => "other",
     }
 }

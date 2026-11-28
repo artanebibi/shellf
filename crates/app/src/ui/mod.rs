@@ -4,6 +4,7 @@
 pub mod color_picker;
 pub mod context_menu;
 pub mod detached;
+pub mod file_panel;
 pub mod highlight_editor;
 pub mod new_password;
 pub mod panes;
@@ -21,6 +22,7 @@ pub mod text_field;
 pub mod theme;
 pub mod theme_editor;
 pub mod theme_picker;
+pub mod tunnels;
 pub mod unlock;
 pub mod widgets;
 pub mod workspace;

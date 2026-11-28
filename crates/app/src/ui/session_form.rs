@@ -131,6 +131,20 @@ struct SaveRequest {
     keys: KeyOptions,
     icon: Option<String>,
     color: Option<RgbColor>,
+    /// Jump hosts, first one first.
+    jump: Vec<SessionId>,
+    /// Proxy kind, address, user and password change.
+    proxy: Option<ProxySpec>,
+    files: shellf_core::FileOptions,
+}
+
+/// The proxy part of a save.
+struct ProxySpec {
+    kind: shellf_core::ProxyType,
+    host: String,
+    port: u16,
+    user: Option<String>,
+    password: SecretChange,
 }
 
 /// What edit mode reads from the vault: the session without its secrets.
@@ -140,16 +154,28 @@ struct Seed {
     has_passphrase: bool,
     vault_key: Option<(KeyId, String)>,
     folders: Vec<(FolderId, String)>,
+    /// Saved sessions that can be jump hosts (all but this one), by name.
+    jump_choices: Vec<(SessionId, String)>,
+    has_proxy_password: bool,
 }
 
 fn read_seed(data: &VaultData, editing: Option<SessionId>) -> Seed {
     let folders = TreeData::from_vault(data).folder_choices();
+    let mut jump_choices: Vec<(SessionId, String)> = data
+        .sessions
+        .iter()
+        .filter(|s| Some(s.id) != editing)
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    jump_choices.sort_by_key(|(_, name)| name.to_lowercase());
     let mut seed = Seed {
         session: None,
         has_password: false,
         has_passphrase: false,
         vault_key: None,
         folders,
+        jump_choices,
+        has_proxy_password: false,
     };
     let Some(mut session) =
         editing.and_then(|id| data.sessions.iter().find(|s| s.id == id).cloned())
@@ -173,6 +199,9 @@ fn read_seed(data: &VaultData, editing: Option<SessionId>) -> Seed {
         }
         _ => {}
     }
+    if let Some(proxy) = &mut session.network.proxy {
+        seed.has_proxy_password = proxy.password.take().is_some();
+    }
     seed.session = Some(session);
     seed
 }
@@ -191,6 +220,9 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
         keys,
         icon,
         color,
+        jump,
+        proxy,
+        files,
     } = request;
     let index = match editing {
         Some(id) => Some(
@@ -248,6 +280,21 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
             passphrase: passphrase.resolve(old_passphrase),
         },
     };
+    let old_proxy_password = index
+        .and_then(|i| data.sessions[i].network.proxy.as_ref())
+        .and_then(|p| p.password.clone());
+    let proxy = proxy.map(|p| shellf_core::ProxySettings {
+        kind: p.kind,
+        host: p.host,
+        port: p.port,
+        user: p.user,
+        password: p.password.resolve(old_proxy_password),
+    });
+    // Jump hosts that still exist, never the session itself.
+    let jump: Vec<SessionId> = jump
+        .into_iter()
+        .filter(|j| Some(*j) != editing && data.sessions.iter().any(|s| s.id == *j))
+        .collect();
     let old_location = index.map(|i| data.sessions[i].location.clone());
     let location = crate::logic::session_form::merge_location(old_location, checked.country, city);
     let session = match index {
@@ -284,6 +331,8 @@ fn apply_save(data: &mut VaultData, request: SaveRequest) -> Result<SessionId, S
         ..look
     };
     session.keys = keys;
+    session.network = shellf_core::NetworkOptions { jump, proxy };
+    session.files = files;
     Ok(session.id)
 }
 
@@ -311,6 +360,18 @@ pub struct SessionForm {
     env: Entity<TextField>,
     font_size: Entity<TextField>,
     scrollback: Entity<TextField>,
+    proxy_host: Entity<TextField>,
+    proxy_port: Entity<TextField>,
+    proxy_user: Entity<TextField>,
+    proxy_password: Entity<TextField>,
+    /// `None`: no proxy.
+    proxy_kind: Option<shellf_core::ProxyType>,
+    has_proxy_password: bool,
+    jumps: Vec<SessionId>,
+    jump_choices: Vec<(SessionId, String)>,
+    jump_list_open: bool,
+    file_panel: shellf_core::FilePanel,
+    follow_cwd: bool,
     auth: AuthKind,
     key_from: KeyFrom,
     show_password: bool,
@@ -394,6 +455,10 @@ impl SessionForm {
         let key_path = field(cx, "C:\\Users\\you\\.ssh\\id_ed25519", false);
         let connect_timeout = field(cx, "15", false);
         let keepalive = field(cx, "30", false);
+        let proxy_host = field(cx, "proxy.example.com", false);
+        let proxy_port = field(cx, "8080 or 1080", false);
+        let proxy_user = field(cx, "Optional", false);
+        let proxy_password = field(cx, "Optional", true);
         let command = field(cx, "Login shell", false);
         let env = field(cx, "LANG=C.UTF-8; EDITOR=vim", false);
         let font_size = field(cx, "App setting", false);
@@ -466,6 +531,17 @@ impl SessionForm {
             env,
             font_size,
             scrollback,
+            proxy_host,
+            proxy_port,
+            proxy_user,
+            proxy_password,
+            proxy_kind: None,
+            has_proxy_password: false,
+            jumps: Vec::new(),
+            jump_choices: Vec::new(),
+            jump_list_open: false,
+            file_panel: shellf_core::FilePanel::Sftp,
+            follow_cwd: true,
             auth: AuthKind::Auto,
             key_from: KeyFrom::Vault,
             show_password: false,
@@ -523,6 +599,8 @@ impl SessionForm {
 
     fn fill(&mut self, seed: Seed, window: &mut Window, cx: &mut Context<Self>) {
         self.folders = seed.folders;
+        self.jump_choices = seed.jump_choices;
+        self.has_proxy_password = seed.has_proxy_password;
         self.loaded = true;
         let Some(s) = seed.session else {
             if self.editing.is_some() {
@@ -589,6 +667,17 @@ impl SessionForm {
         }
         self.compression = s.connection.compression;
         self.allow_legacy = s.connection.allow_legacy;
+        self.jumps = s.network.jump.clone();
+        if let Some(proxy) = &s.network.proxy {
+            self.proxy_kind = Some(proxy.kind);
+            set(&self.proxy_host, &proxy.host, cx);
+            set(&self.proxy_port, &proxy.port.to_string(), cx);
+            if let Some(user) = &proxy.user {
+                set(&self.proxy_user, user, cx);
+            }
+        }
+        self.file_panel = s.files.panel;
+        self.follow_cwd = s.files.follow_cwd;
         if let Some(command) = &s.on_login.command {
             set(&self.command, command, cx);
         }
@@ -630,9 +719,15 @@ impl SessionForm {
             &self.env,
             &self.font_size,
             &self.scrollback,
+            &self.proxy_host,
+            &self.proxy_port,
+            &self.proxy_user,
+            &self.proxy_password,
         ] {
             field.update(cx, |f, cx| f.clear(cx));
         }
+        self.jumps.clear();
+        self.jump_choices.clear();
         self.country.update(cx, |c, cx| c.clear(cx));
         self.city.update(cx, |c, cx| c.clear(cx));
         self.new_key = None;
@@ -761,6 +856,17 @@ impl SessionForm {
             Ok(_) => Vec::new(),
             Err(errors) => errors.clone(),
         };
+        let proxy_target = match crate::logic::session_form::check_proxy(
+            self.proxy_kind,
+            self.proxy_host.read(cx).text(),
+            self.proxy_port.read(cx).text(),
+        ) {
+            Ok(target) => target,
+            Err(e) => {
+                errors.push(e);
+                None
+            }
+        };
         if self.auth == AuthKind::Key {
             match self.key_from {
                 KeyFrom::Vault if self.new_key.is_none() && self.vault_key.is_none() => errors
@@ -786,6 +892,8 @@ impl SessionForm {
                     | Field::Env
                     | Field::FontSize
                     | Field::Scrollback
+                    | Field::ProxyHost
+                    | Field::ProxyPort
             )
         });
         let invalid_country = errors.iter().any(|e| e.field == Field::Country);
@@ -832,6 +940,25 @@ impl SessionForm {
             }
         };
         let command = self.command.read(cx).text().trim().to_string();
+        let proxy = match (self.proxy_kind, proxy_target) {
+            (Some(kind), Some((host, port))) => {
+                let user = self.proxy_user.read(cx).text().trim().to_string();
+                let password = if user.is_empty() {
+                    self.proxy_password.update(cx, |f, cx| f.clear(cx));
+                    SecretChange::Remove
+                } else {
+                    Self::secret_change(&self.proxy_password, true, cx)
+                };
+                Some(ProxySpec {
+                    kind,
+                    host,
+                    port,
+                    user: (!user.is_empty()).then_some(user),
+                    password,
+                })
+            }
+            _ => None,
+        };
         let city = self
             .city
             .read(cx)
@@ -867,6 +994,12 @@ impl SessionForm {
             },
             icon: self.icon.clone(),
             color: self.color,
+            jump: self.jumps.clone(),
+            proxy,
+            files: shellf_core::FileOptions {
+                panel: self.file_panel,
+                follow_cwd: self.follow_cwd,
+            },
         };
         self.saving = true;
         self.save_error = None;
@@ -885,6 +1018,7 @@ impl SessionForm {
                         this.new_key = None;
                         this.password.update(cx, |f, cx| f.clear(cx));
                         this.passphrase.update(cx, |f, cx| f.clear(cx));
+                        this.proxy_password.update(cx, |f, cx| f.clear(cx));
                         cx.emit(SessionFormEvent::Saved { id, connect });
                     }
                     Ok(Err(message)) | Err(message) => {
@@ -1010,6 +1144,88 @@ impl SessionForm {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.folder = id;
                             this.folder_list_open = false;
+                            cx.notify();
+                        })),
+                );
+            }
+            col = col.child(list);
+        }
+        col
+    }
+
+    fn render_jumps(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let name_of = |id: SessionId| {
+            self.jump_choices
+                .iter()
+                .find(|(c, _)| *c == id)
+                .map_or_else(|| "(deleted session)".to_string(), |(_, n)| n.clone())
+        };
+        let mut col = div().flex().flex_col().gap(px(4.));
+        for (i, id) in self.jumps.iter().copied().enumerate() {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .child(SharedString::from(format!("{}. {}", i + 1, name_of(id))))
+                    .child(chip(
+                        ("jump-remove", i),
+                        "Remove",
+                        false,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if i < this.jumps.len() {
+                                this.jumps.remove(i);
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        col = col.child(div().flex().child(chip(
+            "jump-add",
+            "Add jump host \u{25BE}",
+            self.jump_list_open,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.jump_list_open = !this.jump_list_open;
+                cx.notify();
+            }),
+        )));
+        if self.jump_list_open {
+            let mut list = div()
+                .id("form-jump-list")
+                .flex()
+                .flex_col()
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .p(px(4.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::field_bg());
+            let free: Vec<_> = self
+                .jump_choices
+                .iter()
+                .filter(|(id, _)| !self.jumps.contains(id))
+                .cloned()
+                .collect();
+            if free.is_empty() {
+                list = list.child(Self::help("No other saved sessions."));
+            }
+            for (i, (id, name)) in free.into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(("jump-choice", i))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .text_size(px(13.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::button_hover()))
+                        .child(SharedString::from(name))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.jumps.push(id);
+                            this.jump_list_open = false;
                             cx.notify();
                         })),
                 );
@@ -1377,6 +1593,68 @@ impl SessionForm {
                      devices that cannot do better.",
                 ))
             })
+            .child(Self::label("Jump hosts"))
+            .child(self.render_jumps(cx))
+            .child(Self::help(
+                "Reach this server through other saved sessions, first one first (like \
+                 ProxyJump). Each uses its own login.",
+            ))
+            .child(Self::label("Proxy"))
+            .child(self.option_chips(
+                "proxy",
+                self.proxy_kind,
+                &[
+                    (None, "None"),
+                    (Some(shellf_core::ProxyType::Http), "HTTP"),
+                    (Some(shellf_core::ProxyType::Socks4), "SOCKS4"),
+                    (Some(shellf_core::ProxyType::Socks5), "SOCKS5"),
+                ],
+                |t, v| t.proxy_kind = v,
+                cx,
+            ))
+            .child(Self::help(
+                "Connect to the first server through a proxy. The password is kept in the vault.",
+            ))
+            .when(self.proxy_kind.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(div().flex_1().child(Self::row(
+                            "Proxy host",
+                            None,
+                            self.proxy_host.clone(),
+                            self.error_for(Field::ProxyHost),
+                        )))
+                        .child(div().w(px(120.)).child(Self::row(
+                            "Proxy port",
+                            None,
+                            self.proxy_port.clone(),
+                            self.error_for(Field::ProxyPort),
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(div().flex_1().child(Self::row(
+                            "Proxy user",
+                            Some("Empty: no login. SOCKS4 sends only the user."),
+                            self.proxy_user.clone(),
+                            None,
+                        )))
+                        .child(div().flex_1().child(Self::row(
+                            "Proxy password",
+                            if self.has_proxy_password {
+                                Some("Saved. Type a new one to replace it.")
+                            } else {
+                                None
+                            },
+                            self.proxy_password.clone(),
+                            None,
+                        ))),
+                )
+            })
             .child(Self::section("On login"))
             .child(Self::row(
                 "Run a command",
@@ -1396,6 +1674,33 @@ impl SessionForm {
                 Some("NAME=value, separated by ;. Servers ignore names they do not allow."),
                 self.env.clone(),
                 self.error_for(Field::Env),
+            ))
+            .child(Self::section("Files"))
+            .child(Self::label("File panel"))
+            .child(self.option_chips(
+                "file-panel",
+                self.file_panel,
+                &[
+                    (shellf_core::FilePanel::Sftp, "SFTP"),
+                    (shellf_core::FilePanel::Scp, "SCP"),
+                    (shellf_core::FilePanel::Off, "Off"),
+                ],
+                |t, v| t.file_panel = v,
+                cx,
+            ))
+            .child(Self::help(
+                "The file list beside the terminal. SCP works like SFTP for now.",
+            ))
+            .child(toggle(
+                "follow-cwd",
+                self.follow_cwd,
+                "Follow terminal folder",
+                |t| t.follow_cwd = !t.follow_cwd,
+                cx,
+            ))
+            .child(Self::help(
+                "The file panel opens the folder you cd to (the shell must report it: OSC 7, or \
+                 the user@host: folder title that Debian and Ubuntu set).",
             ))
             .child(Self::section("Look"))
             .child(Self::row(

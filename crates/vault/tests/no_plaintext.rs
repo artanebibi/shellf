@@ -27,6 +27,8 @@ fn session(name: &str, host: &str, user: &str, city: &str, auth: Auth) -> Sessio
         on_login: Default::default(),
         look: Default::default(),
         keys: Default::default(),
+        network: Default::default(),
+        files: Default::default(),
         tags: vec!["zanzibar-tag".into()],
         location: Location {
             country: CountryCode::parse("IS").expect("valid"),
@@ -104,6 +106,17 @@ fn data() -> VaultData {
             }],
             ..Default::default()
         }],
+        tunnels: vec![shellf_core::Tunnel {
+            id: shellf_core::TunnelId::new(),
+            name: "db tunnel".into(),
+            session: shellf_core::SessionId::new(),
+            kind: shellf_core::TunnelKind::Local,
+            listen_host: "127.0.0.1".into(),
+            listen_port: 15432,
+            target_host: "walrus-tunnel-target".into(),
+            target_port: 5432,
+            auto_start: false,
+        }],
     }
 }
 
@@ -111,6 +124,7 @@ fn data() -> VaultData {
 fn needles() -> Vec<String> {
     [
         "orchid-gateway",
+        "walrus-tunnel-target",
         "orchid-gw.fjordnet.example",
         "fjordnet",
         "kestrel-db",

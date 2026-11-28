@@ -31,6 +31,7 @@ anyhow.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+shellf-sftp.workspace = true
 shellf-ssh.workspace = true
 shellf-term.workspace = true
 shellf-vault.workspace = true

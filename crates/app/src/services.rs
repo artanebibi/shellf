@@ -89,6 +89,8 @@ pub struct Services {
     next_window: Cell<WindowKey>,
     /// Notified when a detached window asks to lock.
     pub lock_request: Entity<LockRequest>,
+    /// File panel uploads and downloads (spec F6), on the tokio runtime.
+    pub transfers: shellf_sftp::TransferQueue,
 }
 
 impl Services {
@@ -106,6 +108,7 @@ impl Services {
             .enable_all()
             .build()?;
         let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
+        let transfers = shellf_sftp::TransferQueue::new(runtime.handle());
         let sessions = RefCell::new(SessionManager::new(runtime.handle().clone(), ui_tx));
         let sessions_changed = cx.new(|_| SessionsChanged);
         let vault_changed = cx.new(|_| VaultChanged);
@@ -136,6 +139,7 @@ impl Services {
             windows: RefCell::new(Vec::new()),
             next_window: Cell::new(MAIN_WINDOW + 1),
             lock_request,
+            transfers,
         });
         services.clone().start_pump(ui_rx, cx);
         crate::ui::theme::set(&services.window_theme());
@@ -176,6 +180,9 @@ impl Services {
                                 self.send_saved_passphrase(saved, reply, cx)
                             }
                             FollowUp::RetryScheduled(id) => self.start_retry_timer(id, cx),
+                            FollowUp::StartTunnels { id, saved, manual } => {
+                                self.start_tunnels(id, saved, manual, cx)
+                            }
                         }
                     }
                     if !trusted.is_empty() {
@@ -368,6 +375,91 @@ impl Services {
             }
             Some(None) => log::warn!("a saved session could not be opened: it no longer exists"),
             None => log::info!("a saved session was not opened: the vault is locked"),
+        })
+        .detach();
+    }
+
+    /// A tab logged in: starts its saved session's "with the session" tunnels and the ones
+    /// started by hand while it connected (spec F7). The vault is read off the UI thread.
+    fn start_tunnels(
+        self: &Rc<Self>,
+        id: SessionId,
+        saved: shellf_core::SessionId,
+        manual: Vec<shellf_core::TunnelId>,
+        cx: &mut App,
+    ) {
+        let read = self.read_vault(
+            move |data| {
+                data.tunnels
+                    .iter()
+                    .filter(|t| t.session == saved && (t.auto_start || manual.contains(&t.id)))
+                    .map(|t| (t.id, tunnel_spec(t)))
+                    .collect::<Vec<_>>()
+            },
+            cx,
+        );
+        let services = self.clone();
+        cx.spawn(async move |cx| {
+            let Some(tunnels) = read.await else {
+                return;
+            };
+            if tunnels.is_empty() {
+                return;
+            }
+            let _ = cx.update(|cx| {
+                {
+                    let mut sessions = services.sessions.borrow_mut();
+                    for (tunnel, spec) in tunnels {
+                        sessions.start_tunnel(id, tunnel, spec);
+                    }
+                }
+                services.notify_sessions(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Starts a saved tunnel by hand: on an open tab of its session, or in a new tab of it.
+    pub fn start_saved_tunnel(self: &Rc<Self>, tunnel: shellf_core::TunnelId, cx: &mut App) {
+        let read = self.read_vault(
+            move |data| {
+                let t = data.tunnels.iter().find(|t| t.id == tunnel)?;
+                let target = Target::from_vault(data, t.session).map(|(target, _)| target);
+                Some((t.session, tunnel_spec(t), target))
+            },
+            cx,
+        );
+        let services = self.clone();
+        cx.spawn(async move |cx| {
+            let Some(Some((saved, spec, target))) = read.await else {
+                return;
+            };
+            let _ = cx.update(|cx| {
+                let live = services.sessions.borrow().live_tab_of(saved);
+                if let Some(id) = live {
+                    services
+                        .sessions
+                        .borrow_mut()
+                        .start_tunnel(id, tunnel, spec);
+                    services.notify_sessions(cx);
+                    return;
+                }
+                let Some(target) = target else {
+                    log::warn!("a tunnel's session no longer exists");
+                    return;
+                };
+                let config = services.term_config_for(Some(&target.look));
+                let id = {
+                    let mut sessions = services.sessions.borrow_mut();
+                    let id = sessions.open(target, config, Place::NewTab(MAIN_WINDOW));
+                    if let Some(s) = sessions.get_mut(id) {
+                        s.pending_tunnels.push(tunnel);
+                    }
+                    id
+                };
+                services.notify_sessions(cx);
+                services.start_session(id, cx);
+            });
         })
         .detach();
     }
@@ -982,5 +1074,27 @@ impl Services {
         } else {
             PasswordChange::Locked
         }
+    }
+}
+
+/// What the SSH layer runs for a saved tunnel.
+fn tunnel_spec(t: &shellf_core::Tunnel) -> shellf_ssh::TunnelSpec {
+    match t.kind {
+        shellf_core::TunnelKind::Local => shellf_ssh::TunnelSpec::Local {
+            listen: t.listen_host.clone(),
+            listen_port: t.listen_port,
+            target: t.target_host.clone(),
+            target_port: t.target_port,
+        },
+        shellf_core::TunnelKind::Remote => shellf_ssh::TunnelSpec::Remote {
+            bind: t.listen_host.clone(),
+            bind_port: t.listen_port,
+            target: t.target_host.clone(),
+            target_port: t.target_port,
+        },
+        shellf_core::TunnelKind::Dynamic => shellf_ssh::TunnelSpec::Dynamic {
+            listen: t.listen_host.clone(),
+            listen_port: t.listen_port,
+        },
     }
 }

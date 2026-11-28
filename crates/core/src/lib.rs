@@ -14,9 +14,10 @@ pub use highlight::{
     HighlightChoice, HighlightColor, HighlightRule, HighlightSet, HighlightStyle, new_user_set_id,
 };
 pub use model::{
-    Auth, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar, Folder, FolderId,
-    KeyId, KeyKind, KeyOptions, KeyRef, KnownHost, Location, Look, ModelError, OnLogin, RgbColor,
-    SCHEMA_VERSION, Session, SessionId, StoredKey, VaultData,
+    Auth, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar, FileOptions, FilePanel,
+    Folder, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, KnownHost, Location, Look, ModelError,
+    NetworkOptions, OnLogin, ProxySettings, ProxyType, RgbColor, SCHEMA_VERSION, Session,
+    SessionId, StoredKey, Tunnel, TunnelId, TunnelKind, VaultData, default_listen_host,
 };
 pub use secret::{Secret, SecretString};
 

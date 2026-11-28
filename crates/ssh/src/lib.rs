@@ -17,12 +17,16 @@ mod algorithms;
 mod auth;
 pub mod keyinfo;
 pub mod known_hosts;
+pub mod proxy;
 mod session;
 mod task;
+pub mod tunnel;
 
 pub use keyinfo::{KeyInfo, KeyInfoError, key_info};
 pub use known_hosts::{HostKeyCheck, check_host_key, fingerprint_sha256};
+pub use proxy::{Proxy, ProxyKind};
 pub use session::{
-    AuthPlan, CloseReason, ConnectParams, Event, KbdPrompt, KeySource, LoginActions, OutputSink,
-    Prompt, PtySize, SessionHandle, Status, Timeouts, start,
+    AuthPlan, CloseReason, ConnectParams, Event, Hop, KbdPrompt, KeySource, LoginActions,
+    OutputSink, Prompt, PtySize, SessionHandle, Status, SubsystemStream, Timeouts, start,
 };
+pub use tunnel::{TunnelHandle, TunnelSpec, TunnelState};

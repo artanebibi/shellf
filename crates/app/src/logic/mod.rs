@@ -27,4 +27,5 @@ pub mod theme_editor;
 pub mod theme_picker;
 pub mod time;
 pub mod tree;
+pub mod tunnels;
 pub mod window;

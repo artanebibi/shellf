@@ -57,6 +57,11 @@ pub struct WorkspaceView {
     quick_error: Option<SharedString>,
     connect_form: Option<Entity<SessionForm>>,
     sidebar: Entity<SidebarView>,
+    /// The file panel on the right (spec F6), for the focused tab.
+    file_panel: Entity<super::file_panel::FilePanel>,
+    /// The tunnel manager dialog (spec F7), while open.
+    tunnels: Option<Entity<super::tunnels::TunnelManager>>,
+    _tunnels_subscription: Option<Subscription>,
     /// After a quick connect: offer "Save as session…" (host, port, user; machine data,
     /// gone with the view on lock).
     save_offer: Option<(String, u16, String)>,
@@ -92,6 +97,10 @@ impl WorkspaceView {
         let sidebar = {
             let services = services.clone();
             cx.new(|cx| SidebarView::new(services, window, cx))
+        };
+        let file_panel = {
+            let services = services.clone();
+            cx.new(|cx| super::file_panel::FilePanel::new(services, window, cx))
         };
         let subscriptions = vec![
             cx.subscribe_in(
@@ -171,6 +180,9 @@ impl WorkspaceView {
             quick_error: None,
             connect_form: None,
             sidebar,
+            file_panel,
+            tunnels: None,
+            _tunnels_subscription: None,
             save_offer: None,
             prompt: None,
             _subscriptions: subscriptions,
@@ -213,7 +225,8 @@ impl WorkspaceView {
         let overlay = self.settings.is_some()
             || self.connect_form.is_some()
             || self.prompt.is_some()
-            || self.theme_picker.is_some();
+            || self.theme_picker.is_some()
+            || self.tunnels.is_some();
         if !overlay {
             self.initial_focus(window, cx);
         }
@@ -285,6 +298,11 @@ impl WorkspaceView {
         }
         self.quick_connect.update(cx, |f, cx| f.clear(cx));
         self.sidebar.update(cx, |s, cx| s.wipe(cx));
+        self.file_panel.update(cx, |p, cx| p.wipe(cx));
+        if let Some(tunnels) = self.tunnels.take() {
+            tunnels.update(cx, |t, cx| t.wipe(cx));
+        }
+        self._tunnels_subscription = None;
         self.save_offer = None;
         self._overlay_subscription = None;
         if self.theme_picker.take().is_some() {
@@ -594,6 +612,18 @@ impl WorkspaceView {
                         .tooltip(tooltip(
                             "Type into every highlighted pane at once (Ctrl+Shift+M)",
                         )),
+                    )
+                    .child(
+                        button(
+                            "tb-tunnels",
+                            "Tunnels",
+                            ButtonKind::Normal,
+                            true,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_tunnels(window, cx)
+                            }),
+                        )
+                        .tooltip(tooltip("Local, remote and SOCKS tunnels")),
                     )
                     .child(later("tb-map", "Map"))
                     .child(div().w(px(10.)))
@@ -907,33 +937,6 @@ impl WorkspaceView {
             })
     }
 
-    fn render_file_panel(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(180.))
-            .h_full()
-            .gap(px(10.))
-            .p(px(10.))
-            .bg(theme::panel())
-            .border_l_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child("Files"),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(theme::text_muted())
-                    .child("Open a session to browse its files."),
-            )
-    }
-
     fn render_status_bar(&self) -> impl IntoElement {
         let minutes = self.services.settings.borrow().auto_lock_after().as_secs() / 60;
         let minutes = u32::try_from(minutes).unwrap_or(u32::MAX);
@@ -991,7 +994,7 @@ impl Render for WorkspaceView {
                     .child(self.render_tab_bar(cx))
                     .child(self.render_terminal_area(cx)),
             )
-            .when(self.show_files, |d| d.child(self.render_file_panel()));
+            .when(self.show_files, |d| d.child(self.file_panel.clone()));
 
         let overlay = |id: &'static str, child: gpui::AnyElement| {
             div()
@@ -1064,6 +1067,9 @@ impl Render for WorkspaceView {
             .when_some(self.settings.clone(), |d, settings| {
                 d.child(overlay("settings-overlay", settings.into_any_element()))
             })
+            .when_some(self.tunnels.clone(), |d, tunnels| {
+                d.child(overlay("tunnels-overlay", tunnels.into_any_element()))
+            })
             .when_some(self.theme_picker.clone(), |d, picker| {
                 // No scrim: the live preview must stay visible.
                 d.child(div().absolute().top(px(48.)).right(px(16.)).child(picker))
@@ -1123,6 +1129,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if !has_theme_files(paths.paths()) {
+            // Anything else dropped on the window uploads into the file panel's folder.
+            let paths = paths.paths().to_vec();
+            self.show_files = true;
+            self.file_panel.update(cx, |p, cx| p.upload(paths, cx));
             return;
         }
         self.open_theme_picker(window, cx);
@@ -1130,5 +1140,32 @@ impl WorkspaceView {
         if let Some(picker) = &self.theme_picker {
             picker.update(cx, |p, cx| p.import(paths, cx));
         }
+    }
+}
+
+// ----- Tunnel manager (spec F7) -----
+
+impl WorkspaceView {
+    fn open_tunnels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tunnels.is_some() {
+            return;
+        }
+        let services = self.services.clone();
+        let manager = cx.new(|cx| super::tunnels::TunnelManager::new(services, window, cx));
+        self._tunnels_subscription = Some(cx.subscribe_in(
+            &manager,
+            window,
+            |this, _, _: &super::tunnels::TunnelsClosed, window, cx| {
+                if let Some(t) = this.tunnels.take() {
+                    t.update(cx, |t, cx| t.wipe(cx));
+                }
+                this._tunnels_subscription = None;
+                this.initial_focus(window, cx);
+                cx.notify();
+            },
+        ));
+        manager.read(cx).focus(window);
+        self.tunnels = Some(manager);
+        cx.notify();
     }
 }

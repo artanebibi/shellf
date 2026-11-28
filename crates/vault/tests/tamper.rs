@@ -22,6 +22,8 @@ fn sealed_file() -> (Vec<u8>, RecoveryPhrase) {
             on_login: Default::default(),
             look: Default::default(),
             keys: Default::default(),
+            network: Default::default(),
+            files: Default::default(),
             tags: Vec::new(),
             location: Location::country(CountryCode::parse("FR").expect("valid")),
             auth: Auth::Agent,

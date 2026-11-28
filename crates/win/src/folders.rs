@@ -5,8 +5,10 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-use windows::core::PWSTR;
+use windows::Win32::UI::Shell::{
+    FOLDERID_Downloads, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+};
+use windows::core::{GUID, PWSTR};
 
 use crate::error::WinError;
 
@@ -23,17 +25,23 @@ impl Drop for CoTaskString {
 
 /// The Roaming AppData folder (`%APPDATA%`), from `SHGetKnownFolderPath`.
 pub fn roaming_app_data() -> Result<PathBuf, WinError> {
+    known_folder(&FOLDERID_RoamingAppData, "find the Roaming AppData folder")
+}
+
+/// The user's Downloads folder (the file panel suggests saving downloads there).
+pub fn downloads() -> Result<PathBuf, WinError> {
+    known_folder(&FOLDERID_Downloads, "find the Downloads folder")
+}
+
+fn known_folder(id: &GUID, context: &'static str) -> Result<PathBuf, WinError> {
     // SAFETY: the GUID reference is valid for the call, the flags are a documented value
     // and `None` means "the current user". The returned string is owned by the guard below.
-    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None) }
-        .map_err(|source| WinError {
-            context: "find the Roaming AppData folder",
-            source,
-        })?;
+    let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }
+        .map_err(|source| WinError { context, source })?;
     let path = CoTaskString(path);
     if path.0.is_null() {
         return Err(WinError {
-            context: "find the Roaming AppData folder (empty answer)",
+            context,
             source: windows::core::Error::from_hresult(windows::Win32::Foundation::E_UNEXPECTED),
         });
     }

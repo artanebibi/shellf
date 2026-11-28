@@ -110,7 +110,7 @@ jobs:
           rm -f "$RUNNER_TEMP/ssh-test.env"
 
       - name: SSH tests
-        run: cargo test -p shellf-ssh -- --nocapture
+        run: cargo test -p shellf-ssh -p shellf-sftp -- --nocapture
         env:
           # A missing server must fail here, never skip.
           SHELLF_TEST_SSH_REQUIRED: "1"
