@@ -1,0 +1,5 @@
+# 101: What MultiExec sends where
+
+- **Context:** spec F5: while on, keystrokes go to every selected pane; each pane has a checkbox; a coloured border marks the receivers.
+- **Decision:** typed keys, IME text and pastes typed into a taking-part pane go to every taking-part pane in every tab and window; mouse reports, focus reports and R (reconnect) stay with their own pane. Each receiver encodes the key with its own terminal modes (cursor keys, bracketed paste); disconnected panes are skipped. Turning MultiExec on starts with every pane included; the pane header's checkbox excludes or includes one. Typing into an excluded pane goes to that pane only. A multi-line paste asks once, in the pane it was pasted into.
+- **Why:** per-terminal encoding keeps vim and shells in different modes correct; resetting to "all" matches the spec's default and avoids a forgotten exclusion silently skipping a machine. The send loop is one pass over the sessions with no allocation besides each pane's bytes, so 16 panes add no visible lag.

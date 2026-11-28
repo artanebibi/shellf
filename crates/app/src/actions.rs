@@ -26,8 +26,19 @@ actions!(
         NewSession,
         /// Focus the quick connect box (Ctrl+Shift+K).
         FocusQuickConnect,
-        /// Close the active tab (Ctrl+Shift+W).
+        /// Close the focused pane; a tab closes with its last pane (Ctrl+Shift+W).
         CloseTab,
+        /// Split the focused pane: new pane to the right (Ctrl+Shift+D).
+        SplitRight,
+        /// Split the focused pane: new pane below (Ctrl+Shift+E).
+        SplitDown,
+        /// MultiExec on or off (Ctrl+Shift+M).
+        ToggleMultiExec,
+        /// Move focus to the pane on the left, right, above or below (Ctrl+Shift+Arrow).
+        FocusPaneLeft,
+        FocusPaneRight,
+        FocusPaneUp,
+        FocusPaneDown,
         /// Close a dialog or overlay in the workspace (Esc).
         CloseOverlay,
         /// Open the theme picker (Ctrl+Shift+T).
@@ -85,6 +96,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-n", NewSession, Some("Workspace")),
         KeyBinding::new("ctrl-shift-k", FocusQuickConnect, Some("Workspace")),
         KeyBinding::new("ctrl-shift-w", CloseTab, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-d", SplitRight, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-e", SplitDown, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-m", ToggleMultiExec, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-left", FocusPaneLeft, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-right", FocusPaneRight, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-up", FocusPaneUp, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-down", FocusPaneDown, Some("Workspace")),
         KeyBinding::new("ctrl-shift-t", OpenThemePicker, Some("Workspace")),
         KeyBinding::new("escape", CloseOverlay, Some("Overlay")),
         KeyBinding::new("up", SelectUp, Some("Sidebar")),

@@ -52,6 +52,7 @@ pub struct Root {
     cold_start_recorded: bool,
     _screen_subscriptions: Vec<Subscription>,
     _system_events: Option<SystemEventListener>,
+    _lock_request: Option<Subscription>,
 }
 
 impl Root {
@@ -73,6 +74,7 @@ impl Root {
             cold_start_recorded: false,
             _screen_subscriptions: Vec::new(),
             _system_events: None,
+            _lock_request: None,
         };
         match state {
             StoreState::Missing => this.show_setup(window, cx),
@@ -80,6 +82,11 @@ impl Root {
         }
         this.start_idle_watch(window, cx);
         this._system_events = this.start_system_events(window, cx);
+        // Ctrl+Shift+L pressed in a detached tab window.
+        let lock_request = this.services.lock_request.clone();
+        this._lock_request = Some(cx.observe_in(&lock_request, window, |this, _, window, cx| {
+            this.lock("Ctrl+Shift+L", window, cx)
+        }));
         this
     }
 
@@ -205,7 +212,7 @@ impl Root {
                     this.lock("Lock button", window, cx)
                 }),
             ];
-        view.read(cx).initial_focus(window, cx);
+        view.update(cx, |v, cx| v.initial_focus(window, cx));
         log::info!(
             "keys pinned in memory: {}",
             if shellf_vault::key_memory_pinned() {

@@ -75,19 +75,37 @@ impl Services {
         }
     }
 
-    /// The terminal font size of the active tab: its own, else Settings.
-    pub fn active_font_size(&self) -> f32 {
-        let own = self
-            .sessions
-            .borrow()
-            .active()
-            .and_then(|s| s.target.as_ref())
-            .and_then(|t| t.look.font_size)
-            .filter(|s| s.is_finite());
+    /// The terminal font size of session `id`: its own (plus its Ctrl+= / Ctrl+- zoom),
+    /// else Settings.
+    pub fn font_size_of(&self, id: crate::sessions::SessionId) -> f32 {
+        let own = self.sessions.borrow().get(id).and_then(|s| {
+            s.target
+                .as_ref()
+                .and_then(|t| t.look.font_size)
+                .filter(|f| f.is_finite())
+                .map(|f| f.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1) + s.zoom)
+        });
         match own {
             Some(size) => size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1),
             None => self.settings.borrow().terminal.font_size(),
         }
+    }
+
+    /// Ctrl+= / Ctrl+- in pane `id`: a session with its own font size zooms alone (P-009);
+    /// otherwise the Settings font size changes for every pane and is saved.
+    pub fn zoom_pane(&self, id: crate::sessions::SessionId, step: f32, cx: &mut App) {
+        if self.sessions.borrow_mut().zoom(id, step, FONT_SIZE_RANGE) {
+            cx.refresh_windows();
+            return;
+        }
+        {
+            let mut settings = self.settings.borrow_mut();
+            let size = settings.terminal.font_size();
+            settings.terminal.font_size =
+                crate::logic::term_geometry::zoom(size, step, FONT_SIZE_RANGE);
+        }
+        self.save_settings(cx).detach();
+        cx.refresh_windows();
     }
 
     /// Applies the current settings and themes everywhere: window colours and every tab's

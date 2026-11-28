@@ -37,10 +37,22 @@ const ROW_HEIGHT: f32 = 26.;
 pub enum SidebarEvent {
     /// Open these saved sessions, each in a new tab.
     Open(Vec<SessionId>),
+    /// Open this saved session in a new pane beside the focused one.
+    OpenSplit(SessionId),
+    /// Open these saved sessions as tiled panes, up to four per tab.
+    OpenTiled(Vec<SessionId>),
     /// The session form for a new session in this folder.
     NewSession(Option<FolderId>),
     /// The session form for this session.
     Edit(SessionId),
+}
+
+fn open_many(ids: Vec<SessionId>, tiled: bool) -> SidebarEvent {
+    if tiled {
+        SidebarEvent::OpenTiled(ids)
+    } else {
+        SidebarEvent::Open(ids)
+    }
 }
 
 /// What is being dragged: a session or folder, and its name for the drag preview.
@@ -88,7 +100,11 @@ enum Dialog {
         parent: Option<FolderId>,
         field: Entity<TextField>,
     },
-    OpenMany(Vec<SessionId>),
+    /// Open many sessions at once; `tiled`: as tiled panes, else one tab each.
+    OpenMany {
+        ids: Vec<SessionId>,
+        tiled: bool,
+    },
     FolderLook {
         folder: FolderId,
         theme: Option<String>,
@@ -437,14 +453,14 @@ impl SidebarView {
         cx.notify();
     }
 
-    fn open_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
+    fn open_folder(&mut self, id: FolderId, tiled: bool, cx: &mut Context<Self>) {
         let ids = tree::sessions_in_folder(&self.tree, id);
         self.menu = None;
         if ids.len() > OPEN_ALL_ASK_ABOVE {
-            self.dialog = Some(Dialog::OpenMany(ids));
+            self.dialog = Some(Dialog::OpenMany { ids, tiled });
             cx.notify();
         } else if !ids.is_empty() {
-            cx.emit(SidebarEvent::Open(ids));
+            cx.emit(open_many(ids, tiled));
         }
     }
 
@@ -534,7 +550,7 @@ impl SidebarView {
                     }
                 }
             }
-            Dialog::OpenMany(ids) => cx.emit(SidebarEvent::Open(ids)),
+            Dialog::OpenMany { ids, tiled } => cx.emit(open_many(ids, tiled)),
             Dialog::FolderLook {
                 folder,
                 theme,
@@ -565,7 +581,13 @@ impl SidebarView {
                     cx.emit(SidebarEvent::Open(vec![id]));
                 }),
             ),
-            MenuItem::disabled("Open in split", "Comes with split view"),
+            MenuItem::new(
+                "Open in split",
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.menu = None;
+                    cx.emit(SidebarEvent::OpenSplit(id));
+                }),
+            ),
             MenuItem::new(
                 "Edit\u{2026}",
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -625,7 +647,11 @@ impl SidebarView {
             ),
             MenuItem::new(
                 "Open all as tabs",
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.open_folder(id, cx)),
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.open_folder(id, false, cx)),
+            ),
+            MenuItem::new(
+                "Open as tiled panes",
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.open_folder(id, true, cx)),
             ),
             MenuItem::new(
                 "Theme and tab colour\u{2026}",
@@ -969,11 +995,21 @@ impl SidebarView {
                     false,
                     cx,
                 )),
-            Dialog::OpenMany(ids) => card
+            Dialog::OpenMany { ids, tiled: false } => card
                 .child(heading(format!("Open {} tabs?", ids.len())).text_size(px(18.)))
                 .child(paragraph(
                     "Every session in this folder and its subfolders opens in its own tab and \
                      connects at once.",
+                ))
+                .child(buttons("Open all", false, cx)),
+            Dialog::OpenMany { ids, tiled: true } => card
+                .child(
+                    heading(format!("Open {} sessions as tiled panes?", ids.len()))
+                        .text_size(px(18.)),
+                )
+                .child(paragraph(
+                    "Every session in this folder and its subfolders opens as a pane, up to \
+                     four per tab, and connects at once.",
                 ))
                 .child(buttons("Open all", false, cx)),
             Dialog::FolderLook {

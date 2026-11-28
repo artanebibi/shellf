@@ -14,25 +14,28 @@ use gpui::{
 use shellf_core::quick_connect;
 use shellf_vault::BackupPolicy;
 
+use super::panes::{PaneArea, state_dot};
 use super::prompt::PromptView;
 use super::session_form::{FormStart, SessionForm, SessionFormEvent};
 use super::settings::{SettingsEvent, SettingsView};
 use super::sidebar::{SidebarEvent, SidebarView};
-use super::terminal_view::TerminalView;
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::theme_picker::{ThemePicker, ThemePickerClosed, has_theme_files};
 use super::widgets::{ButtonKind, button, error_text, tooltip};
 use crate::actions::{
-    CloseTab, FocusQuickConnect, NewSession, NextTab, OpenThemePicker, PrevTab, ToggleFilePanel,
-    ToggleSidebar,
+    CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusQuickConnect,
+    NewSession, NextTab, OpenThemePicker, PrevTab, SplitDown, SplitRight, ToggleFilePanel,
+    ToggleMultiExec, ToggleSidebar,
 };
 use crate::logic::format::auto_lock_status;
+use crate::logic::multiexec::label as multiexec_label;
+use crate::logic::panes::{Axis, Direction, MAIN_WINDOW, TabId};
 use crate::logic::session_form::sentence;
 use crate::logic::slot::Generation;
-use crate::logic::tabs::{TabState, status_line, tab_count};
+use crate::logic::tabs::{status_line, tab_count};
 use crate::services::Services;
-use crate::sessions::{AuthChoice, Target};
+use crate::sessions::{AuthChoice, Place, SessionId, Target};
 
 const LATER: &str = "Coming in a later version";
 
@@ -47,7 +50,9 @@ pub struct WorkspaceView {
     settings: Option<Entity<SettingsView>>,
     show_sidebar: bool,
     show_files: bool,
-    terminal: Entity<TerminalView>,
+    panes: Entity<PaneArea>,
+    /// The pane that had focus when sessions last changed, to follow focus moves.
+    last_focused: Option<SessionId>,
     quick_connect: Entity<TextField>,
     quick_error: Option<SharedString>,
     connect_form: Option<Entity<SessionForm>>,
@@ -79,9 +84,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let terminal = {
+        let panes = {
             let services = services.clone();
-            cx.new(|cx| TerminalView::new(services, window, cx))
+            cx.new(|cx| PaneArea::new(services, MAIN_WINDOW, cx))
         };
         let quick_connect = cx.new(|cx| TextField::new(cx, "user@host:port", false, 1));
         let sidebar = {
@@ -97,7 +102,19 @@ impl WorkspaceView {
                         for id in ids {
                             this.services.open_saved(*id, cx);
                         }
-                        this.terminal.read(cx).focus(window);
+                    }
+                    SidebarEvent::OpenSplit(id) => {
+                        let place = match this.services.sessions.borrow().active_id() {
+                            Some(at) => Place::Split {
+                                at,
+                                axis: Axis::Horizontal,
+                            },
+                            None => Place::NewTab(MAIN_WINDOW),
+                        };
+                        this.services.open_saved_at(*id, place, cx);
+                    }
+                    SidebarEvent::OpenTiled(ids) => {
+                        this.services.open_saved_tiled(ids.clone(), cx);
                     }
                     SidebarEvent::NewSession(folder) => this.open_form(
                         FormStart::New {
@@ -112,7 +129,10 @@ impl WorkspaceView {
                     SidebarEvent::Edit(id) => this.open_form(FormStart::Edit(*id), window, cx),
                 },
             ),
-            cx.observe(&services.sessions_changed, |_, _, cx| cx.notify()),
+            cx.observe_in(&services.sessions_changed, window, |this, _, window, cx| {
+                this.follow_focus(window, cx);
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &quick_connect,
                 window,
@@ -145,7 +165,8 @@ impl WorkspaceView {
             settings: None,
             show_sidebar: true,
             show_files: true,
-            terminal,
+            panes,
+            last_focused: None,
             quick_connect,
             quick_error: None,
             connect_form: None,
@@ -170,11 +191,31 @@ impl WorkspaceView {
 
     /// Where keyboard focus goes when the workspace opens: the terminal if a session is
     /// open, else the workspace itself (so the shortcuts work).
-    pub fn initial_focus(&self, window: &mut Window, cx: &gpui::App) {
-        if self.services.sessions.borrow().active().is_some() {
-            self.terminal.read(cx).focus(window);
-        } else {
+    pub fn initial_focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        if !self.panes.update(cx, |p, cx| p.focus_current(window, cx)) {
             window.focus(&self.focus_handle);
+        }
+    }
+
+    /// Keyboard focus to the focused pane (if any).
+    fn focus_terminal(&self, window: &mut Window, cx: &mut gpui::App) {
+        self.panes.update(cx, |p, cx| p.focus_current(window, cx));
+    }
+
+    /// A new tab, split, close or tab switch moved the focused pane: keyboard focus
+    /// follows, unless a dialog or panel is open.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.services.sessions.borrow().active_id();
+        if now == self.last_focused {
+            return;
+        }
+        self.last_focused = now;
+        let overlay = self.settings.is_some()
+            || self.connect_form.is_some()
+            || self.prompt.is_some()
+            || self.theme_picker.is_some();
+        if !overlay {
+            self.initial_focus(window, cx);
         }
     }
 
@@ -297,24 +338,87 @@ impl WorkspaceView {
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.services.sessions.borrow_mut().cycle(true);
-        self.terminal.read(cx).focus(window);
-        cx.notify();
+        self.services.sessions.borrow_mut().cycle(MAIN_WINDOW, true);
+        self.focus_terminal(window, cx);
+        self.services.notify_sessions(cx);
     }
 
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.services.sessions.borrow_mut().cycle(false);
-        self.terminal.read(cx).focus(window);
-        cx.notify();
+        self.services
+            .sessions
+            .borrow_mut()
+            .cycle(MAIN_WINDOW, false);
+        self.focus_terminal(window, cx);
+        self.services.notify_sessions(cx);
     }
 
+    /// Ctrl+Shift+W: closes the focused pane; the tab closes with its last pane.
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.services.sessions.borrow().active_id();
         if let Some(id) = active {
-            self.services.sessions.borrow_mut().close_tab(id);
+            self.services.sessions.borrow_mut().close_pane(id);
             self.services.notify_sessions(cx);
         }
         self.initial_focus(window, cx);
+    }
+
+    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.services.split_focused(MAIN_WINDOW, axis, cx) {
+            let has_pane = self.services.sessions.borrow().active_id().is_some();
+            if has_pane {
+                self.notice = Some("A tab holds at most four panes.".into());
+            }
+        }
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.split(Axis::Horizontal, window, cx);
+    }
+
+    fn split_down(&mut self, _: &SplitDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.split(Axis::Vertical, window, cx);
+    }
+
+    fn toggle_multiexec(&mut self, _: &ToggleMultiExec, _: &mut Window, cx: &mut Context<Self>) {
+        self.services.sessions.borrow_mut().toggle_multiexec();
+        self.services.notify_sessions(cx);
+    }
+
+    fn focus_pane(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = self
+            .services
+            .sessions
+            .borrow_mut()
+            .focus_towards(MAIN_WINDOW, direction);
+        if let Some(id) = moved {
+            self.panes.update(cx, |p, cx| p.focus_pane(id, window, cx));
+            self.services.notify_sessions(cx);
+        }
+    }
+
+    fn focus_left(&mut self, _: &FocusPaneLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pane(Direction::Left, window, cx);
+    }
+
+    fn focus_right(&mut self, _: &FocusPaneRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pane(Direction::Right, window, cx);
+    }
+
+    fn focus_up(&mut self, _: &FocusPaneUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pane(Direction::Up, window, cx);
+    }
+
+    fn focus_down(&mut self, _: &FocusPaneDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pane(Direction::Down, window, cx);
+    }
+
+    /// Moves tab `tab` into its own window (spec F4 "detach").
+    fn detach_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        super::detached::open(self.services.clone(), tab, cx);
+        self.initial_focus(window, cx);
+        cx.notify();
     }
 
     fn focus_quick_connect(
@@ -402,7 +506,7 @@ impl WorkspaceView {
                             Target::quick(target.host, target.port, user, AuthChoice::Auto),
                             cx,
                         );
-                        self.terminal.read(cx).focus(window);
+                        self.focus_terminal(window, cx);
                     }
                 }
                 cx.notify();
@@ -415,36 +519,22 @@ impl WorkspaceView {
         if self.settings.is_some() || self.connect_form.is_some() {
             return;
         }
-        let front = {
-            let sessions = self.services.sessions.borrow();
-            sessions
-                .active()
-                .and_then(|s| s.front_dialog().map(|(d, info)| (s.id, d, info)))
-        };
-        match front {
-            Some((session, dialog, info)) => {
-                let current = self
-                    .prompt
-                    .as_ref()
-                    .is_some_and(|p| p.read(cx).shows(session, dialog));
-                if !current {
-                    let services = self.services.clone();
-                    self.prompt =
-                        Some(cx.new(|cx| {
-                            PromptView::new(services, session, dialog, info, window, cx)
-                        }));
-                }
-            }
-            None => {
-                if let Some(old) = self.prompt.take() {
-                    old.update(cx, |p, cx| p.wipe(cx));
-                    self.terminal.read(cx).focus(window);
-                }
-            }
+        let active = self.services.sessions.borrow().active_id();
+        let services = self.services.clone();
+        if super::panes::sync_prompt(&services, active, &mut self.prompt, window, cx) {
+            self.focus_terminal(window, cx);
         }
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (has_pane, multiexec, multiexec_count) = {
+            let sessions = self.services.sessions.borrow();
+            (
+                sessions.active_id().is_some(),
+                sessions.multiexec().is_on(),
+                sessions.multiexec_count(),
+            )
+        };
         let later = |id: &'static str, label: &'static str| {
             button(id, label, ButtonKind::Normal, false, |_, _, _| {}).tooltip(tooltip(LATER))
         };
@@ -475,8 +565,36 @@ impl WorkspaceView {
                         )
                         .tooltip(tooltip("New SSH session (Ctrl+Shift+N)")),
                     )
-                    .child(later("tb-split", "Split"))
-                    .child(later("tb-multiexec", "MultiExec"))
+                    .child(
+                        button(
+                            "tb-split",
+                            "Split",
+                            ButtonKind::Normal,
+                            has_pane,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.split(Axis::Horizontal, window, cx)
+                            }),
+                        )
+                        .tooltip(tooltip("Split right (Ctrl+Shift+D) or down (Ctrl+Shift+E)")),
+                    )
+                    .child(
+                        button(
+                            "tb-multiexec",
+                            multiexec_label(multiexec, multiexec_count),
+                            if multiexec {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Normal
+                            },
+                            true,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_multiexec(&ToggleMultiExec, window, cx)
+                            }),
+                        )
+                        .tooltip(tooltip(
+                            "Type into every highlighted pane at once (Ctrl+Shift+M)",
+                        )),
+                    )
                     .child(later("tb-map", "Map"))
                     .child(div().w(px(10.)))
                     .child(
@@ -564,7 +682,8 @@ impl WorkspaceView {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sessions = self.services.sessions.borrow();
-        let active = sessions.active_id();
+        let layout = sessions.layout();
+        let active_tab = layout.active_tab(MAIN_WINDOW).map(|t| t.id);
         let mut bar = div()
             .id("tab-bar")
             .flex()
@@ -577,54 +696,68 @@ impl WorkspaceView {
             .border_b_1()
             .border_color(theme::border())
             .overflow_x_scroll();
-        for session in sessions.sessions() {
-            let id = session.id;
-            let is_active = active == Some(id);
-            let dot = match session.state {
-                TabState::Connected => theme::success(),
-                TabState::Connecting | TabState::Authenticating => theme::warning(),
-                TabState::Disconnected { .. } => theme::error(),
+        for tab in layout.tabs_in(MAIN_WINDOW) {
+            let tab_id = tab.id;
+            let panes = tab.root.panes();
+            // The tab title and status follow the focused pane.
+            let Some(session) = sessions.get(tab.focused) else {
+                continue;
             };
+            let is_active = active_tab == Some(tab_id);
+            let dot = state_dot(&session.state);
             let subtitle = session.remote_title.clone();
-            let bell = session.bell;
-            let asks = session.has_dialog();
+            let bell = panes
+                .iter()
+                .any(|&p| sessions.get(p).is_some_and(|s| s.bell));
+            let asks = panes
+                .iter()
+                .any(|&p| sessions.get(p).is_some_and(|s| s.has_dialog()));
+            let count = panes.len();
             // Spec F11: a coloured top border for tabs whose session or folder sets one.
             let tab_color = session
                 .target
                 .as_ref()
                 .and_then(|t| t.look.tab_color)
                 .map(theme::rgba);
-            // The × appears in the tab's top-right corner while the pointer is over the tab
-            // (owner request, 28 Nov 2026). Same as Ctrl+Shift+W: closes the session.
-            let group = SharedString::from(format!("tab-{id}"));
-            let close = div()
-                .id(("tab-close", id as usize))
-                .absolute()
-                .top(px(3.))
-                .right(px(4.))
-                .size(px(18.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .text_size(px(13.))
-                .text_color(theme::text_muted())
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
-                .hover(|s| s.bg(theme::button()).text_color(theme::text()))
-                .child("×")
-                .tooltip(tooltip("Close this session (Ctrl+Shift+W)"))
+            // The close and the detach button appear in the tab's top-right corner while
+            // the pointer is over the tab (owner request, 28 Nov 2026).
+            let group = SharedString::from(format!("tab-{tab_id}"));
+            let corner = |id: &'static str, label: &'static str| {
+                div()
+                    .id((id, tab_id as usize))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .text_size(px(13.))
+                    .text_color(theme::text_muted())
+                    .hover(|s| s.bg(theme::button()).text_color(theme::text()))
+                    .child(label)
+            };
+            let close = corner("tab-close", "\u{d7}")
+                .tooltip(tooltip(if count > 1 {
+                    "Close this tab and its panes"
+                } else {
+                    "Close this session (Ctrl+Shift+W)"
+                }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     // Close only: the click must not also select the tab underneath.
                     cx.stop_propagation();
-                    this.services.sessions.borrow_mut().close_tab(id);
+                    this.services.sessions.borrow_mut().close_tab(tab_id);
                     this.services.notify_sessions(cx);
                     this.initial_focus(window, cx);
                 }));
+            let detach = corner("tab-detach", "\u{2197}")
+                .tooltip(tooltip("Move this tab into its own window"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.detach_tab(tab_id, window, cx);
+                }));
             bar = bar.child(
                 div()
-                    .id(("tab", id as usize))
-                    .group(group)
+                    .id(("tab", tab_id as usize))
+                    .group(group.clone())
                     .relative()
                     .flex()
                     .flex_none()
@@ -632,7 +765,7 @@ impl WorkspaceView {
                     .gap(px(6.))
                     .h(px(28.))
                     .px(px(10.))
-                    .pr(px(28.))
+                    .pr(px(48.))
                     .rounded_t(px(5.))
                     .text_size(px(13.))
                     .cursor_pointer()
@@ -650,6 +783,14 @@ impl WorkspaceView {
                     .child(div().size(px(8.)).rounded(px(4.)).bg(dot))
                     // A per-frame copy for drawing: `user@host` is machine data.
                     .child(SharedString::from(session.title.clone()))
+                    .when(count > 1, |t| {
+                        t.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme::text_muted())
+                                .child(format!("{count} panes")),
+                        )
+                    })
                     .when_some(subtitle, |t, sub| {
                         t.child(
                             div()
@@ -664,11 +805,22 @@ impl WorkspaceView {
                     .when(asks, |t| {
                         t.child(div().text_color(theme::warning()).child("?"))
                     })
-                    .child(close)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .right(px(4.))
+                            .flex()
+                            .gap(px(2.))
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .child(detach)
+                            .child(close),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.services.sessions.borrow_mut().set_active(id);
-                        this.terminal.read(cx).focus(window);
-                        cx.notify();
+                        this.services.sessions.borrow_mut().activate_tab(tab_id);
+                        this.focus_terminal(window, cx);
+                        this.services.notify_sessions(cx);
                     })),
             );
         }
@@ -710,7 +862,7 @@ impl WorkspaceView {
             .and_then(|t| t.look.tab_color)
             .map(theme::rgba);
         let area = area.when_some(tab_color, |d, c| d.border_2().border_color(c));
-        let Some(session) = sessions.active() else {
+        if sessions.active().is_none() {
             return area.items_center().justify_center().child(
                 div()
                     .flex()
@@ -735,81 +887,24 @@ impl WorkspaceView {
                     ),
             );
         };
-        let id = session.id;
-        let banner = session.banner.clone();
-        let closed = match &session.state {
-            TabState::Disconnected { reason } => Some(reason.clone()),
-            _ => None,
-        };
-        let can_reconnect = session.target.is_some();
-        let retry_in = session.retry_in();
         drop(sessions);
         let save_offer = self.render_save_offer(cx);
-        area.when_some(banner, |d, banner| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(12.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .bg(theme::surface())
-                    .text_size(px(13.))
-                    .text_color(theme::text_muted())
-                    .child(
-                        div()
-                            .font_family(super::terminal_font::FAMILY)
-                            .child(SharedString::from(banner)),
-                    )
-                    .child(button(
-                        "banner-dismiss",
-                        "Dismiss",
-                        ButtonKind::Link,
-                        true,
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.services.sessions.borrow_mut().dismiss_banner(id);
-                            cx.notify();
-                        }),
-                    )),
-            )
-        })
-        .children(save_offer)
-        .when_some(closed, |d, reason| {
-            let text = if let Some(secs) = retry_in {
-                crate::logic::reconnect::banner(secs)
-            } else if can_reconnect {
-                format!("{reason} Press R to reconnect.")
-            } else {
-                reason
-            };
-            d.child(
-                div()
-                    .flex_none()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .bg(theme::notice_bg())
-                    .text_size(px(13.))
-                    .text_color(theme::warning())
-                    .child(text),
-            )
-        })
-        .child(div().flex_1().min_h(px(0.)).child(self.terminal.clone()))
-        .when_some(self.prompt.clone(), |d, prompt| {
-            d.child(
-                div()
-                    .id("prompt-overlay")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme::overlay_scrim())
-                    .occlude()
-                    .child(prompt),
-            )
-        })
+        area.children(save_offer)
+            .child(div().flex_1().min_h(px(0.)).child(self.panes.clone()))
+            .when_some(self.prompt.clone(), |d, prompt| {
+                d.child(
+                    div()
+                        .id("prompt-overlay")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme::overlay_scrim())
+                        .occlude()
+                        .child(prompt),
+                )
+            })
     }
 
     fn render_file_panel(&self) -> impl IntoElement {
@@ -850,7 +945,7 @@ impl WorkspaceView {
             }
             None => "Not connected".to_string(),
         };
-        let count = tab_count(sessions.sessions().len());
+        let count = tab_count(sessions.layout().tabs_in(MAIN_WINDOW).count());
         div()
             .flex()
             .flex_none()
@@ -920,6 +1015,13 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::toggle_multiexec))
+            .on_action(cx.listener(Self::focus_left))
+            .on_action(cx.listener(Self::focus_right))
+            .on_action(cx.listener(Self::focus_up))
+            .on_action(cx.listener(Self::focus_down))
             .on_action(cx.listener(Self::focus_quick_connect))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::theme_picker_action))
