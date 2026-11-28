@@ -1,6 +1,8 @@
 //! Host key checks against the known hosts kept in the vault (spec F9: a clear prompt on
 //! first connect with the SHA-256 fingerprint; a changed key blocks the connection).
 
+use std::net::IpAddr;
+
 use base64ct::{Base64, Base64Unpadded, Encoding};
 use sha2::{Digest, Sha256};
 use shellf_core::KnownHost;
@@ -17,14 +19,21 @@ pub enum HostKeyCheck {
     Changed { known: KnownHost },
 }
 
-/// A host name in the form used for comparisons: trimmed, without IPv6 brackets, lower case.
-fn normalize_host(host: &str) -> String {
+/// A host in the form used for comparisons. IP addresses are written the standard way
+/// (`2001:0db8:0::1` becomes `2001:db8::1`, an IPv4-mapped IPv6 address becomes the IPv4
+/// address); names are lower case with one trailing dot removed. Brackets around IPv6
+/// addresses and surrounding spaces are ignored.
+pub(crate) fn normalize_host(host: &str) -> String {
     let host = host.trim();
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    host.to_ascii_lowercase()
+    let host = host.strip_suffix('.').unwrap_or(host);
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.to_canonical().to_string(),
+        Err(_) => host.to_lowercase(),
+    }
 }
 
 /// Compares an offered key with the known hosts. Host names compare case-insensitively;
@@ -124,6 +133,52 @@ mod tests {
             check_host_key(&known, "[2001:db8::1]", 22, "ssh-ed25519", ED25519_A),
             HostKeyCheck::Trusted
         );
+    }
+
+    #[test]
+    fn ip_addresses_compare_by_value() {
+        for (stored, offered) in [
+            ("2001:0db8:0::1", "2001:db8::1"),
+            ("[2001:DB8:0:0:0:0:0:1]", "2001:db8::1"),
+            ("2001:db8::1", "[2001:0db8::0001]"),
+            ("::ffff:192.0.2.10", "192.0.2.10"),
+            (" 192.0.2.10 ", "192.0.2.10"),
+        ] {
+            let known = [entry(stored, 22, "ssh-ed25519", ED25519_A)];
+            assert_eq!(
+                check_host_key(&known, offered, 22, "ssh-ed25519", ED25519_A),
+                HostKeyCheck::Trusted,
+                "{stored} vs {offered}"
+            );
+        }
+        let known = [entry("2001:db8::1", 22, "ssh-ed25519", ED25519_A)];
+        assert_eq!(
+            check_host_key(&known, "2001:db8::2", 22, "ssh-ed25519", ED25519_A),
+            HostKeyCheck::Unknown {
+                other_types_known: false
+            }
+        );
+    }
+
+    #[test]
+    fn one_trailing_dot_is_ignored() {
+        let known = [entry("web-01.Example.com.", 22, "ssh-ed25519", ED25519_A)];
+        assert_eq!(
+            check_host_key(&known, "web-01.example.COM", 22, "ssh-ed25519", ED25519_A),
+            HostKeyCheck::Trusted
+        );
+        assert_eq!(normalize_host("example.com."), "example.com");
+        assert_eq!(normalize_host("example.com.."), "example.com.");
+        assert_eq!(normalize_host("192.0.2.1."), "192.0.2.1");
+    }
+
+    #[test]
+    fn normalize_host_examples() {
+        assert_eq!(normalize_host("2001:0DB8:0::1"), "2001:db8::1");
+        assert_eq!(normalize_host("[::1]"), "::1");
+        assert_eq!(normalize_host("::ffff:10.0.0.1"), "10.0.0.1");
+        assert_eq!(normalize_host("010.0.0.1"), "010.0.0.1"); // not an IP literal: a name
+        assert_eq!(normalize_host("Host.Example"), "host.example");
     }
 
     #[test]
