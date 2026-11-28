@@ -118,11 +118,19 @@ const MAC_LEGACY: &[mac::Name] = &[
     mac::HMAC_SHA1,
 ];
 
-/// No compression (the session form has no compression switch yet).
-const COMPRESSION: &[compression::Name] = &[compression::NONE];
+/// Without the session's compression switch: no compression.
+const COMPRESSION_OFF: &[compression::Name] = &[compression::NONE];
 
-/// The algorithm preferences for one session.
-pub(crate) fn preferred(allow_legacy: bool) -> Preferred {
+/// With the switch: zlib after login (`zlib@openssh.com`, what OpenSSH servers offer by
+/// default), then zlib from the start, then none for servers without compression.
+const COMPRESSION_ON: &[compression::Name] = &[
+    compression::ZLIB_LEGACY,
+    compression::ZLIB,
+    compression::NONE,
+];
+
+/// The algorithm preferences for one session; `compress` is the session's compression switch.
+pub(crate) fn preferred(allow_legacy: bool, compress: bool) -> Preferred {
     let (kex, key, cipher, mac) = if allow_legacy {
         (KEX_LEGACY, KEY_LEGACY, CIPHER_LEGACY, MAC_LEGACY)
     } else {
@@ -134,7 +142,11 @@ pub(crate) fn preferred(allow_legacy: bool) -> Preferred {
         host_key_certificates: Cow::Borrowed(&[]),
         cipher: Cow::Borrowed(cipher),
         mac: Cow::Borrowed(mac),
-        compression: Cow::Borrowed(COMPRESSION),
+        compression: Cow::Borrowed(if compress {
+            COMPRESSION_ON
+        } else {
+            COMPRESSION_OFF
+        }),
     }
 }
 
@@ -157,7 +169,7 @@ mod tests {
 
     #[test]
     fn modern_mode_offers_exactly_the_modern_lists() {
-        let p = preferred(false);
+        let p = preferred(false, false);
         assert_eq!(
             kex_names(&p),
             [
@@ -206,7 +218,7 @@ mod tests {
 
     #[test]
     fn modern_mode_has_no_sha1_cbc_or_ssh_rsa() {
-        let p = preferred(false);
+        let p = preferred(false, false);
         let all: Vec<String> = [
             kex_names(&p),
             key_names(&p),
@@ -224,8 +236,8 @@ mod tests {
 
     #[test]
     fn legacy_mode_adds_the_old_algorithms_after_the_modern_ones() {
-        let modern = preferred(false);
-        let legacy = preferred(true);
+        let modern = preferred(false, false);
+        let legacy = preferred(true, false);
         let kex = kex_names(&legacy);
         for name in [
             "diffie-hellman-group14-sha1",
@@ -251,9 +263,21 @@ mod tests {
     #[test]
     fn both_modes_keep_the_protocol_extensions() {
         for legacy in [false, true] {
-            let kex = kex_names(&preferred(legacy));
+            let kex = kex_names(&preferred(legacy, false));
             assert!(kex.iter().any(|k| k == "ext-info-c"));
             assert!(kex.iter().any(|k| k == "kex-strict-c-v00@openssh.com"));
+        }
+    }
+
+    #[test]
+    fn compression_switch_offers_zlib_then_none() {
+        for legacy in [false, true] {
+            let on = preferred(legacy, true);
+            let names: Vec<&str> = on.compression.iter().map(|n| n.as_ref()).collect();
+            assert_eq!(names, ["zlib@openssh.com", "zlib", "none"]);
+            let off = preferred(legacy, false);
+            let names: Vec<&str> = off.compression.iter().map(|n| n.as_ref()).collect();
+            assert_eq!(names, ["none"]);
         }
     }
 }

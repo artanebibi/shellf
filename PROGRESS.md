@@ -120,10 +120,8 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-001 | "Export unencrypted": toml's serializer keeps unwiped copies of the plaintext in freed memory; serialize into a zeroizing buffer when the export UI is built | `crates/vault/src/vault.rs` (`export_plaintext`) | M6 |
 | P-002 | Durable rename on Windows (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, through `shellf-win`), so a save survives a power cut right after the rename | `crates/vault/src/store.rs` | M6 |
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
-| P-005 | Time limit for the login phase too (today the connect timeout covers TCP and key exchange; a server that stalls during login leaves the tab in "Authenticating" until closed) | `crates/ssh/src/task.rs` | M2 |
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |
 | P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M3 (decision 061) |
-| P-008 | Connection compression and the "On login" actions (environment variables, command, stay open) are in the connect contract but not sent to the server yet | `crates/ssh/src/task.rs` | M2 (ssh worker) |
 | P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 
 ## Measurements

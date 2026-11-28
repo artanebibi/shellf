@@ -98,6 +98,7 @@ AuthorizedKeysFile .ssh/authorized_keys
 PermitRootLogin no
 AllowUsers ${user}
 MaxAuthTries 10
+AcceptEnv SHELLF_*
 LogLevel INFO
 EOF
 

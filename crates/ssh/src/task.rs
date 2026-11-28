@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use crate::auth::{self, AuthContext};
 use crate::known_hosts::{HostKeyCheck, check_host_key, fingerprint_sha256};
 use crate::session::{
-    CloseReason, Command, ConnectParams, Event, OutputSink, Prompt, Shared, Status,
+    CloseReason, Command, ConnectParams, Event, OutputSink, Prompt, PtySize, Shared, Status,
     io_error_message, russh_error_message,
 };
 
@@ -308,13 +308,12 @@ async fn session_inner(
         known_hosts,
         timeouts,
         allow_legacy,
-        // TODO(P-008): the ssh worker turns these on in M2 (compression, env, command).
-        compression: _,
-        on_login: _,
+        compression,
+        on_login,
     } = params;
 
     let config = Arc::new(client::Config {
-        preferred: crate::algorithms::preferred(allow_legacy),
+        preferred: crate::algorithms::preferred(allow_legacy, compression),
         keepalive_interval: timeouts.keepalive,
         keepalive_max: 3,
         nodelay: true,
@@ -379,9 +378,94 @@ async fn session_inner(
         user: &user,
         label: &label,
         allow_legacy,
+        limit: timeouts.connect,
     };
     auth::authenticate(handle, plan, &ctx).await?;
 
+    let env = valid_env(&on_login.env);
+    if !on_login.env.is_empty() {
+        log::info!(
+            "[{label}] sending {} environment variable(s), skipped {}",
+            env.len(),
+            on_login.env.len() - env.len()
+        );
+    }
+    // The writer task owns the receiver while a channel is open; a lock lets the login shell
+    // after a command ("stay open") take it over, with any input typed in between.
+    let commands = Arc::new(tokio::sync::Mutex::new(commands));
+    let size = Arc::new(Mutex::new(pty));
+    let mut start = match on_login.command.as_deref() {
+        Some(command) => Start::Command(command),
+        None => Start::Shell,
+    };
+    loop {
+        let current = size.lock().map(|s| *s).unwrap_or(pty);
+        let channel = open_channel(handle, &term, current, &env, start).await?;
+        let (mut read, write) = channel.split();
+        let writer = tokio::spawn(writer(
+            write,
+            Arc::clone(&commands),
+            Arc::clone(&size),
+            Arc::clone(shared),
+        ));
+        let result = pump(&label, handle, &mut read, events, &*output, start).await;
+        writer.abort();
+        let _ = writer.await;
+        let reason = match (start, result.reason) {
+            (Start::Command(_), CloseReason::Exited)
+                if on_login.stay_open && !result.session_ended =>
+            {
+                log::info!("[{label}] login command ended, opening a login shell");
+                start = Start::Shell;
+                continue;
+            }
+            (Start::Command(_), CloseReason::Exited) => {
+                CloseReason::CommandExited(result.exit_status)
+            }
+            (_, reason) => reason,
+        };
+        if result.session_ended {
+            *slot = None;
+        }
+        return Ok(reason);
+    }
+}
+
+/// What a session channel runs.
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    /// The login shell.
+    Shell,
+    /// The "On login" command (an `exec` request).
+    Command(&'a str),
+}
+
+/// True for an environment variable name a shell accepts: `[A-Za-z_][A-Za-z0-9_]*`.
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The variables worth sending: valid names, values without NUL.
+fn valid_env(env: &[(String, String)]) -> Vec<(&str, &str)> {
+    env.iter()
+        .filter(|(name, value)| valid_env_name(name) && !value.contains('\0'))
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
+}
+
+/// Opens a session channel with a PTY, sends the variables and starts the shell or command.
+/// The replies to the PTY and start requests arrive in [`pump`].
+async fn open_channel(
+    handle: &client::Handle<Client>,
+    term: &str,
+    pty: PtySize,
+    env: &[(&str, &str)],
+    start: Start<'_>,
+) -> Result<Channel<Msg>, CloseReason> {
     let channel = handle
         .channel_open_session()
         .await
@@ -389,7 +473,7 @@ async fn session_inner(
     channel
         .request_pty(
             true,
-            &term,
+            term,
             u32::from(pty.cols),
             u32::from(pty.rows),
             u32::from(pty.width_px),
@@ -398,28 +482,30 @@ async fn session_inner(
         )
         .await
         .map_err(|e| auth::network(&e))?;
-    channel
-        .request_shell(true)
-        .await
-        .map_err(|e| auth::network(&e))?;
-    let (mut read, write) = channel.split();
-    let writer = tokio::spawn(writer(write, commands, Arc::clone(shared)));
-
-    let result = pump(&label, handle, &mut read, events, &*output).await;
-    writer.abort();
-    if result.session_ended {
-        *slot = None;
+    // No reply wanted: a server whose `AcceptEnv` refuses a name just ignores it.
+    for (name, value) in env {
+        channel
+            .set_env(false, *name, *value)
+            .await
+            .map_err(|e| auth::network(&e))?;
     }
-    Ok(result.reason)
+    match start {
+        Start::Shell => channel.request_shell(true).await,
+        Start::Command(command) => channel.exec(true, command).await,
+    }
+    .map_err(|e| auth::network(&e))?;
+    Ok(channel)
 }
 
 /// Sends input and resizes in order. Its own task, so waiting for the server's window to
-/// open never stops output from being read.
+/// open never stops output from being read. Remembers the latest size for the next channel.
 async fn writer(
     write: ChannelWriteHalf<Msg>,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Command>>>,
+    size: Arc<Mutex<PtySize>>,
     shared: Arc<Shared>,
 ) {
+    let mut commands = commands.lock().await;
     while let Some(command) = commands.recv().await {
         let sent = match command {
             Command::Input(bytes) => {
@@ -428,7 +514,11 @@ async fn writer(
                 shared.input_sent(len);
                 sent
             }
-            Command::Resize(size) => {
+            Command::Resize(new_size) => {
+                if let Ok(mut current) = size.lock() {
+                    *current = new_size;
+                }
+                let size = new_size;
                 write
                     .window_change(
                         u32::from(size.cols),
@@ -447,6 +537,8 @@ async fn writer(
 
 struct PumpResult {
     reason: CloseReason,
+    /// The exit status the server reported, if any.
+    exit_status: Option<u32>,
     /// The russh connection task has finished (no disconnect message to send).
     session_ended: bool,
 }
@@ -458,10 +550,21 @@ async fn pump(
     read: &mut russh::ChannelReadHalf,
     events: &mpsc::UnboundedSender<Event>,
     output: &dyn OutputSink,
+    start: Start<'_>,
 ) -> PumpResult {
-    // Replies still expected: the PTY request, then the shell request.
+    // Replies still expected: the PTY request, then the shell or exec request.
     let mut pending_replies = 2u8;
     let mut exited = false;
+    let mut exit_status = None;
+    let started = match start {
+        Start::Shell => "shell running",
+        Start::Command(_) => "login command running",
+    };
+    let result = |reason, session_ended, exit_status| PumpResult {
+        reason,
+        exit_status,
+        session_ended,
+    };
     loop {
         tokio::select! {
             msg = read.wait() => match msg {
@@ -470,42 +573,44 @@ async fn pump(
                 Some(ChannelMsg::Success) => {
                     pending_replies = pending_replies.saturating_sub(1);
                     if pending_replies == 0 {
-                        log::info!("[{label}] shell running");
+                        log::info!("[{label}] {started}");
                         let _ = events.send(Event::Status(Status::Connected));
                     }
                 }
                 Some(ChannelMsg::Failure) => {
-                    let what = if pending_replies == 2 { "a terminal" } else { "a shell" };
-                    return PumpResult {
-                        reason: CloseReason::Other(format!("The server refused to open {what}.")),
-                        session_ended: false,
+                    let message = match (pending_replies, start) {
+                        (2, _) => "The server refused to open a terminal.",
+                        (_, Start::Shell) => "The server refused to open a shell.",
+                        (_, Start::Command(_)) => "The server refused to run the login command.",
                     };
+                    return result(CloseReason::Other(message.to_owned()), false, exit_status);
                 }
-                Some(ChannelMsg::ExitStatus { exit_status }) => {
+                Some(ChannelMsg::ExitStatus { exit_status: code }) => {
                     exited = true;
-                    let _ = events.send(Event::ExitStatus(exit_status));
+                    exit_status = Some(code);
+                    let _ = events.send(Event::ExitStatus(code));
                 }
                 Some(ChannelMsg::ExitSignal { .. }) => exited = true,
                 Some(ChannelMsg::Close) => {
-                    return PumpResult { reason: CloseReason::Exited, session_ended: false };
+                    return result(CloseReason::Exited, false, exit_status);
                 }
                 Some(_) => {}
                 None => {
                     // The channel is gone without a close: find out whether the connection
                     // dropped.
                     if exited {
-                        return PumpResult { reason: CloseReason::Exited, session_ended: false };
+                        return result(CloseReason::Exited, false, exit_status);
                     }
                     return match tokio::time::timeout(Duration::from_secs(2), &mut *handle).await {
-                        Ok(Ok(())) => PumpResult {
-                            reason: CloseReason::Network("The server closed the connection.".to_owned()),
-                            session_ended: true,
-                        },
-                        Ok(Err(e)) => PumpResult {
-                            reason: CloseReason::Network(russh_error_message(&e)),
-                            session_ended: true,
-                        },
-                        Err(_) => PumpResult { reason: CloseReason::Exited, session_ended: false },
+                        Ok(Ok(())) => result(
+                            CloseReason::Network("The server closed the connection.".to_owned()),
+                            true,
+                            exit_status,
+                        ),
+                        Ok(Err(e)) => {
+                            result(CloseReason::Network(russh_error_message(&e)), true, exit_status)
+                        }
+                        Err(_) => result(CloseReason::Exited, false, exit_status),
                     };
                 }
             },
@@ -515,7 +620,7 @@ async fn pump(
                     Ok(()) => CloseReason::Network("The server closed the connection.".to_owned()),
                     Err(e) => CloseReason::Network(russh_error_message(&e)),
                 };
-                return PumpResult { reason, session_ended: true };
+                return result(reason, true, exit_status);
             }
         }
     }
@@ -568,7 +673,7 @@ mod tests {
             refusal: Arc::new(Mutex::new(None)),
         };
         let config = Arc::new(client::Config {
-            preferred: crate::algorithms::preferred(false),
+            preferred: crate::algorithms::preferred(false, false),
             ..Default::default()
         });
         let mut handle = client::connect_stream(config, client_io, client)
@@ -610,6 +715,180 @@ mod tests {
         ));
         // Refusing a channel does not end the connection.
         assert!(!handle.is_closed());
+    }
+
+    /// A russh server on a local TCP port that rejects `none` and answers passwords as
+    /// `stall` says: never (a server that stopped answering) or with a quick rejection.
+    async fn login_test_server(stall: bool) -> (u16, KnownHost) {
+        use russh::keys::PrivateKey;
+        use russh::keys::ssh_key::private::Ed25519Keypair;
+        use russh::server;
+
+        struct Server {
+            stall: bool,
+        }
+        impl server::Handler for Server {
+            type Error = russh::Error;
+            async fn auth_none(&mut self, _user: &str) -> Result<server::Auth, Self::Error> {
+                Ok(server::Auth::reject())
+            }
+            async fn auth_password(
+                &mut self,
+                _user: &str,
+                _password: &str,
+            ) -> Result<server::Auth, Self::Error> {
+                if self.stall {
+                    std::future::pending::<()>().await;
+                }
+                Ok(server::Auth::Reject {
+                    proceed_with_methods: Some(russh::MethodSet::from(
+                        &[russh::MethodKind::Password][..],
+                    )),
+                    partial_success: false,
+                })
+            }
+        }
+
+        let host_key = PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let known = KnownHost {
+            host: "127.0.0.1".into(),
+            port,
+            key_type: "ssh-ed25519".into(),
+            public_key: host_key.public_key().public_key_base64(),
+            added_unix_ms: 0,
+        };
+        let config = Arc::new(server::Config {
+            keys: vec![host_key],
+            methods: russh::MethodSet::from(&[russh::MethodKind::Password][..]),
+            auth_rejection_time: Duration::ZERO,
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            if let Ok(running) = server::run_stream(config, stream, Server { stall }).await {
+                let _ = running.await;
+            }
+        });
+        (port, known)
+    }
+
+    fn login_test_params(port: u16, known: KnownHost, saved: Option<&str>) -> ConnectParams {
+        ConnectParams {
+            label: "login-test".into(),
+            host: "127.0.0.1".into(),
+            port,
+            user: "someone".into(),
+            auth: crate::AuthPlan::Password(saved.map(shellf_core::SecretString::from)),
+            term: "xterm-256color".into(),
+            pty: PtySize {
+                cols: 80,
+                rows: 24,
+                width_px: 0,
+                height_px: 0,
+            },
+            known_hosts: vec![known],
+            timeouts: crate::Timeouts {
+                connect: Duration::from_millis(500),
+                keepalive: None,
+            },
+            allow_legacy: false,
+            compression: false,
+            on_login: crate::LoginActions::default(),
+        }
+    }
+
+    struct NoOutput;
+    impl OutputSink for NoOutput {
+        fn output(&self, _data: &[u8]) {}
+    }
+
+    /// Decision 065: a server that stops answering during login closes the session plainly.
+    #[tokio::test]
+    async fn a_server_that_stalls_during_login_times_out() {
+        let (port, known) = login_test_server(true).await;
+        let params = login_test_params(port, known, Some("pw"));
+        let (_handle, mut events) = crate::start(
+            &tokio::runtime::Handle::current(),
+            params,
+            Arc::new(NoOutput),
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = events.recv().await {
+                if let Event::Closed(reason) = event {
+                    return reason;
+                }
+            }
+            panic!("no Closed event");
+        })
+        .await
+        .expect("the login phase has a time limit");
+        assert_eq!(closed, CloseReason::LoginTimeout);
+        assert_eq!(
+            closed.to_string(),
+            "The server stopped answering during login."
+        );
+    }
+
+    /// Decision 065: time the user spends on a password prompt does not count.
+    #[tokio::test]
+    async fn time_on_the_password_prompt_does_not_count_toward_the_login_limit() {
+        let (port, known) = login_test_server(false).await;
+        let params = login_test_params(port, known, None);
+        let (_handle, mut events) = crate::start(
+            &tokio::runtime::Handle::current(),
+            params,
+            Arc::new(NoOutput),
+        );
+        let mut prompts = 0;
+        let closed = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(event) = events.recv().await {
+                match event {
+                    Event::Prompt(Prompt::Password { reply, .. }) => {
+                        prompts += 1;
+                        if prompts == 1 {
+                            // The user thinks for three times the limit, then answers.
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                            let _ = reply.send(Some(shellf_core::SecretString::from("wrong")));
+                        } else {
+                            let _ = reply.send(None); // cancel
+                        }
+                    }
+                    Event::Closed(reason) => return reason,
+                    _ => {}
+                }
+            }
+            panic!("no Closed event");
+        })
+        .await
+        .expect("closed");
+        assert_eq!(prompts, 2, "{closed:?}");
+        assert!(matches!(closed, CloseReason::AuthFailed(_)), "{closed:?}");
+    }
+
+    #[test]
+    fn only_valid_environment_variables_are_sent() {
+        let env: Vec<(String, String)> = [
+            ("LANG", "en_GB.UTF-8"),
+            ("_X1", ""),
+            ("1BAD", "x"),
+            ("BAD-NAME", "x"),
+            ("", "x"),
+            ("NÄME", "x"),
+            ("WITH_NUL", "a\0b"),
+            ("lower_ok", "a=b c"),
+        ]
+        .iter()
+        .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+        .collect();
+        assert_eq!(
+            valid_env(&env),
+            [("LANG", "en_GB.UTF-8"), ("_X1", ""), ("lower_ok", "a=b c")]
+        );
     }
 
     #[tokio::test(start_paused = true)]
