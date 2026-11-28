@@ -10,6 +10,8 @@ pub mod icons;
 pub mod keymap;
 pub mod known_hosts;
 pub mod logfile;
+pub mod multiexec;
+pub mod panes;
 pub mod paste;
 pub mod reconnect;
 pub mod sequencer;
