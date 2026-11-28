@@ -227,23 +227,3 @@ pub fn tooltip(
         cx.new(|_| TooltipView { text }).into()
     }
 }
-
-/// A box that looks like a text field but cannot be used yet ("Coming in a later version").
-pub fn disabled_field(
-    id: impl Into<ElementId>,
-    placeholder: impl Into<SharedString>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::field_bg())
-        .text_size(px(13.))
-        .text_color(theme::text_disabled())
-        .child(placeholder.into())
-}

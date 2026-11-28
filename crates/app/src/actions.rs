@@ -34,6 +34,24 @@ actions!(
 );
 
 actions!(
+    sidebar,
+    [
+        /// Up and Down in the sessions sidebar.
+        SelectUp,
+        SelectDown,
+        /// Enter: open the selected session, or open/close the selected folder.
+        OpenSelected,
+        /// Left and Right: close or open the selected folder.
+        CollapseSelected,
+        ExpandSelected,
+        /// Esc: close a menu or dialog, else clear the search.
+        ClearSearch,
+        /// Delete: delete the selected session or folder (asks first).
+        DeleteSelected,
+    ]
+);
+
+actions!(
     terminal,
     [
         /// Tab and Shift+Tab go to the shell while the terminal has focus.
@@ -66,6 +84,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-k", FocusQuickConnect, Some("Workspace")),
         KeyBinding::new("ctrl-shift-w", CloseTab, Some("Workspace")),
         KeyBinding::new("escape", CloseOverlay, Some("Overlay")),
+        KeyBinding::new("up", SelectUp, Some("Sidebar")),
+        KeyBinding::new("down", SelectDown, Some("Sidebar")),
+        KeyBinding::new("enter", OpenSelected, Some("Sidebar")),
+        KeyBinding::new("left", CollapseSelected, Some("Sidebar")),
+        KeyBinding::new("right", ExpandSelected, Some("Sidebar")),
+        KeyBinding::new("escape", ClearSearch, Some("Sidebar")),
+        KeyBinding::new("delete", DeleteSelected, Some("Sidebar")),
         KeyBinding::new("tab", SendTab, Some("Terminal")),
         KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),
         KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),

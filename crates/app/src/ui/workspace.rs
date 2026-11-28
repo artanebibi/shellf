@@ -14,18 +14,19 @@ use gpui::{
 use shellf_core::quick_connect;
 use shellf_vault::BackupPolicy;
 
-use super::connect_form::{ConnectForm, ConnectFormEvent};
 use super::prompt::PromptView;
+use super::session_form::{FormStart, SessionForm, SessionFormEvent};
 use super::settings::{SettingsEvent, SettingsView};
+use super::sidebar::{SidebarEvent, SidebarView};
 use super::terminal_view::TerminalView;
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, disabled_field, error_text, tooltip};
+use super::widgets::{ButtonKind, button, error_text, tooltip};
 use crate::actions::{
     CloseTab, FocusQuickConnect, NewSession, NextTab, PrevTab, ToggleFilePanel, ToggleSidebar,
 };
-use crate::logic::connect_form::sentence;
 use crate::logic::format::auto_lock_status;
+use crate::logic::session_form::sentence;
 use crate::logic::slot::Generation;
 use crate::logic::tabs::{TabState, status_line, tab_count};
 use crate::services::Services;
@@ -47,7 +48,11 @@ pub struct WorkspaceView {
     terminal: Entity<TerminalView>,
     quick_connect: Entity<TextField>,
     quick_error: Option<SharedString>,
-    connect_form: Option<Entity<ConnectForm>>,
+    connect_form: Option<Entity<SessionForm>>,
+    sidebar: Entity<SidebarView>,
+    /// After a quick connect: offer "Save as session…" (host, port, user; machine data,
+    /// gone with the view on lock).
+    save_offer: Option<(String, u16, String)>,
     prompt: Option<Entity<PromptView>>,
     _subscriptions: Vec<Subscription>,
     _overlay_subscription: Option<Subscription>,
@@ -74,7 +79,34 @@ impl WorkspaceView {
             cx.new(|cx| TerminalView::new(services, window, cx))
         };
         let quick_connect = cx.new(|cx| TextField::new(cx, "user@host:port", false, 1));
+        let sidebar = {
+            let services = services.clone();
+            cx.new(|cx| SidebarView::new(services, window, cx))
+        };
         let subscriptions = vec![
+            cx.subscribe_in(
+                &sidebar,
+                window,
+                |this, _, event: &SidebarEvent, window, cx| match event {
+                    SidebarEvent::Open(ids) => {
+                        for id in ids {
+                            this.services.open_saved(*id, cx);
+                        }
+                        this.terminal.read(cx).focus(window);
+                    }
+                    SidebarEvent::NewSession(folder) => this.open_form(
+                        FormStart::New {
+                            folder: *folder,
+                            host: None,
+                            port: 22,
+                            user: None,
+                        },
+                        window,
+                        cx,
+                    ),
+                    SidebarEvent::Edit(id) => this.open_form(FormStart::Edit(*id), window, cx),
+                },
+            ),
             cx.observe(&services.sessions_changed, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &quick_connect,
@@ -112,6 +144,8 @@ impl WorkspaceView {
             quick_connect,
             quick_error: None,
             connect_form: None,
+            sidebar,
+            save_offer: None,
             prompt: None,
             _subscriptions: subscriptions,
             _overlay_subscription: None,
@@ -202,6 +236,8 @@ impl WorkspaceView {
             prompt.update(cx, |p, cx| p.wipe(cx));
         }
         self.quick_connect.update(cx, |f, cx| f.clear(cx));
+        self.sidebar.update(cx, |s, cx| s.wipe(cx));
+        self.save_offer = None;
         self._overlay_subscription = None;
     }
 
@@ -275,31 +311,40 @@ impl WorkspaceView {
     }
 
     fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_connect_form(None, window, cx);
+        self.open_form(
+            FormStart::New {
+                folder: None,
+                host: None,
+                port: 22,
+                user: None,
+            },
+            window,
+            cx,
+        );
     }
 
-    fn open_connect_form(
-        &mut self,
-        prefill: Option<(String, u16)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// The session form (new, edit, or prefilled from quick connect).
+    fn open_form(&mut self, start: FormStart, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
         if let Some(old) = self.connect_form.take() {
             old.update(cx, |f, cx| f.wipe(cx));
         }
-        let form = cx.new(|cx| ConnectForm::new(prefill, window, cx));
+        let services = self.services.clone();
+        let form = cx.new(|cx| SessionForm::new(services, start, window, cx));
         self._overlay_subscription = Some(cx.subscribe_in(
             &form,
             window,
-            |this, form, event: &ConnectFormEvent, window, cx| {
+            |this, form, event: &SessionFormEvent, window, cx| {
                 match event {
-                    ConnectFormEvent::Connect(target) => {
-                        this.services.connect(target.clone(), cx);
+                    SessionFormEvent::Saved { id, connect } => {
+                        this.save_offer = None;
+                        if *connect {
+                            this.services.open_saved(*id, cx);
+                        }
                     }
-                    ConnectFormEvent::Cancel => {}
+                    SessionFormEvent::Cancel => {}
                 }
                 form.update(cx, |f, cx| f.wipe(cx));
                 this.connect_form = None;
@@ -324,18 +369,21 @@ impl WorkspaceView {
                 self.quick_connect.update(cx, |f, cx| f.clear(cx));
                 self.quick_error = None;
                 match target.user {
-                    // No user typed: ask for it in the connect form.
-                    None => self.open_connect_form(Some((target.host, target.port)), window, cx),
+                    // No user typed: ask for it in the session form.
+                    None => self.open_form(
+                        FormStart::New {
+                            folder: None,
+                            host: Some(target.host),
+                            port: target.port,
+                            user: None,
+                        },
+                        window,
+                        cx,
+                    ),
                     Some(user) => {
+                        self.save_offer = Some((target.host.clone(), target.port, user.clone()));
                         self.services.connect(
-                            Target {
-                                host: target.host,
-                                port: target.port,
-                                user,
-                                auth: AuthChoice::Auto,
-                                allow_legacy: false,
-                                look: Default::default(),
-                            },
+                            Target::quick(target.host, target.port, user, AuthChoice::Auto),
                             cx,
                         );
                         self.terminal.read(cx).focus(window);
@@ -406,7 +454,7 @@ impl WorkspaceView {
                             ButtonKind::Normal,
                             true,
                             cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_connect_form(None, window, cx)
+                                this.new_session(&NewSession, window, cx)
                             }),
                         )
                         .tooltip(tooltip("New SSH session (Ctrl+Shift+N)")),
@@ -445,29 +493,57 @@ impl WorkspaceView {
             )
     }
 
-    fn render_sidebar(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(200.))
-            .h_full()
-            .gap(px(10.))
-            .p(px(10.))
-            .bg(theme::panel())
-            .border_r_1()
-            .border_color(theme::border())
-            .child(disabled_field("session-search", "Search sessions").tooltip(tooltip(LATER)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(13.))
-                    .text_color(theme::text_muted())
-                    .child("No sessions yet"),
-            )
+    /// "Save as session…" after a quick connect (spec F1).
+    fn render_save_offer(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (host, port, user) = self.save_offer.clone()?;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(12.))
+                .py(px(6.))
+                .bg(theme::surface())
+                .text_size(px(13.))
+                .text_color(theme::text_muted())
+                .child("Keep this connection for next time?")
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(12.))
+                        .child(button(
+                            "save-offer",
+                            "Save as session\u{2026}",
+                            ButtonKind::Link,
+                            true,
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.open_form(
+                                    FormStart::New {
+                                        folder: None,
+                                        host: Some(host.clone()),
+                                        port,
+                                        user: Some(user.clone()),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(button(
+                            "save-offer-dismiss",
+                            "Dismiss",
+                            ButtonKind::Link,
+                            true,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_offer = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -589,7 +665,7 @@ impl WorkspaceView {
                 .child("+")
                 .tooltip(tooltip("New SSH session (Ctrl+Shift+N)"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_connect_form(None, window, cx)
+                    this.new_session(&NewSession, window, cx)
                 })),
         )
     }
@@ -636,7 +712,9 @@ impl WorkspaceView {
             _ => None,
         };
         let can_reconnect = session.target.is_some();
+        let retry_in = session.retry_in();
         drop(sessions);
+        let save_offer = self.render_save_offer(cx);
         area.when_some(banner, |d, banner| {
             d.child(
                 div()
@@ -667,8 +745,11 @@ impl WorkspaceView {
                     )),
             )
         })
+        .children(save_offer)
         .when_some(closed, |d, reason| {
-            let text = if can_reconnect {
+            let text = if let Some(secs) = retry_in {
+                crate::logic::reconnect::banner(secs)
+            } else if can_reconnect {
                 format!("{reason} Press R to reconnect.")
             } else {
                 reason
@@ -772,7 +853,7 @@ impl Render for WorkspaceView {
             .flex()
             .flex_1()
             .min_h(px(0.))
-            .when(self.show_sidebar, |d| d.child(self.render_sidebar()))
+            .when(self.show_sidebar, |d| d.child(self.sidebar.clone()))
             .child(
                 div()
                     .flex()

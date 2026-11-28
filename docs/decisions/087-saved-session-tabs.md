@@ -1,0 +1,5 @@
+# 087: How a saved session's tab gets its login
+
+- **Context:** Decision 063 says tabs never keep a secret and reconnect reads the vault again. `shellf_ssh::AuthPlan::Key` has no place for a saved passphrase.
+- **Decision:** A saved session's tab keeps only `Target::saved`: the vault session id and which secrets are saved, never their values. Every connect and reconnect reads the session from the vault on a background thread. It refreshes the tab, so edits apply on the next reconnect, and hands the `AuthPlan` with the saved password or vault key straight to the SSH task. A saved key passphrase is not sent ahead. When the session asks its first passphrase question, the app reads the passphrase from the vault on a background thread and answers directly. A password typed with "Save in the vault" stays with the tab only until the session reports `Connected`, then moves into the vault edit. A wrong one is dropped at the next question.
+- **Why:** the secret exists only in the vault and, for one connect, in the SSH task. Nothing about the login outlives the connect in the UI.
