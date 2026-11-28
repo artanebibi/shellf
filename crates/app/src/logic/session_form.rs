@@ -19,6 +19,8 @@ pub enum Field {
     Env,
     FontSize,
     Scrollback,
+    ProxyHost,
+    ProxyPort,
 }
 
 /// One wrong field and why, shown under it.
@@ -227,6 +229,39 @@ pub fn check_target(
     Ok((parsed.host, port, user.to_string()))
 }
 
+/// Checks the proxy fields: `None` when no proxy is chosen. An empty port means the usual
+/// one for the kind (8080 for HTTP, 1080 for SOCKS).
+pub fn check_proxy(
+    kind: Option<shellf_core::ProxyType>,
+    host: &str,
+    port: &str,
+) -> Result<Option<(String, u16)>, FieldError> {
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    let host = host.trim();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(err(
+            Field::ProxyHost,
+            "Type the proxy's name or IP address, for example proxy.example.com.",
+        ));
+    }
+    let port = match port.trim() {
+        "" if kind == shellf_core::ProxyType::Http => 8080,
+        "" => 1080,
+        text => match text.parse::<u16>() {
+            Ok(p) if p > 0 => p,
+            _ => {
+                return Err(err(
+                    Field::ProxyPort,
+                    "The proxy port must be a number from 1 to 65535.",
+                ));
+            }
+        },
+    };
+    Ok(Some((host.to_string(), port)))
+}
+
 /// Tags typed as `web, prod`: trimmed, empty ones dropped, duplicates (any case) removed.
 pub fn parse_tags(text: &str) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
@@ -341,6 +376,36 @@ pub fn read_key_file(path: &std::path::Path) -> Result<zeroize::Zeroizing<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_fields() {
+        use shellf_core::ProxyType;
+        assert_eq!(check_proxy(None, "", "x"), Ok(None));
+        assert_eq!(
+            check_proxy(Some(ProxyType::Http), " p.example ", ""),
+            Ok(Some(("p.example".into(), 8080)))
+        );
+        assert_eq!(
+            check_proxy(Some(ProxyType::Socks5), "10.0.0.1", ""),
+            Ok(Some(("10.0.0.1".into(), 1080)))
+        );
+        assert_eq!(
+            check_proxy(Some(ProxyType::Socks4), "p", "3128"),
+            Ok(Some(("p".into(), 3128)))
+        );
+        assert_eq!(
+            check_proxy(Some(ProxyType::Socks5), "", "")
+                .unwrap_err()
+                .field,
+            Field::ProxyHost
+        );
+        assert_eq!(
+            check_proxy(Some(ProxyType::Socks5), "p", "0")
+                .unwrap_err()
+                .field,
+            Field::ProxyPort
+        );
+    }
 
     #[test]
     fn an_edit_keeps_what_the_form_does_not_show() {

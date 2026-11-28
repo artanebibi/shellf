@@ -123,14 +123,75 @@ impl Target {
         }
     }
 
-    /// The tab of a saved session, read from the vault, and its login with the secret (for
-    /// this one connect only). `None` if the session or its stored key no longer exists.
+    /// The tab of a saved session, read from the vault, and its login, jump hosts and proxy
+    /// with their secrets (for this one connect only). `None` if the session, one of its jump
+    /// hosts or a stored key no longer exists.
     pub fn from_vault(
         data: &shellf_core::VaultData,
         id: shellf_core::SessionId,
-    ) -> Option<(Self, AuthPlan)> {
-        use shellf_core::{Auth, KeyRef};
+    ) -> Option<(Self, Login)> {
         let s = data.sessions.iter().find(|s| s.id == id)?;
+        let (auth, plan, saved) = saved_login(data, s)?;
+        let mut jumps = Vec::new();
+        let mut jump_refs = Vec::new();
+        // Only the session's own list is used: a jump host's own jump hosts are not
+        // followed (decision 120).
+        for jump in &s.network.jump {
+            let hop = data.sessions.iter().find(|j| j.id == *jump)?;
+            let (_, hop_plan, hop_saved) = saved_login(data, hop)?;
+            jumps.push(shellf_ssh::Hop {
+                name: hop.name.clone(),
+                host: hop.host.clone(),
+                port: hop.port,
+                user: hop.user.clone(),
+                auth: hop_plan,
+                allow_legacy: hop.connection.allow_legacy,
+            });
+            jump_refs.push(hop_saved);
+        }
+        let proxy = s.network.proxy.as_ref().map(|p| shellf_ssh::Proxy {
+            kind: match p.kind {
+                shellf_core::ProxyType::Http => shellf_ssh::ProxyKind::Http,
+                shellf_core::ProxyType::Socks4 => shellf_ssh::ProxyKind::Socks4,
+                shellf_core::ProxyType::Socks5 => shellf_ssh::ProxyKind::Socks5,
+            },
+            host: p.host.clone(),
+            port: p.port,
+            user: p.user.clone().filter(|u| !u.is_empty()),
+            password: p.password.clone(),
+        });
+        let target = Self {
+            host: s.host.clone(),
+            port: s.port,
+            user: s.user.clone(),
+            auth,
+            saved: Some(saved),
+            name: Some(s.name.clone()),
+            connection: s.connection,
+            on_login: s.on_login.clone(),
+            look: data.resolved_look(s),
+            keys: s.keys,
+        };
+        Some((
+            target,
+            Login {
+                plan,
+                jumps,
+                jump_refs,
+                proxy,
+            },
+        ))
+    }
+}
+
+/// A saved session's login method and secret, and what it has saved.
+fn saved_login(
+    data: &shellf_core::VaultData,
+    s: &shellf_core::Session,
+) -> Option<(AuthChoice, AuthPlan, SavedRef)> {
+    use shellf_core::{Auth, KeyRef};
+    {
+        let id = s.id;
         let mut saved = SavedRef {
             id,
             password_auth: false,
@@ -169,21 +230,32 @@ impl Target {
                 }
             }
         };
-        let target = Self {
-            host: s.host.clone(),
-            port: s.port,
-            user: s.user.clone(),
-            auth,
-            saved: Some(saved),
-            name: Some(s.name.clone()),
-            connection: s.connection,
-            on_login: s.on_login.clone(),
-            look: data.resolved_look(s),
-            keys: s.keys,
-        };
-        Some((target, plan))
+        Some((auth, plan, saved))
     }
+}
 
+/// The login of one connect, with its secrets: dropped once the session has it.
+pub struct Login {
+    pub plan: AuthPlan,
+    /// Jump hosts, first one first, and what each has saved (for prompts).
+    pub jumps: Vec<shellf_ssh::Hop>,
+    pub jump_refs: Vec<SavedRef>,
+    pub proxy: Option<shellf_ssh::Proxy>,
+}
+
+impl Login {
+    /// A login without jump hosts or proxy (quick connect).
+    fn direct(plan: AuthPlan) -> Self {
+        Self {
+            plan,
+            jumps: Vec::new(),
+            jump_refs: Vec::new(),
+            proxy: None,
+        }
+    }
+}
+
+impl Target {
     fn title(&self) -> String {
         match &self.name {
             Some(name) if !name.trim().is_empty() => name.clone(),
@@ -434,6 +506,11 @@ pub struct Session {
     /// A password typed at the prompt with "Save in the vault": kept only until the login
     /// worked (then saved) or failed (then wiped).
     pending_login: Option<SecretString>,
+    /// What each jump host of the current connect has saved, first one first.
+    jump_refs: Vec<SavedRef>,
+    /// The jump host the session is logging in to now (`Some(index)`), or the target.
+    /// Prompts are about this hop.
+    pub hop: Option<(usize, String)>,
     /// Auto-reconnect state.
     backoff: crate::logic::reconnect::Backoff,
     /// Ctrl+= / Ctrl+- steps for a session with its own font size (P-009); not saved.
@@ -506,7 +583,19 @@ impl Session {
 
     /// `saved_rejected`: the wrong password was the saved one (not one the user typed).
     fn save_offer(&self, saved_rejected: bool) -> SaveOffer {
+        if self.hop.is_some() {
+            // A jump host's password is saved in its own session (decision 120).
+            return SaveOffer::No;
+        }
         save_offer(self.target.as_ref().and_then(|t| t.saved), saved_rejected)
+    }
+
+    /// The saved session the current prompts are about: a jump host, or this tab's own.
+    fn prompt_saved(&self) -> Option<SavedRef> {
+        match &self.hop {
+            Some((index, _)) => self.jump_refs.get(*index).copied(),
+            None => self.target.as_ref().and_then(|t| t.saved),
+        }
     }
 
     /// The saved session this tab was opened from.
@@ -757,6 +846,8 @@ impl SessionManager {
             bell: false,
             close_note: None,
             pending_login: None,
+            jump_refs: Vec::new(),
+            hop: None,
             backoff: Default::default(),
             zoom: 0.0,
         });
@@ -783,27 +874,35 @@ impl SessionManager {
         &mut self,
         id: SessionId,
         known_hosts: Vec<KnownHost>,
-        fresh: Option<(Target, AuthPlan)>,
+        fresh: Option<(Target, Login)>,
     ) {
         let runtime = self.runtime.clone();
         let ui = self.ui.clone();
         let Some(session) = self.get_mut(id) else {
             return;
         };
-        let (target, plan) = match fresh {
-            Some((target, plan)) => {
+        let (target, login) = match fresh {
+            Some((target, login)) => {
                 session.title = target.title();
                 session.target = Some(target.clone());
-                (target, plan)
+                (target, login)
             }
             None => {
                 let Some(target) = session.target.clone() else {
                     return;
                 };
-                let plan = target.auth.plan();
-                (target, plan)
+                let login = Login::direct(target.auth.plan());
+                (target, login)
             }
         };
+        let Login {
+            plan,
+            jumps,
+            jump_refs,
+            proxy,
+        } = login;
+        session.jump_refs = jump_refs;
+        session.hop = None;
         let size = session.terminal.size();
         let params = ConnectParams {
             label: session.label.clone(),
@@ -818,6 +917,8 @@ impl SessionManager {
             term: "xterm-256color".to_string(),
             pty: pty_size(size),
             known_hosts,
+            jumps,
+            proxy,
         };
         let sink = Arc::new(Sink {
             terminal: session.terminal.clone(),
@@ -869,6 +970,8 @@ impl SessionManager {
             bell: false,
             close_note: None,
             pending_login: None,
+            jump_refs: Vec::new(),
+            hop: None,
             backoff: Default::default(),
             zoom: 0.0,
         });
@@ -1144,15 +1247,23 @@ impl SessionManager {
                         ..
                     }) if !locked
                         && session
-                            .target
-                            .as_ref()
-                            .and_then(|t| t.saved)
+                            .prompt_saved()
                             .is_some_and(|s| s.has_saved_passphrase) =>
                     {
                         // Answered from the vault on a background thread (decision 063).
                         session
-                            .saved_id()
-                            .map(|saved| FollowUp::SavedPassphrase { saved, reply })
+                            .prompt_saved()
+                            .map(|saved| FollowUp::SavedPassphrase {
+                                saved: saved.id,
+                                reply,
+                            })
+                    }
+                    Event::Hop(name) => {
+                        session.hop = name.map(|name| {
+                            let index = session.hop.as_ref().map_or(0, |(i, _)| i + 1);
+                            (index, name)
+                        });
+                        None
                     }
                     Event::Prompt(prompt) => {
                         if matches!(prompt, Prompt::Password { .. }) {
@@ -1287,6 +1398,9 @@ fn end_kind(reason: &shellf_ssh::CloseReason) -> crate::logic::reconnect::EndKin
         R::LoginTimeout => K::LoginTimeout,
         R::CommandExited(_) => K::Exited,
         R::Network(_) => K::Network,
+        // A proxy that refuses needs the user to change something.
+        R::Proxy(_) => K::Other,
+        R::Jump { reason, .. } => end_kind(reason),
         R::Other(_) => K::Other,
     }
 }
@@ -1304,6 +1418,8 @@ fn close_kind(reason: &shellf_ssh::CloseReason) -> &'static str {
         R::LoginTimeout => "server stopped answering during login",
         R::CommandExited(_) => "login command ended",
         R::Network(_) => "network error",
+        R::Proxy(_) => "proxy error",
+        R::Jump { .. } => "jump host failed",
         R::Other(_) => "other",
     }
 }

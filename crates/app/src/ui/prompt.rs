@@ -21,6 +21,8 @@ pub struct PromptView {
     session: SessionId,
     dialog: DialogId,
     info: DialogInfo,
+    /// The jump host this question is about (its saved session's name), if any.
+    via: Option<String>,
     fields: Vec<Entity<TextField>>,
     /// "Save in the vault" is ticked (saved sessions; saved only after the login worked).
     save_login: bool,
@@ -68,6 +70,11 @@ impl PromptView {
                 },
             ));
         }
+        let via = services
+            .sessions
+            .borrow()
+            .get(session)
+            .and_then(|s| s.hop.as_ref().map(|(_, name)| name.clone()));
         let main_focus = cx.focus_handle();
         match fields.first() {
             Some(first) => first.read(cx).focus(window),
@@ -78,6 +85,7 @@ impl PromptView {
             session,
             dialog,
             info,
+            via,
             fields,
             save_login: false,
             main_focus,
@@ -198,6 +206,9 @@ impl PromptView {
 impl Render for PromptView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap(px(12.));
+        if let Some(via) = &self.via {
+            body = body.child(paragraph(format!("Jump host \u{201c}{via}\u{201d}")));
+        }
         match self.info.clone() {
             DialogInfo::UnknownHostKey {
                 host,

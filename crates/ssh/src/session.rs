@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use shellf_core::{KnownHost, SecretString};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 /// Everything needed to open one session. `Debug` hides the host, user and secrets.
 pub struct ConnectParams {
@@ -31,6 +31,28 @@ pub struct ConnectParams {
     pub compression: bool,
     /// What to do once logged in (spec F2 "On login").
     pub on_login: LoginActions,
+    /// Jump hosts, first one first (like OpenSSH's `ProxyJump`). Each hop is reached through
+    /// a `direct-tcpip` channel of the one before; the target through the last one.
+    pub jumps: Vec<Hop>,
+    /// A proxy for the first hop (the first jump host, or the target without jumps).
+    pub proxy: Option<crate::proxy::Proxy>,
+}
+
+/// One jump host: its own address, login and host key check.
+pub struct Hop {
+    /// The saved session's name, used in error texts the user sees (never in logs).
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: AuthPlan,
+    pub allow_legacy: bool,
+}
+
+impl fmt::Debug for Hop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hop")
+    }
 }
 
 /// Spec F2 "On login". The default opens a login shell. `Debug` hides the command and the
@@ -216,6 +238,15 @@ pub enum CloseReason {
     CommandExited(Option<u32>),
     #[error("The connection was lost: {0}")]
     Network(String),
+    /// The proxy handshake failed (one plain sentence).
+    #[error("Proxy: {0}")]
+    Proxy(String),
+    /// A jump host failed; `name` is its saved session's name.
+    #[error("Jump host \"{name}\": {reason}")]
+    Jump {
+        name: String,
+        reason: Box<CloseReason>,
+    },
     #[error("{0}")]
     Other(String),
 }
@@ -240,9 +271,29 @@ pub enum Event {
     },
     /// The remote command or shell exited with this status.
     ExitStatus(u32),
+    /// The prompts and host key events that follow are for this jump host (by name), or for
+    /// the target itself (`None`). Sent before each hop when the session has jump hosts.
+    Hop(Option<String>),
     /// The session is over; no more events follow.
     Closed(CloseReason),
 }
+
+/// The logged-in connection, shared with tunnels and file transfers.
+pub(crate) type ConnHandle = Arc<russh::client::Handle<crate::task::Client>>;
+
+/// Where the connection is, for tunnels and the file panel.
+#[derive(Clone)]
+pub(crate) enum Conn {
+    /// Not logged in yet.
+    Pending,
+    /// Logged in.
+    Up(ConnHandle),
+    /// The session has ended.
+    Ended,
+}
+
+/// A byte stream to the server's SFTP subsystem (spec F6), for `shellf-sftp`.
+pub type SubsystemStream = russh::ChannelStream<russh::client::Msg>;
 
 /// Receives server output (stdout and stderr of the shell, in order). Called on the
 /// session's task; keep it quick (the terminal parser is fine).
@@ -271,11 +322,23 @@ pub(crate) struct Shared {
     pub(crate) pending_input: AtomicUsize,
     /// Set once the "input dropped" warning was logged.
     pub(crate) overflow_logged: AtomicBool,
+    /// The connection once logged in.
+    pub(crate) conn: watch::Sender<Conn>,
+    /// The remote forwards the user asked for.
+    pub(crate) forwards: crate::tunnel::Forwards,
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 impl Shared {
-    pub(crate) fn new(label: String, commands: mpsc::UnboundedSender<Command>) -> Self {
+    pub(crate) fn new(
+        label: String,
+        commands: mpsc::UnboundedSender<Command>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
         Self {
+            conn: watch::channel(Conn::Pending).0,
+            forwards: Arc::default(),
+            runtime,
             label,
             commands,
             closed: AtomicBool::new(false),
@@ -365,6 +428,52 @@ impl SessionHandle {
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
     }
+
+    /// Starts a tunnel on this session's connection (spec F7). It waits for the login, runs
+    /// until stopped (or the handle is dropped) and ends with the session.
+    pub fn start_tunnel(&self, spec: crate::tunnel::TunnelSpec) -> crate::tunnel::TunnelHandle {
+        crate::tunnel::start(
+            &self.shared.runtime,
+            self.shared.label.clone(),
+            self.shared.conn.subscribe(),
+            Arc::clone(&self.shared.forwards),
+            spec,
+        )
+    }
+
+    /// Opens a channel to the server's SFTP subsystem (spec F6) once the session is logged
+    /// in. Errors are plain sentences. Run it on the tokio runtime.
+    pub fn open_sftp(
+        &self,
+    ) -> impl std::future::Future<Output = Result<SubsystemStream, String>> + Send + 'static {
+        let mut conn = self.shared.conn.subscribe();
+        let label = self.shared.label.clone();
+        async move {
+            let Some(handle) = crate::tunnel::connection(&mut conn).await else {
+                return Err("The session has ended.".to_owned());
+            };
+            let opened = tokio::time::timeout(Duration::from_secs(30), async {
+                let mut channel = handle.channel_open_session().await.ok()?;
+                channel.request_subsystem(true, "sftp").await.ok()?;
+                loop {
+                    match channel.wait().await? {
+                        russh::ChannelMsg::Success => return Some(channel),
+                        russh::ChannelMsg::Failure | russh::ChannelMsg::Close => return None,
+                        _ => {}
+                    }
+                }
+            })
+            .await;
+            match opened {
+                Ok(Some(channel)) => {
+                    log::info!("[{label}] file transfer channel open");
+                    Ok(channel.into_stream())
+                }
+                Ok(None) => Err("The server does not offer SFTP file transfer.".to_owned()),
+                Err(_) => Err("The server did not answer the file transfer request.".to_owned()),
+            }
+        }
+    }
 }
 
 /// Starts one session task on `runtime`. Events arrive on the returned receiver, starting
@@ -376,7 +485,7 @@ pub fn start(
 ) -> (SessionHandle, mpsc::UnboundedReceiver<Event>) {
     let (events, receiver) = mpsc::unbounded_channel();
     let (commands, command_rx) = mpsc::unbounded_channel();
-    let shared = Arc::new(Shared::new(params.label.clone(), commands));
+    let shared = Arc::new(Shared::new(params.label.clone(), commands, runtime.clone()));
     let _ = events.send(Event::Status(Status::Connecting));
     runtime.spawn(crate::task::run(
         params,
@@ -495,6 +604,8 @@ mod tests {
             allow_legacy: false,
             compression: false,
             on_login: LoginActions::default(),
+            jumps: Vec::new(),
+            proxy: None,
         };
         let printed = format!("{params:?}");
         assert!(printed.contains("session-7"), "{printed}");
@@ -570,10 +681,19 @@ mod tests {
         sizes
     }
 
+    fn test_shared(commands: mpsc::UnboundedSender<Command>) -> Shared {
+        let rt = Box::leak(Box::new(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime"),
+        ));
+        Shared::new("test".into(), commands, rt.handle().clone())
+    }
+
     #[test]
     fn input_waiting_for_the_server_is_capped() {
         let (commands, mut rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(Shared::new("test".into(), commands));
+        let shared = Arc::new(test_shared(commands));
         let handle = SessionHandle {
             shared: Arc::clone(&shared),
         };
@@ -596,7 +716,7 @@ mod tests {
     fn a_big_paste_goes_through_when_nothing_is_waiting() {
         let (commands, mut rx) = mpsc::unbounded_channel();
         let handle = SessionHandle {
-            shared: Arc::new(Shared::new("test".into(), commands)),
+            shared: Arc::new(test_shared(commands)),
         };
         handle.send(vec![b'x'; 3 * MAX_PENDING_INPUT]);
         // While it waits, more input is dropped...
@@ -612,7 +732,7 @@ mod tests {
     fn keystrokes_queue_normally() {
         let (commands, mut rx) = mpsc::unbounded_channel();
         let handle = SessionHandle {
-            shared: Arc::new(Shared::new("test".into(), commands)),
+            shared: Arc::new(test_shared(commands)),
         };
         for key in [b"l", b"s", b"\r"] {
             handle.send(key.to_vec());
@@ -623,7 +743,7 @@ mod tests {
     #[tokio::test]
     async fn handle_commands_after_close_are_ignored() {
         let (commands, mut rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(Shared::new("test".into(), commands));
+        let shared = Arc::new(test_shared(commands));
         shared.closed.store(true, Ordering::Release);
         let handle = SessionHandle { shared };
         handle.send(b"ls".to_vec());

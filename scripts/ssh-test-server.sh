@@ -99,6 +99,8 @@ PermitRootLogin no
 AllowUsers ${user}
 MaxAuthTries 10
 AcceptEnv SHELLF_*
+Subsystem sftp internal-sftp
+AllowTcpForwarding yes
 LogLevel INFO
 EOF
 

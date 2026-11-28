@@ -1,0 +1,5 @@
+# 121 Tunnels run on a session's connection
+
+- **Context:** Spec F7: local, remote and dynamic SOCKS forwards, each with a name and a saved session, started with one click or automatically; hard rule 4 (only connections the user starts).
+- **Decision:** `SessionHandle::start_tunnel` runs a forward on the session's own SSH connection (it waits for the login and ends with the session); `TunnelHandle` reports Waiting / Running (port, open connections) / Failed / Stopped and stops on drop. Tunnels are saved in the vault (`VaultData::tunnels`) and listen on 127.0.0.1 by default. Starting a tunnel by hand opens its session in a tab if none is open; "start with the session" tunnels start whenever that session connects. Server-opened `forwarded-tcpip` channels are accepted only when address and port match a remote forward the user started; every other server-opened channel is still refused. The dynamic forward speaks SOCKS5 without login (CONNECT only).
+- **Why:** One connection per machine keeps logins and host key checks in one place and makes tunnel status follow the tab; a separate headless connection type can come later if the owner wants tunnels without a tab.

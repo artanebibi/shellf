@@ -15,22 +15,28 @@ use tokio::time::Instant;
 
 use crate::auth::{self, AuthContext};
 use crate::known_hosts::{HostKeyCheck, check_host_key, fingerprint_sha256};
+use crate::proxy::Proxy;
 use crate::session::{
-    CloseReason, Command, ConnectParams, Event, OutputSink, Prompt, PtySize, Shared, Status,
-    io_error_message, russh_error_message,
+    AuthPlan, CloseReason, Command, Conn, ConnHandle, ConnectParams, Event, OutputSink, Prompt,
+    PtySize, Shared, Status, Timeouts, io_error_message, russh_error_message,
 };
+use crate::tunnel::Forwards;
 
 /// The russh client handler: checks the host key and passes the banner on.
-struct Client {
+pub(crate) struct Client {
     label: String,
     host: String,
     port: u16,
     known_hosts: Vec<KnownHost>,
     events: mpsc::UnboundedSender<Event>,
     /// True while a prompt is open: the connect timeout is paused.
-    paused: watch::Sender<bool>,
+    paused: PauseFlag,
     /// Why the host key was refused, read by the task when the connect fails.
     refusal: Arc<Mutex<Option<CloseReason>>>,
+    /// The remote forwards the user asked for (the target only; jump hosts get `None`).
+    forwards: Option<Forwards>,
+    /// Why the connection ended, set when it does.
+    ended: watch::Sender<Option<CloseReason>>,
 }
 
 impl Client {
@@ -42,8 +48,9 @@ impl Client {
     }
 }
 
-/// Refuses a channel the server tried to open. shellf never asks for agent or X11 forwarding
-/// or remote port forwards, so a server has no reason to open any channel towards us.
+/// Refuses a channel the server tried to open. shellf never asks for agent or X11 forwarding,
+/// so a server has no reason to open any channel towards us except a `forwarded-tcpip`
+/// channel for a remote forward the user started (see [`Forwards`]).
 async fn refuse_channel(label: &str, kind: &str, reply: ChannelOpenHandle) {
     log::warn!("[{label}] refused a {kind} channel opened by the server");
     reply
@@ -113,15 +120,34 @@ impl client::Handler for Client {
 
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
-        _channel: Channel<Msg>,
-        _connected_address: &str,
-        _connected_port: u32,
+        channel: Channel<Msg>,
+        connected_address: &str,
+        connected_port: u32,
         _originator_address: &str,
         _originator_port: u32,
         reply: ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        refuse_channel(&self.label, "forwarded-tcpip", reply).await;
+        // Only for a forward the user asked for: same bind address and port.
+        let tunnel = self.forwards.as_ref().and_then(|forwards| {
+            forwards
+                .lock()
+                .ok()?
+                .get(&(connected_address.to_owned(), connected_port))
+                .cloned()
+        });
+        match tunnel {
+            Some(tunnel) => {
+                reply.accept().await;
+                if tunnel.send(channel).is_err() {
+                    log::info!(
+                        "[{}] a remote forward ended before its connection",
+                        self.label
+                    );
+                }
+            }
+            None => refuse_channel(&self.label, "forwarded-tcpip", reply).await,
+        }
         Ok(())
     }
 
@@ -144,6 +170,25 @@ impl client::Handler for Client {
     ) -> Result<(), Self::Error> {
         refuse_channel(&self.label, "agent", reply).await;
         Ok(())
+    }
+
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(_) => {
+                self.ended.send_replace(Some(CloseReason::Network(
+                    "The server closed the connection.".to_owned(),
+                )));
+                Ok(())
+            }
+            client::DisconnectReason::Error(e) => {
+                self.ended
+                    .send_replace(Some(CloseReason::Network(russh_error_message(&e))));
+                Err(e)
+            }
+        }
     }
 
     async fn auth_banner(
@@ -257,7 +302,7 @@ pub(crate) async fn run(
 ) {
     let label = params.label.clone();
     log::info!("[{label}] connecting");
-    let mut slot: Option<client::Handle<Client>> = None;
+    let mut slot: Vec<ConnHandle> = Vec::new();
     let reason = {
         let session = session(params, output, &events, commands, &shared, &mut slot);
         tokio::pin!(session);
@@ -266,8 +311,10 @@ pub(crate) async fn run(
             () = shared.close.notified() => CloseReason::ByUser,
         }
     };
-    if let Some(handle) = slot.take() {
-        // Say goodbye politely, but never hang on it.
+    // Tunnels and file transfers stop first.
+    shared.conn.send_replace(Conn::Ended);
+    // Say goodbye politely (the target first, then each jump host), but never hang on it.
+    while let Some(handle) = slot.pop() {
         let bye = handle.disconnect(Disconnect::ByApplication, "", "en");
         let _ = tokio::time::timeout(Duration::from_secs(2), bye).await;
     }
@@ -282,7 +329,7 @@ async fn session(
     events: &mpsc::UnboundedSender<Event>,
     commands: mpsc::UnboundedReceiver<Command>,
     shared: &Arc<Shared>,
-    slot: &mut Option<client::Handle<Client>>,
+    slot: &mut Vec<ConnHandle>,
 ) -> CloseReason {
     match session_inner(params, output, events, commands, shared, slot).await {
         Ok(reason) | Err(reason) => reason,
@@ -295,7 +342,7 @@ async fn session_inner(
     events: &mpsc::UnboundedSender<Event>,
     commands: mpsc::UnboundedReceiver<Command>,
     shared: &Arc<Shared>,
-    slot: &mut Option<client::Handle<Client>>,
+    slot: &mut Vec<ConnHandle>,
 ) -> Result<CloseReason, CloseReason> {
     let ConnectParams {
         label,
@@ -310,77 +357,79 @@ async fn session_inner(
         allow_legacy,
         compression,
         on_login,
+        jumps,
+        proxy,
     } = params;
 
-    let config = Arc::new(client::Config {
-        preferred: crate::algorithms::preferred(allow_legacy, compression),
-        keepalive_interval: timeouts.keepalive,
-        keepalive_max: 3,
-        nodelay: true,
-        ..Default::default()
-    });
     let (paused, paused_rx) = watch::channel(false);
-    let refusal = Arc::new(Mutex::new(None));
-    let handler = Client {
-        label: label.clone(),
-        host: host.clone(),
+    let paused = Arc::new(paused);
+    let target = HopTarget {
+        name: None,
+        host,
         port,
-        known_hosts,
-        events: events.clone(),
-        paused,
-        refusal: Arc::clone(&refusal),
-    };
-
-    // IPv6 literals may come with brackets; the resolver wants them without.
-    let connect_host = host
-        .trim()
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host.trim())
-        .to_owned();
-    let connect = async {
-        let addrs: Vec<_> = tokio::net::lookup_host((connect_host.as_str(), port))
-            .await
-            .map_err(|_| CloseReason::Network("The server name could not be found.".to_owned()))?
-            .collect();
-        if addrs.is_empty() {
-            return Err(CloseReason::Network(
-                "The server name could not be found.".to_owned(),
-            ));
-        }
-        let stream = tokio::net::TcpStream::connect(&addrs[..])
-            .await
-            .map_err(|e| CloseReason::Network(io_error_message(&e)))?;
-        if stream.set_nodelay(true).is_err() {
-            log::debug!("[{label}] could not turn off Nagle");
-        }
-        log::info!("[{label}] TCP connected, key exchange");
-        client::connect_stream(config, stream, handler)
-            .await
-            .map_err(|e| {
-                refusal
-                    .lock()
-                    .ok()
-                    .and_then(|mut r| r.take())
-                    .unwrap_or_else(|| CloseReason::Network(russh_error_message(&e)))
-            })
-    };
-    let handle = match with_pausable_timeout(connect, timeouts.connect, paused_rx).await {
-        None => return Err(CloseReason::Timeout),
-        Some(result) => result?,
-    };
-    let handle = slot.insert(handle);
-
-    let _ = events.send(Event::Status(Status::Authenticating));
-    log::info!("[{label}] authenticating");
-    let ctx = AuthContext {
-        events,
-        user: &user,
-        label: &label,
+        user,
+        auth: plan,
         allow_legacy,
-        limit: timeouts.connect,
     };
-    auth::authenticate(handle, plan, &ctx).await?;
+    let hops: Vec<HopTarget> = jumps
+        .into_iter()
+        .map(|hop| HopTarget {
+            name: Some(hop.name),
+            host: hop.host,
+            port: hop.port,
+            user: hop.user,
+            auth: hop.auth,
+            allow_legacy: hop.allow_legacy,
+        })
+        .chain(std::iter::once(target))
+        .collect();
+    let count = hops.len();
+    let mut ended_rx = watch::channel(None).1;
+    for (index, hop) in hops.into_iter().enumerate() {
+        let last = index + 1 == count;
+        let name = hop.name.clone();
+        if count > 1 {
+            let _ = events.send(Event::Hop(name.clone()));
+            if last {
+                log::info!(
+                    "[{label}] reaching the target through {} jump host(s)",
+                    count - 1
+                );
+            } else {
+                log::info!("[{label}] jump host {} of {}", index + 1, count - 1);
+            }
+        }
+        let hop_ctx = HopContext {
+            label: &label,
+            events,
+            known_hosts: &known_hosts,
+            paused: &paused,
+            paused_rx: &paused_rx,
+            timeouts,
+            compression: compression && last,
+            forwards: last.then(|| Arc::clone(&shared.forwards)),
+            proxy: if index == 0 { proxy.as_ref() } else { None },
+        };
+        let previous = slot.last().cloned();
+        let (handle, ended) = connect_hop(&hop_ctx, hop, previous.as_deref())
+            .await
+            .map_err(|reason| match name {
+                Some(name) => CloseReason::Jump {
+                    name,
+                    reason: Box::new(reason),
+                },
+                None => reason,
+            })?;
+        slot.push(Arc::new(handle));
+        ended_rx = ended;
+    }
+    let handle = Arc::clone(
+        slot.last()
+            .ok_or_else(|| CloseReason::Other(String::new()))?,
+    );
+    shared.conn.send_replace(Conn::Up(Arc::clone(&handle)));
+    let handle = &*handle;
+    let mut ended = ended_rx;
 
     let env = valid_env(&on_login.env);
     if !on_login.env.is_empty() {
@@ -416,7 +465,7 @@ async fn session_inner(
         ));
         let result = pump(
             &label,
-            handle,
+            (handle, &mut ended),
             &mut read,
             events,
             &*output,
@@ -440,10 +489,200 @@ async fn session_inner(
             (_, reason) => reason,
         };
         if result.session_ended {
-            *slot = None;
+            slot.pop();
         }
         return Ok(reason);
     }
+}
+
+/// One hop on the way: a jump host (with its saved session's name) or the target.
+struct HopTarget {
+    name: Option<String>,
+    host: String,
+    port: u16,
+    user: String,
+    auth: AuthPlan,
+    allow_legacy: bool,
+}
+
+/// What every hop shares.
+struct HopContext<'a> {
+    label: &'a str,
+    events: &'a mpsc::UnboundedSender<Event>,
+    known_hosts: &'a [KnownHost],
+    paused: &'a Arc<watch::Sender<bool>>,
+    paused_rx: &'a watch::Receiver<bool>,
+    timeouts: Timeouts,
+    compression: bool,
+    forwards: Option<Forwards>,
+    /// The proxy, for the first hop only.
+    proxy: Option<&'a Proxy>,
+}
+
+/// The paused flag of the connect timeout, shared by the handlers of all hops.
+struct PauseFlag(Arc<watch::Sender<bool>>);
+
+impl PauseFlag {
+    fn send(&self, value: bool) -> Result<(), watch::error::SendError<bool>> {
+        self.0.send(value)
+    }
+}
+
+/// Connects to one hop (directly, through the proxy, or through a `direct-tcpip` channel
+/// of the hop before), checks its host key and logs in.
+async fn connect_hop(
+    ctx: &HopContext<'_>,
+    hop: HopTarget,
+    previous: Option<&client::Handle<Client>>,
+) -> Result<(client::Handle<Client>, watch::Receiver<Option<CloseReason>>), CloseReason> {
+    let label = ctx.label;
+    let (ended, ended_rx) = watch::channel(None);
+    let config = Arc::new(client::Config {
+        preferred: crate::algorithms::preferred(hop.allow_legacy, ctx.compression),
+        keepalive_interval: ctx.timeouts.keepalive,
+        keepalive_max: 3,
+        nodelay: true,
+        ..Default::default()
+    });
+    let refusal = Arc::new(Mutex::new(None));
+    let handler = Client {
+        label: label.to_owned(),
+        host: hop.host.clone(),
+        port: hop.port,
+        known_hosts: ctx.known_hosts.to_vec(),
+        events: ctx.events.clone(),
+        paused: PauseFlag(Arc::clone(ctx.paused)),
+        refusal: Arc::clone(&refusal),
+        forwards: ctx.forwards.clone(),
+        ended,
+    };
+    let host = bare_host(&hop.host);
+    let refused = |e: &russh::Error| {
+        refusal
+            .lock()
+            .ok()
+            .and_then(|mut r| r.take())
+            .unwrap_or_else(|| CloseReason::Network(russh_error_message(e)))
+    };
+    let connect = async {
+        match previous {
+            Some(previous) => {
+                let channel = previous
+                    .channel_open_direct_tcpip(host.clone(), u32::from(hop.port), "127.0.0.1", 0)
+                    .await
+                    .map_err(|_| {
+                        CloseReason::Network(
+                            "The jump host could not open a connection to the next server."
+                                .to_owned(),
+                        )
+                    })?;
+                log::info!("[{label}] channel through the jump host open, key exchange");
+                client::connect_stream(config, channel.into_stream(), handler)
+                    .await
+                    .map_err(|e| refused(&e))
+            }
+            None => {
+                let stream = match ctx.proxy {
+                    Some(proxy) => {
+                        let mut stream = tcp_connect(label, &bare_host(&proxy.host), proxy.port)
+                            .await
+                            .map_err(|reason| match reason {
+                                CloseReason::Network(text) => CloseReason::Proxy(text),
+                                other => other,
+                            })?;
+                        crate::proxy::handshake(&mut stream, proxy, &host, hop.port)
+                            .await
+                            .map_err(|e| CloseReason::Proxy(e.0))?;
+                        log::info!("[{label}] proxy connected");
+                        stream
+                    }
+                    None => tcp_connect(label, &host, hop.port).await?,
+                };
+                log::info!("[{label}] TCP connected, key exchange");
+                client::connect_stream(config, stream, handler)
+                    .await
+                    .map_err(|e| refused(&e))
+            }
+        }
+    };
+    let mut handle =
+        match with_pausable_timeout(connect, ctx.timeouts.connect, ctx.paused_rx.clone()).await {
+            None => return Err(CloseReason::Timeout),
+            Some(result) => result?,
+        };
+    let _ = ctx.events.send(Event::Status(Status::Authenticating));
+    log::info!("[{label}] authenticating");
+    let auth_ctx = AuthContext {
+        events: ctx.events,
+        user: &hop.user,
+        label,
+        allow_legacy: hop.allow_legacy,
+        limit: ctx.timeouts.connect,
+    };
+    auth::authenticate(&mut handle, hop.auth, &auth_ctx).await?;
+    Ok((handle, ended_rx))
+}
+
+/// Resolves once the connection has ended: when the handler saw the end, or (should russh
+/// end without telling it) when the handle reports it closed.
+async fn connection_end(
+    handle: &client::Handle<Client>,
+    ended: &mut watch::Receiver<Option<CloseReason>>,
+) -> CloseReason {
+    let mut check = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        if let Some(reason) = ended.borrow_and_update().clone() {
+            return reason;
+        }
+        if handle.is_closed() {
+            // Give the handler a moment to say why.
+            let _ = tokio::time::timeout(Duration::from_millis(200), ended.changed()).await;
+            return ended.borrow().clone().unwrap_or_else(|| {
+                CloseReason::Network("The server closed the connection.".to_owned())
+            });
+        }
+        tokio::select! {
+            changed = ended.changed() => {
+                if changed.is_err() {
+                    check.tick().await;
+                }
+            }
+            _ = check.tick() => {}
+        }
+    }
+}
+
+/// IPv6 literals may come with brackets; the resolver and `direct-tcpip` want them without.
+fn bare_host(host: &str) -> String {
+    let host = host.trim();
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_owned()
+}
+
+/// Name lookup and TCP connect, with plain errors.
+async fn tcp_connect(
+    label: &str,
+    host: &str,
+    port: u16,
+) -> Result<tokio::net::TcpStream, CloseReason> {
+    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| CloseReason::Network("The server name could not be found.".to_owned()))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(CloseReason::Network(
+            "The server name could not be found.".to_owned(),
+        ));
+    }
+    let stream = tokio::net::TcpStream::connect(&addrs[..])
+        .await
+        .map_err(|e| CloseReason::Network(io_error_message(&e)))?;
+    if stream.set_nodelay(true).is_err() {
+        log::debug!("[{label}] could not turn off Nagle");
+    }
+    Ok(stream)
 }
 
 /// The server stopped answering after the login, before the shell ran.
@@ -567,7 +806,10 @@ struct PumpResult {
 /// Reads the channel until it closes.
 async fn pump(
     label: &str,
-    handle: &mut client::Handle<Client>,
+    (handle, ended): (
+        &client::Handle<Client>,
+        &mut watch::Receiver<Option<CloseReason>>,
+    ),
     read: &mut russh::ChannelReadHalf,
     events: &mpsc::UnboundedSender<Event>,
     output: &dyn OutputSink,
@@ -626,15 +868,8 @@ async fn pump(
                     if exited {
                         return result(CloseReason::Exited, false, exit_status);
                     }
-                    return match tokio::time::timeout(Duration::from_secs(2), &mut *handle).await {
-                        Ok(Ok(())) => result(
-                            CloseReason::Network("The server closed the connection.".to_owned()),
-                            true,
-                            exit_status,
-                        ),
-                        Ok(Err(e)) => {
-                            result(CloseReason::Network(russh_error_message(&e)), true, exit_status)
-                        }
+                    return match tokio::time::timeout(Duration::from_secs(2), connection_end(handle, ended)).await {
+                        Ok(reason) => result(reason, true, exit_status),
                         Err(_) => result(CloseReason::Exited, false, exit_status),
                     };
                 }
@@ -642,12 +877,8 @@ async fn pump(
             () = &mut replies_due, if pending_replies > 0 => {
                 return result(stalled(label), false, exit_status);
             }
-            ended = &mut *handle => {
-                let reason = match ended {
-                    _ if exited => CloseReason::Exited,
-                    Ok(()) => CloseReason::Network("The server closed the connection.".to_owned()),
-                    Err(e) => CloseReason::Network(russh_error_message(&e)),
-                };
+            reason = connection_end(handle, ended) => {
+                let reason = if exited { CloseReason::Exited } else { reason };
                 return result(reason, true, exit_status);
             }
         }
@@ -691,14 +922,23 @@ mod tests {
 
         let (events, _events_rx) = mpsc::unbounded_channel();
         let (paused, _paused_rx) = watch::channel(false);
+        // One remote forward the user asked for: 127.0.0.1:9000.
+        let forwards: Forwards = Arc::default();
+        let (tunnel, mut tunnel_rx) = mpsc::unbounded_channel();
+        forwards
+            .lock()
+            .expect("lock")
+            .insert(("127.0.0.1".to_owned(), 9000), tunnel);
         let client = Client {
             label: "test".into(),
             host: "test.invalid".into(),
             port: 22,
             known_hosts: vec![known],
             events,
-            paused,
+            paused: PauseFlag(Arc::new(paused)),
             refusal: Arc::new(Mutex::new(None)),
+            forwards: Some(Arc::clone(&forwards)),
+            ended: watch::channel(None).0,
         };
         let config = Arc::new(client::Config {
             preferred: crate::algorithms::preferred(false, false),
@@ -741,6 +981,20 @@ mod tests {
         assert!(refused(
             server.channel_open_direct_streamlocal("/tmp/x.sock").await
         ));
+        // Another address with the requested port is refused too.
+        assert!(refused(
+            server
+                .channel_open_forwarded_tcpip("0.0.0.0", 9000, "127.0.0.1", 50000)
+                .await
+        ));
+        // Only the requested forward is accepted, and its channel reaches the tunnel.
+        assert!(
+            server
+                .channel_open_forwarded_tcpip("127.0.0.1", 9000, "127.0.0.1", 50000)
+                .await
+                .is_ok()
+        );
+        assert!(tunnel_rx.recv().await.is_some());
         // Refusing a channel does not end the connection.
         assert!(!handle.is_closed());
     }
@@ -849,6 +1103,8 @@ mod tests {
             allow_legacy: false,
             compression: false,
             on_login: crate::LoginActions::default(),
+            jumps: Vec::new(),
+            proxy: None,
         }
     }
 

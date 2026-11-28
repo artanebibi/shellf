@@ -123,6 +123,8 @@ fn params(s: &Server, auth: AuthPlan) -> ConnectParams {
         allow_legacy: false,
         compression: false,
         on_login: shellf_ssh::LoginActions::default(),
+        jumps: Vec::new(),
+        proxy: None,
     }
 }
 
@@ -253,6 +255,7 @@ fn run(params: ConnectParams, answers: Answers, script: Vec<Step>, keep: bool) -
                             }
                         },
                         Event::Banner(_) => log.push("banner".into()),
+                        Event::Hop(name) => log.push(format!("hop:{}", name.unwrap_or_default())),
                         Event::NewHostKey(k) => {
                             log.push("new-host-key".into());
                             new_host_keys.push(k);
@@ -706,6 +709,8 @@ fn close_while_connecting() {
         allow_legacy: false,
         compression: false,
         on_login: shellf_ssh::LoginActions::default(),
+        jumps: Vec::new(),
+        proxy: None,
     };
     let (handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));
     handle.close();
@@ -747,6 +752,8 @@ fn connect_timeout_against_a_non_routable_address() {
         allow_legacy: false,
         compression: false,
         on_login: shellf_ssh::LoginActions::default(),
+        jumps: Vec::new(),
+        proxy: None,
     };
     let started = Instant::now();
     let (_handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));
@@ -798,6 +805,8 @@ fn connect_timeout_covers_the_key_exchange() {
         allow_legacy: false,
         compression: false,
         on_login: shellf_ssh::LoginActions::default(),
+        jumps: Vec::new(),
+        proxy: None,
     };
     let started = Instant::now();
     let (handle, mut rx) = start(rt.handle(), p, Arc::new(Sink::default()));
