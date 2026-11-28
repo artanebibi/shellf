@@ -64,10 +64,6 @@ pub struct Services {
     /// Notified when the vault's contents change (see [`VaultChanged`]).
     pub vault_changed: Entity<VaultChanged>,
     /// Built-in and user themes (spec F11). No machine data, so it survives locks.
-    #[expect(
-        dead_code,
-        reason = "contract for the M2 theme worker, who removes this"
-    )]
     pub themes: RefCell<shellf_themes::ThemeRegistry>,
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
@@ -118,6 +114,8 @@ impl Services {
             pending_known_hosts: RefCell::new(Vec::new()),
         });
         services.clone().start_pump(ui_rx, cx);
+        crate::ui::theme::set(&services.window_theme());
+        services.load_user_themes(cx);
         Ok(services)
     }
 
@@ -160,13 +158,10 @@ impl Services {
         self.sessions_changed.update(cx, |_, cx| cx.notify());
     }
 
-    /// Terminal options from the settings.
+    /// Terminal options from the settings, for a tab with no look of its own (see
+    /// `appearance.rs` for themes).
     pub fn term_config(&self) -> shellf_term::TermConfig {
-        let settings = self.settings.borrow();
-        shellf_term::TermConfig {
-            scrollback_lines: settings.terminal.scrollback_lines() as usize,
-            palette: shellf_term::Palette::campbell(),
-        }
+        self.term_config_for(None)
     }
 
     /// Tells the views that the vault's contents changed (or it locked or unlocked).
@@ -288,7 +283,8 @@ impl Services {
 
     /// Opens a tab and connects (quick connect or the connect form).
     pub fn connect(self: &Rc<Self>, target: Target, cx: &mut App) {
-        let id = self.sessions.borrow_mut().open(target, self.term_config());
+        let config = self.term_config_for(Some(&target.look));
+        let id = self.sessions.borrow_mut().open(target, config);
         self.notify_sessions(cx);
         self.start_session(id, cx);
     }

@@ -17,5 +17,7 @@ pub mod stress;
 pub mod tabs;
 pub mod term_geometry;
 pub mod text_buffer;
+pub mod theme_editor;
+pub mod theme_picker;
 pub mod time;
 pub mod window;

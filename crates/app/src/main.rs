@@ -9,6 +9,8 @@ mod actions;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod appearance;
+#[cfg(windows)]
 mod logger;
 #[cfg(windows)]
 mod services;

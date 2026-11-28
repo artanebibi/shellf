@@ -65,10 +65,6 @@ pub struct Target {
     /// The tab's look, already resolved through the folders
     /// ([`shellf_core::VaultData::resolved_look`]). Default for quick connect. Filled by the
     /// sidebar when it opens a saved session; read by the terminal view and the tab bar.
-    #[expect(
-        dead_code,
-        reason = "contract for the M2 theme worker, who removes this"
-    )]
     pub look: shellf_core::Look,
 }
 
@@ -578,13 +574,6 @@ impl SessionManager {
         session.terminal.resize(size);
         if let Some(handle) = &session.handle {
             handle.resize(pty_size(size));
-        }
-    }
-
-    /// Applies new terminal options to every open terminal.
-    pub fn set_config(&self, config: &TermConfig) {
-        for session in &self.sessions {
-            session.terminal.set_config(config.clone());
         }
     }
 

@@ -20,9 +20,11 @@ use super::settings::{SettingsEvent, SettingsView};
 use super::terminal_view::TerminalView;
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
+use super::theme_picker::{ThemePicker, ThemePickerClosed, has_theme_files};
 use super::widgets::{ButtonKind, button, disabled_field, error_text, tooltip};
 use crate::actions::{
-    CloseTab, FocusQuickConnect, NewSession, NextTab, PrevTab, ToggleFilePanel, ToggleSidebar,
+    CloseTab, FocusQuickConnect, NewSession, NextTab, OpenThemePicker, PrevTab, ToggleFilePanel,
+    ToggleSidebar,
 };
 use crate::logic::connect_form::sentence;
 use crate::logic::format::auto_lock_status;
@@ -51,6 +53,9 @@ pub struct WorkspaceView {
     prompt: Option<Entity<PromptView>>,
     _subscriptions: Vec<Subscription>,
     _overlay_subscription: Option<Subscription>,
+    /// The theme picker (Ctrl+Shift+T), floating over the top right while open.
+    theme_picker: Option<Entity<ThemePicker>>,
+    _theme_picker_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<LockRequested> for WorkspaceView {}
@@ -115,6 +120,8 @@ impl WorkspaceView {
             prompt: None,
             _subscriptions: subscriptions,
             _overlay_subscription: None,
+            theme_picker: None,
+            _theme_picker_subscription: None,
         };
         if from_backup {
             this.notice = Some(
@@ -203,6 +210,11 @@ impl WorkspaceView {
         }
         self.quick_connect.update(cx, |f, cx| f.clear(cx));
         self._overlay_subscription = None;
+        if self.theme_picker.take().is_some() {
+            // Undo a preview that was never applied.
+            self.services.apply_appearance(cx);
+        }
+        self._theme_picker_subscription = None;
     }
 
     fn open_settings(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +230,10 @@ impl WorkspaceView {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Close => this.close_settings(window, cx),
                 SettingsEvent::Changed => cx.notify(),
+                SettingsEvent::OpenThemePicker => {
+                    this.close_settings(window, cx);
+                    this.open_theme_picker(window, cx);
+                }
             },
         ));
         settings.read(cx).focus(window);
@@ -496,6 +512,12 @@ impl WorkspaceView {
             let subtitle = session.remote_title.clone();
             let bell = session.bell;
             let asks = session.has_dialog();
+            // Spec F11: a coloured top border for tabs whose session or folder sets one.
+            let tab_color = session
+                .target
+                .as_ref()
+                .and_then(|t| t.look.tab_color)
+                .map(theme::rgba);
             // The × appears in the tab's top-right corner while the pointer is over the tab
             // (owner request, 28 Nov 2026). Same as Ctrl+Shift+W: closes the session.
             let group = SharedString::from(format!("tab-{id}"));
@@ -548,6 +570,7 @@ impl WorkspaceView {
                                 .hover(|s| s.bg(theme::button()))
                         }
                     })
+                    .when_some(tab_color, |t, c| t.border_t_2().border_color(c))
                     .child(div().size(px(8.)).rounded(px(4.)).bg(dot))
                     // A per-frame copy for drawing: `user@host` is machine data.
                     .child(SharedString::from(session.title.clone()))
@@ -604,6 +627,13 @@ impl WorkspaceView {
             .min_h(px(0.))
             .overflow_hidden()
             .bg(theme::bg());
+        // The active tab's colour also frames the terminal (spec F11 "coloured tab border").
+        let tab_color = sessions
+            .active()
+            .and_then(|s| s.target.as_ref())
+            .and_then(|t| t.look.tab_color)
+            .map(theme::rgba);
+        let area = area.when_some(tab_color, |d, c| d.border_2().border_color(c));
         let Some(session) = sessions.active() else {
             return area.items_center().justify_center().child(
                 div()
@@ -811,6 +841,8 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::focus_quick_connect))
             .on_action(cx.listener(Self::new_session))
+            .on_action(cx.listener(Self::theme_picker_action))
+            .on_drop(cx.listener(Self::drop_files))
             .bg(theme::bg())
             .text_color(theme::text())
             .child(self.render_toolbar(cx))
@@ -846,5 +878,71 @@ impl Render for WorkspaceView {
             .when_some(self.settings.clone(), |d, settings| {
                 d.child(overlay("settings-overlay", settings.into_any_element()))
             })
+            .when_some(self.theme_picker.clone(), |d, picker| {
+                // No scrim: the live preview must stay visible.
+                d.child(div().absolute().top(px(48.)).right(px(16.)).child(picker))
+            })
+    }
+}
+
+// ----- Theme picker (spec F11) -----
+
+impl WorkspaceView {
+    fn theme_picker_action(
+        &mut self,
+        _: &OpenThemePicker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.theme_picker {
+            // A second Ctrl+Shift+T closes it like Esc.
+            Some(_) => self.close_theme_picker(true, window, cx),
+            None => self.open_theme_picker(window, cx),
+        }
+    }
+
+    fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.theme_picker {
+            picker.read(cx).focus(window);
+            return;
+        }
+        let services = self.services.clone();
+        let picker = cx.new(|cx| ThemePicker::new(services, cx));
+        self._theme_picker_subscription = Some(cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, _: &ThemePickerClosed, window, cx| this.close_theme_picker(false, window, cx),
+        ));
+        picker.read(cx).focus(window);
+        self.theme_picker = Some(picker);
+        cx.notify();
+    }
+
+    /// `revert`: undo the preview (the picker already did when it closed itself).
+    fn close_theme_picker(&mut self, revert: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_picker = None;
+        self._theme_picker_subscription = None;
+        if revert {
+            self.services.apply_appearance(cx);
+        }
+        self.initial_focus(window, cx);
+        cx.notify();
+    }
+
+    /// Theme files dropped on the window are imported in the theme picker.
+    fn drop_files(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !has_theme_files(paths.paths()) {
+            return;
+        }
+        self.open_theme_picker(window, cx);
+        let paths = paths.paths().to_vec();
+        if let Some(picker) = &self.theme_picker {
+            picker.update(cx, |p, cx| p.import(paths, cx));
+        }
     }
 }

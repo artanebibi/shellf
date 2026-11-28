@@ -17,6 +17,8 @@ pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub enum ImportError {
     #[error("This file is too large to be a theme (over 2 MB).")]
     TooLarge,
+    #[error("shellf could not open this file.")]
+    Unreadable,
     #[error("This file is not a text file, so it cannot be a theme.")]
     NotText,
     #[error(
