@@ -1,0 +1,22 @@
+[package]
+name = "shellf-sftp"
+description = "shellf SFTP file panel logic: listing, file operations, transfer queue, follow-folder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+shellf-ssh.workspace = true
+log.workspace = true
+russh-sftp.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+shellf-core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
