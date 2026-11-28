@@ -32,6 +32,18 @@ Owner wishes (28 Nov 2026), part of M2:
 - [ ] A saved session can keep its login (password or key passphrase), only inside the encrypted
   vault; opening it logs in straight away with no prompt (decisions 062, 063).
 
+### Reviews in M2
+
+- **Combined milestone and security review** (fresh agent, 28 Nov 2026): no Critical or High
+  findings; no hard-rule breaks. Medium: an edit racing a master password change could save the
+  vault with the old password (M1), auto-reconnect could retry failed logins and get an IP
+  banned (M2, M3), a reconnected tab kept its old colours (M4), editing a session dropped fields
+  the form does not show (M5). These and Low items 6–14 go to a fix worker; item 15 (display
+  copies of host and user names are not zeroized; memory only, not disk) is accepted.
+
+Known gaps after M2 (not bugs): the key passphrase prompt has no "Save in the vault" box (the
+session form can save it); zoom changes only the global font size (P-009).
+
 ## Previous milestone: M1 First SSH session (waiting for the owner's Windows test)
 
 **Started 27 Nov 2026; built, reviewed and fixed 28 Nov 2026.** Everything checkable on the
@@ -122,6 +134,7 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |
 | P-007 | OSC 8 hyperlinks: show the real link target on hover before Ctrl+click opens it | `crates/app/src/ui/terminal_view.rs` | M3 (decision 061) |
+| P-009 | Ctrl+= / Ctrl+- change only the global font size; a tab with its own font size (session Look) does not zoom | `crates/app/src/ui/terminal_view.rs`, `appearance.rs` | M3 |
 | P-004 | If Modern Standby laptops send no suspend event, also lock when the console display turns off (`GUID_CONSOLE_DISPLAY_STATE`); decide after the owner's sleep test | `crates/win/src/events.rs` | M1 |
 
 ## Measurements
