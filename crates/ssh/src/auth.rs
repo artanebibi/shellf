@@ -2,8 +2,10 @@
 //! tested) and runs them against the server.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use russh::client::{self, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::AgentIdentity;
@@ -208,6 +210,27 @@ pub(crate) struct AuthContext<'a> {
     pub user: &'a str,
     pub label: &'a str,
     pub allow_legacy: bool,
+    /// The longest one wait for the server may take (the connect timeout, decision 065). Only server
+    /// round trips are timed, never the time the user spends on a prompt.
+    pub limit: Duration,
+}
+
+impl AuthContext<'_> {
+    /// Waits for one server round trip, at most [`AuthContext::limit`].
+    async fn server<T>(
+        &self,
+        round_trip: impl Future<Output = Result<T, russh::Error>>,
+    ) -> Result<T, CloseReason> {
+        match tokio::time::timeout(self.limit, round_trip).await {
+            Ok(result) => result.map_err(|e| network(&e)),
+            Err(_) => Err(self.stalled()),
+        }
+    }
+
+    fn stalled(&self) -> CloseReason {
+        log::warn!("[{}] the server stopped answering during login", self.label);
+        CloseReason::LoginTimeout
+    }
 }
 
 /// Asks the user and waits; `None` when the reply was dropped or the app is gone.
@@ -234,12 +257,11 @@ pub(crate) async fn authenticate<H: client::Handler>(
     plan: AuthPlan,
     ctx: &AuthContext<'_>,
 ) -> Result<(), CloseReason> {
-    let mut remaining = match handle.authenticate_none(ctx.user).await {
-        Ok(client::AuthResult::Success) => return Ok(()),
-        Ok(client::AuthResult::Failure {
+    let mut remaining = match ctx.server(handle.authenticate_none(ctx.user)).await? {
+        client::AuthResult::Success => return Ok(()),
+        client::AuthResult::Failure {
             remaining_methods, ..
-        }) => remaining_methods,
-        Err(e) => return Err(network(&e)),
+        } => remaining_methods,
     };
     let default_keys = match plan {
         AuthPlan::Auto => user_ssh_dir()
@@ -412,10 +434,13 @@ async fn agent_step<H: client::Handler>(
             None
         };
         tried.add("SSH agent keys");
-        match handle
-            .authenticate_publickey_with(ctx.user, key, hash, &mut agent)
-            .await
-        {
+        let signed = tokio::time::timeout(
+            ctx.limit,
+            handle.authenticate_publickey_with(ctx.user, key, hash, &mut agent),
+        )
+        .await
+        .map_err(|_| ctx.stalled())?;
+        match signed {
             Ok(result) => match failed(result) {
                 StepResult::Failed {
                     partial_success: false,
@@ -547,10 +572,10 @@ async fn key_text_step<H: client::Handler>(
     };
     tried.add(what);
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-    match handle.authenticate_publickey(ctx.user, key).await {
-        Ok(result) => Ok(failed(result)),
-        Err(e) => Err(network(&e)),
-    }
+    let result = ctx
+        .server(handle.authenticate_publickey(ctx.user, key))
+        .await?;
+    Ok(failed(result))
 }
 
 async fn password_step<H: client::Handler>(
@@ -574,10 +599,9 @@ async fn password_step<H: client::Handler>(
         };
         tried.add("password");
         // russh takes its own copy of the password; ours is wiped when `password` drops.
-        let result = handle
-            .authenticate_password(ctx.user, password.expose().clone())
-            .await
-            .map_err(|e| network(&e))?;
+        let result = ctx
+            .server(handle.authenticate_password(ctx.user, password.expose().clone()))
+            .await?;
         drop(password);
         match failed(result) {
             StepResult::Failed {
@@ -607,10 +631,9 @@ async fn kbd_step<H: client::Handler>(
     let mut last = StepResult::NotAttempted;
     for _round in 0..MAX_TRIES {
         tried.add("keyboard-interactive");
-        let mut response = handle
-            .authenticate_keyboard_interactive_start(ctx.user, None::<String>)
-            .await
-            .map_err(|e| network(&e))?;
+        let mut response = ctx
+            .server(handle.authenticate_keyboard_interactive_start(ctx.user, None::<String>))
+            .await?;
         loop {
             match response {
                 KeyboardInteractiveAuthResponse::Success => return Ok(StepResult::Success),
@@ -657,10 +680,9 @@ async fn kbd_step<H: client::Handler>(
                         // russh takes its own copies; ours are wiped when `replies` drops.
                         replies.iter().map(|r| r.expose().clone()).collect()
                     };
-                    response = handle
-                        .authenticate_keyboard_interactive_respond(answers)
-                        .await
-                        .map_err(|e| network(&e))?;
+                    response = ctx
+                        .server(handle.authenticate_keyboard_interactive_respond(answers))
+                        .await?;
                 }
             }
         }

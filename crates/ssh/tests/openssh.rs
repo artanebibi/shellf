@@ -132,6 +132,9 @@ enum Step {
     WaitFor(String),
     Resize(PtySize),
     Close,
+    /// Wait until `Status(Connected)` has arrived this many times (a login shell after the
+    /// "On login" command sends it again).
+    WaitConnected(usize),
 }
 
 fn send(s: &str) -> Step {
@@ -276,6 +279,12 @@ fn run(params: ConnectParams, answers: Answers, script: Vec<Step>, keep: bool) -
                     match step {
                         Step::WaitFor(text) if !sink.text().contains(text.as_str()) => break,
                         Step::WaitFor(_) => {}
+                        Step::WaitConnected(n)
+                            if log.iter().filter(|l| *l == "status:Connected").count() < *n =>
+                        {
+                            break;
+                        }
+                        Step::WaitConnected(_) => {}
                         Step::Send(text) => handle.send(text.clone().into_bytes()),
                         Step::Resize(size) => handle.resize(*size),
                         Step::Close => handle.close(),
@@ -833,6 +842,117 @@ fn throughput_100_mb() {
         bytes as f64 / 1e6 / secs
     );
     assert!(secs < 60.0, "{secs} s");
+}
+
+// Connection compression and the "On login" actions (spec F2).
+
+#[test]
+fn compression_on_and_off_both_work() {
+    let Some(s) = server("compression_on_and_off_both_work") else {
+        return;
+    };
+    for compression in [true, false] {
+        let mut p = params(&s, AuthPlan::Key(KeySource::File(s.key.clone())));
+        p.compression = compression;
+        let out = run(
+            p,
+            Answers::none(),
+            vec![
+                send("stty -echo; head -c 2000000 /dev/zero | tr '\\0' a; echo; echo Z_$((6*7))\n"),
+                Step::WaitFor("Z_42".into()),
+                send("exit\n"),
+            ],
+            true,
+        );
+        assert_logged_in(&out);
+        let text = out.sink.text();
+        let a_count = text.bytes().filter(|b| *b == b'a').count();
+        assert!(a_count >= 2_000_000, "compression={compression}: {a_count}");
+    }
+}
+
+#[test]
+fn environment_variables_reach_the_shell() {
+    let Some(s) = server("environment_variables_reach_the_shell") else {
+        return;
+    };
+    let mut p = params(&s, AuthPlan::Key(KeySource::File(s.key.clone())));
+    p.on_login.env = vec![
+        ("SHELLF_GREETING".into(), "hello world".into()),
+        // Not in the server's AcceptEnv: ignored by the server, not an error.
+        ("OTHER_VAR".into(), "x".into()),
+        // Invalid: never sent.
+        ("BAD-NAME".into(), "x".into()),
+        ("SHELLF_NUL".into(), "a\0b".into()),
+    ];
+    let out = run(
+        p,
+        Answers::none(),
+        vec![
+            send("echo \"[$SHELLF_GREETING|${OTHER_VAR-unset}|${SHELLF_NUL-unset}]\"\n"),
+            Step::WaitFor("]\r\n".into()),
+            send("exit\n"),
+        ],
+        true,
+    );
+    assert_logged_in(&out);
+    let text = out.sink.text();
+    assert!(text.contains("[hello world|unset|unset]"), "{text}");
+}
+
+#[test]
+fn login_command_runs_and_its_exit_status_closes_the_session() {
+    let Some(s) = server("login_command_runs_and_its_exit_status_closes_the_session") else {
+        return;
+    };
+    let mut p = params(&s, AuthPlan::Key(KeySource::File(s.key.clone())));
+    p.on_login.env = vec![("SHELLF_WHO".into(), "cmd".into())];
+    p.on_login.command = Some("echo \"RAN_$SHELLF_WHO $(tty)\"; exit 3".into());
+    let out = run(p, Answers::none(), Vec::new(), true);
+    assert_eq!(
+        out.closed,
+        CloseReason::CommandExited(Some(3)),
+        "{:?}",
+        out.log
+    );
+    assert_eq!(
+        out.closed.to_string(),
+        "The login command ended with exit status 3."
+    );
+    assert_eq!(out.exit_status, Some(3));
+    let text = out.sink.text();
+    // The command ran with the variable and a PTY.
+    assert!(text.contains("RAN_cmd /dev/pts/"), "{text}");
+}
+
+#[test]
+fn login_command_with_stay_open_continues_in_a_shell() {
+    let Some(s) = server("login_command_with_stay_open_continues_in_a_shell") else {
+        return;
+    };
+    let mut p = params(&s, AuthPlan::Key(KeySource::File(s.key.clone())));
+    p.on_login.command = Some("echo CMD_$((1+1)); exit 5".into());
+    p.on_login.stay_open = true;
+    let out = run(
+        p,
+        Answers::none(),
+        vec![
+            Step::WaitFor("CMD_2".into()),
+            Step::WaitConnected(2),
+            send("echo SHELL_$((40+2))\n"),
+            Step::WaitFor("SHELL_42".into()),
+            send("exit 4\n"),
+        ],
+        true,
+    );
+    assert_eq!(out.closed, CloseReason::Exited, "{:?}", out.log);
+    let exits: Vec<&str> = out
+        .log
+        .iter()
+        .filter(|l| l.starts_with("exit:"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(exits, ["exit:5", "exit:4"], "{:?}", out.log);
 }
 
 // Agent and auto: run in a child process with their own environment.

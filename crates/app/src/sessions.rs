@@ -772,6 +772,8 @@ fn close_kind(reason: &shellf_ssh::CloseReason) -> &'static str {
         R::HostKeyRejected => "host key not trusted",
         R::HostKeyChanged => "host key changed",
         R::Timeout => "timeout",
+        R::LoginTimeout => "server stopped answering during login",
+        R::CommandExited(_) => "login command ended",
         R::Network(_) => "network error",
         R::Other(_) => "other",
     }

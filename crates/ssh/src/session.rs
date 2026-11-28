@@ -205,6 +205,13 @@ pub enum CloseReason {
     HostKeyChanged,
     #[error("The server could not be reached in time.")]
     Timeout,
+    /// A server round trip during login took longer than the connect timeout.
+    #[error("The server stopped answering during login.")]
+    LoginTimeout,
+    /// The "On login" command ended (without "stay open"): its exit status, or `None` when
+    /// the server sent none (for example, the command was killed by a signal).
+    #[error("{}", command_exited_message(*.0))]
+    CommandExited(Option<u32>),
     #[error("The connection was lost: {0}")]
     Network(String),
     #[error("{0}")]
@@ -427,9 +434,38 @@ pub(crate) fn io_error_message(error: &std::io::Error) -> String {
     .to_owned()
 }
 
+/// The tab text for [`CloseReason::CommandExited`].
+fn command_exited_message(status: Option<u32>) -> String {
+    match status {
+        Some(0) => "The login command finished (exit status 0).".to_owned(),
+        Some(code) => format!("The login command ended with exit status {code}."),
+        None => "The login command ended without an exit status.".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_and_login_close_reasons_read_plainly() {
+        assert_eq!(
+            CloseReason::CommandExited(Some(0)).to_string(),
+            "The login command finished (exit status 0)."
+        );
+        assert_eq!(
+            CloseReason::CommandExited(Some(3)).to_string(),
+            "The login command ended with exit status 3."
+        );
+        assert_eq!(
+            CloseReason::CommandExited(None).to_string(),
+            "The login command ended without an exit status."
+        );
+        assert_eq!(
+            CloseReason::LoginTimeout.to_string(),
+            "The server stopped answering during login."
+        );
+    }
 
     #[test]
     fn debug_output_hides_machine_data_and_secrets() {
