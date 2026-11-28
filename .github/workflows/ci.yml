@@ -92,10 +92,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y openssh-server
 
       # Starts sshd on 127.0.0.1:2222 with a test user and keys (decision 043) and passes the
-      # SHELLF_TEST_SSH_* variables it prints on to the next steps.
+      # SHELLF_TEST_SSH_* variables it prints on to the next steps. The test password and
+      # key passphrase are masked first, so they never show up in the log.
       - name: Start the test SSH server
         shell: bash
-        run: sudo scripts/ssh-test-server.sh | sed -n 's/^export //p' >> "$GITHUB_ENV"
+        run: |
+          sudo scripts/ssh-test-server.sh | sed -n 's/^export //p' > "$RUNNER_TEMP/ssh-test.env"
+          for name in SHELLF_TEST_SSH_PASSWORD SHELLF_TEST_SSH_KEY_PASSPHRASE; do
+            value="$(sed -n "s/^${name}=//p" "$RUNNER_TEMP/ssh-test.env")"
+            if [ -z "$value" ]; then
+              echo "${name} is missing from the test server output" >&2
+              exit 1
+            fi
+            echo "::add-mask::${value}"
+          done
+          cat "$RUNNER_TEMP/ssh-test.env" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/ssh-test.env"
 
       - name: SSH tests
         run: cargo test -p shellf-ssh -- --nocapture

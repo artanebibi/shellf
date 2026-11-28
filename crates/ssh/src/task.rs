@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use russh::client::{self, Msg};
+use russh::client::{self, ChannelOpenHandle, Msg};
 use russh::keys::{PublicKeyBase64, PublicKeyOrCertificate};
-use russh::{ChannelMsg, ChannelWriteHalf, Disconnect};
+use russh::{Channel, ChannelMsg, ChannelOpenFailure, ChannelWriteHalf, Disconnect};
 use shellf_core::KnownHost;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -42,6 +42,15 @@ impl Client {
     }
 }
 
+/// Refuses a channel the server tried to open. shellf never asks for agent or X11 forwarding
+/// or remote port forwards, so a server has no reason to open any channel towards us.
+async fn refuse_channel(label: &str, kind: &str, reply: ChannelOpenHandle) {
+    log::warn!("[{label}] refused a {kind} channel opened by the server");
+    reply
+        .reject(ChannelOpenFailure::AdministrativelyProhibited)
+        .await;
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -51,6 +60,91 @@ fn now_unix_ms() -> u64 {
 
 impl client::Handler for Client {
     type Error = russh::Error;
+
+    // Channels opened by the server. russh accepts these by default; shellf refuses all of
+    // them (unknown channel types are already refused by russh).
+
+    async fn server_channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "session", reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_tcpip(
+        &mut self,
+        _channel: Channel<Msg>,
+        _host_to_connect: &str,
+        _port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "direct-tcpip", reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_streamlocal(
+        &mut self,
+        _channel: Channel<Msg>,
+        _socket_path: &str,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "direct-streamlocal", reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        _channel: Channel<Msg>,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "X11", reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        _channel: Channel<Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "forwarded-tcpip", reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        _channel: Channel<Msg>,
+        _socket_path: &str,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "forwarded-streamlocal", reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        refuse_channel(&self.label, "agent", reply).await;
+        Ok(())
+    }
 
     async fn auth_banner(
         &mut self,
@@ -165,7 +259,7 @@ pub(crate) async fn run(
     log::info!("[{label}] connecting");
     let mut slot: Option<client::Handle<Client>> = None;
     let reason = {
-        let session = session(params, output, &events, commands, &mut slot);
+        let session = session(params, output, &events, commands, &shared, &mut slot);
         tokio::pin!(session);
         tokio::select! {
             reason = &mut session => reason,
@@ -187,9 +281,10 @@ async fn session(
     output: Arc<dyn OutputSink>,
     events: &mpsc::UnboundedSender<Event>,
     commands: mpsc::UnboundedReceiver<Command>,
+    shared: &Arc<Shared>,
     slot: &mut Option<client::Handle<Client>>,
 ) -> CloseReason {
-    match session_inner(params, output, events, commands, slot).await {
+    match session_inner(params, output, events, commands, shared, slot).await {
         Ok(reason) | Err(reason) => reason,
     }
 }
@@ -199,6 +294,7 @@ async fn session_inner(
     output: Arc<dyn OutputSink>,
     events: &mpsc::UnboundedSender<Event>,
     commands: mpsc::UnboundedReceiver<Command>,
+    shared: &Arc<Shared>,
     slot: &mut Option<client::Handle<Client>>,
 ) -> Result<CloseReason, CloseReason> {
     let ConnectParams {
@@ -304,7 +400,7 @@ async fn session_inner(
         .await
         .map_err(|e| auth::network(&e))?;
     let (mut read, write) = channel.split();
-    let writer = tokio::spawn(writer(write, commands));
+    let writer = tokio::spawn(writer(write, commands, Arc::clone(shared)));
 
     let result = pump(&label, handle, &mut read, events, &*output).await;
     writer.abort();
@@ -316,10 +412,19 @@ async fn session_inner(
 
 /// Sends input and resizes in order. Its own task, so waiting for the server's window to
 /// open never stops output from being read.
-async fn writer(write: ChannelWriteHalf<Msg>, mut commands: mpsc::UnboundedReceiver<Command>) {
+async fn writer(
+    write: ChannelWriteHalf<Msg>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    shared: Arc<Shared>,
+) {
     while let Some(command) = commands.recv().await {
         let sent = match command {
-            Command::Input(bytes) => write.data_bytes(bytes).await,
+            Command::Input(bytes) => {
+                let len = bytes.len();
+                let sent = write.data_bytes(bytes).await;
+                shared.input_sent(len);
+                sent
+            }
             Command::Resize(size) => {
                 write
                     .window_change(
@@ -416,6 +521,93 @@ async fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A russh server in the same process that logs anyone in and then tries to open every
+    /// kind of channel towards the client.
+    #[tokio::test]
+    async fn channels_opened_by_the_server_are_refused() {
+        use russh::keys::PrivateKey;
+        use russh::keys::ssh_key::private::Ed25519Keypair;
+        use russh::server;
+
+        struct Server;
+        impl server::Handler for Server {
+            type Error = russh::Error;
+            async fn auth_none(&mut self, _user: &str) -> Result<server::Auth, Self::Error> {
+                Ok(server::Auth::Accept)
+            }
+        }
+
+        let host_key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
+        let known = KnownHost {
+            host: "test.invalid".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            public_key: host_key.public_key().public_key_base64(),
+            added_unix_ms: 0,
+        };
+        let server_config = Arc::new(server::Config {
+            keys: vec![host_key],
+            ..Default::default()
+        });
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let running = tokio::spawn(server::run_stream(server_config, server_io, Server));
+
+        let (events, _events_rx) = mpsc::unbounded_channel();
+        let (paused, _paused_rx) = watch::channel(false);
+        let client = Client {
+            label: "test".into(),
+            host: "test.invalid".into(),
+            port: 22,
+            known_hosts: vec![known],
+            events,
+            paused,
+            refusal: Arc::new(Mutex::new(None)),
+        };
+        let config = Arc::new(client::Config {
+            preferred: crate::algorithms::preferred(false),
+            ..Default::default()
+        });
+        let mut handle = client::connect_stream(config, client_io, client)
+            .await
+            .expect("key exchange");
+        let running = running.await.expect("join").expect("server session");
+        let login = handle.authenticate_none("someone").await.expect("login");
+        assert!(login.success());
+
+        let server = running.handle();
+        let refused = |result: Result<russh::Channel<server::Msg>, russh::Error>| {
+            matches!(
+                result,
+                Err(russh::Error::ChannelOpenFailure(
+                    ChannelOpenFailure::AdministrativelyProhibited
+                ))
+            )
+        };
+        assert!(refused(server.channel_open_session().await));
+        assert!(refused(server.channel_open_agent().await));
+        assert!(refused(server.channel_open_x11("127.0.0.1", 6010).await));
+        assert!(refused(
+            server
+                .channel_open_forwarded_tcpip("127.0.0.1", 8080, "127.0.0.1", 50000)
+                .await
+        ));
+        assert!(refused(
+            server
+                .channel_open_direct_tcpip("127.0.0.1", 22, "127.0.0.1", 50000)
+                .await
+        ));
+        assert!(refused(
+            server
+                .channel_open_forwarded_streamlocal("/tmp/x.sock")
+                .await
+        ));
+        assert!(refused(
+            server.channel_open_direct_streamlocal("/tmp/x.sock").await
+        ));
+        // Refusing a channel does not end the connection.
+        assert!(!handle.is_closed());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn timeout_fires_without_a_prompt() {

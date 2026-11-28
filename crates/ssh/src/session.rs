@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use shellf_core::{KnownHost, SecretString};
@@ -220,11 +220,71 @@ pub struct SessionHandle {
     shared: Arc<Shared>,
 }
 
+/// The most input bytes that may wait for the server (see [`Shared::queue_input`]).
+pub(crate) const MAX_PENDING_INPUT: usize = 1024 * 1024;
+
 /// State shared between the handles and the session task.
 pub(crate) struct Shared {
+    /// The session label, for log lines.
+    pub(crate) label: String,
     pub(crate) commands: mpsc::UnboundedSender<Command>,
     pub(crate) closed: AtomicBool,
     pub(crate) close: Notify,
+    /// Input bytes queued by [`SessionHandle::send`] and not yet handed to the connection.
+    pub(crate) pending_input: AtomicUsize,
+    /// Set once the "input dropped" warning was logged.
+    pub(crate) overflow_logged: AtomicBool,
+}
+
+impl Shared {
+    pub(crate) fn new(label: String, commands: mpsc::UnboundedSender<Command>) -> Self {
+        Self {
+            label,
+            commands,
+            closed: AtomicBool::new(false),
+            close: Notify::new(),
+            pending_input: AtomicUsize::new(0),
+            overflow_logged: AtomicBool::new(false),
+        }
+    }
+
+    /// Queues input for the writer task. A server that floods terminal queries (each one
+    /// makes the terminal send a reply) while never reading could otherwise grow the queue
+    /// without bound, so input is dropped while [`MAX_PENDING_INPUT`] bytes are already
+    /// waiting. A single larger send (a big paste) is still accepted when nothing is waiting.
+    /// Returns whether the bytes were queued.
+    pub(crate) fn queue_input(&self, bytes: Vec<u8>) -> bool {
+        let len = bytes.len();
+        let reserved =
+            self.pending_input
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                    (pending == 0 || pending.saturating_add(len) <= MAX_PENDING_INPUT)
+                        .then(|| pending.saturating_add(len))
+                });
+        if reserved.is_err() {
+            if !self.overflow_logged.swap(true, Ordering::AcqRel) {
+                log::warn!(
+                    "[{}] the server is not reading input; dropping input until it does",
+                    self.label
+                );
+            }
+            return false;
+        }
+        if self.commands.send(Command::Input(bytes)).is_err() {
+            self.input_sent(len);
+            return false;
+        }
+        true
+    }
+
+    /// The writer task handed `len` queued bytes to the connection.
+    pub(crate) fn input_sent(&self, len: usize) {
+        let _ = self
+            .pending_input
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                Some(pending.saturating_sub(len))
+            });
+    }
 }
 
 /// A command for the session task, in the order the app sent it.
@@ -241,9 +301,12 @@ impl fmt::Debug for SessionHandle {
 
 impl SessionHandle {
     /// Sends bytes to the shell: keyboard input, pasted text, terminal replies.
+    ///
+    /// While the server is not reading and 1 MiB is already waiting, further input is
+    /// dropped (this protects against a server that floods terminal queries).
     pub fn send(&self, bytes: Vec<u8>) {
-        if !self.is_closed() {
-            let _ = self.shared.commands.send(Command::Input(bytes));
+        if !self.is_closed() && !bytes.is_empty() {
+            self.shared.queue_input(bytes);
         }
     }
 
@@ -276,11 +339,7 @@ pub fn start(
 ) -> (SessionHandle, mpsc::UnboundedReceiver<Event>) {
     let (events, receiver) = mpsc::unbounded_channel();
     let (commands, command_rx) = mpsc::unbounded_channel();
-    let shared = Arc::new(Shared {
-        commands,
-        closed: AtomicBool::new(false),
-        close: Notify::new(),
-    });
+    let shared = Arc::new(Shared::new(params.label.clone(), commands));
     let _ = events.send(Event::Status(Status::Connecting));
     runtime.spawn(crate::task::run(
         params,
@@ -432,14 +491,71 @@ mod tests {
         assert!(!russh_error_message(&e).contains("10.1.2.3"));
     }
 
+    fn queued_bytes(rx: &mut mpsc::UnboundedReceiver<Command>) -> Vec<usize> {
+        let mut sizes = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            if let Command::Input(bytes) = command {
+                sizes.push(bytes.len());
+            }
+        }
+        sizes
+    }
+
+    #[test]
+    fn input_waiting_for_the_server_is_capped() {
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared::new("test".into(), commands));
+        let handle = SessionHandle {
+            shared: Arc::clone(&shared),
+        };
+        // A flood of small terminal replies while the server never reads.
+        for _ in 0..200_000 {
+            handle.send(b"\x1b[?1;2c".to_vec());
+        }
+        let queued: usize = queued_bytes(&mut rx).iter().sum();
+        assert!(queued <= MAX_PENDING_INPUT, "{queued}");
+        assert!(queued > MAX_PENDING_INPUT - 16, "{queued}");
+        assert!(shared.overflow_logged.load(Ordering::Acquire));
+
+        // Once the writer has sent the queued bytes, input flows again.
+        shared.input_sent(queued);
+        handle.send(b"ls\r".to_vec());
+        assert_eq!(queued_bytes(&mut rx), [3]);
+    }
+
+    #[test]
+    fn a_big_paste_goes_through_when_nothing_is_waiting() {
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        let handle = SessionHandle {
+            shared: Arc::new(Shared::new("test".into(), commands)),
+        };
+        handle.send(vec![b'x'; 3 * MAX_PENDING_INPUT]);
+        // While it waits, more input is dropped...
+        handle.send(b"y".to_vec());
+        assert_eq!(queued_bytes(&mut rx), [3 * MAX_PENDING_INPUT]);
+        // ...and keystrokes work again once it was sent.
+        handle.shared.input_sent(3 * MAX_PENDING_INPUT);
+        handle.send(b"y".to_vec());
+        assert_eq!(queued_bytes(&mut rx), [1]);
+    }
+
+    #[test]
+    fn keystrokes_queue_normally() {
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        let handle = SessionHandle {
+            shared: Arc::new(Shared::new("test".into(), commands)),
+        };
+        for key in [b"l", b"s", b"\r"] {
+            handle.send(key.to_vec());
+        }
+        assert_eq!(queued_bytes(&mut rx), [1, 1, 1]);
+    }
+
     #[tokio::test]
     async fn handle_commands_after_close_are_ignored() {
         let (commands, mut rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(Shared {
-            commands,
-            closed: AtomicBool::new(true),
-            close: Notify::new(),
-        });
+        let shared = Arc::new(Shared::new("test".into(), commands));
+        shared.closed.store(true, Ordering::Release);
         let handle = SessionHandle { shared };
         handle.send(b"ls".to_vec());
         handle.resize(PtySize {
