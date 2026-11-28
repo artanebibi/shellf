@@ -149,6 +149,7 @@ impl ConnectForm {
             user: target.user,
             auth,
             allow_legacy: self.allow_legacy,
+            look: Default::default(),
         }));
     }
 

@@ -334,6 +334,7 @@ impl WorkspaceView {
                                 user,
                                 auth: AuthChoice::Auto,
                                 allow_legacy: false,
+                                look: Default::default(),
                             },
                             cx,
                         );

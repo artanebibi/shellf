@@ -62,6 +62,14 @@ pub struct Target {
     pub user: String,
     pub auth: AuthChoice,
     pub allow_legacy: bool,
+    /// The tab's look, already resolved through the folders
+    /// ([`shellf_core::VaultData::resolved_look`]). Default for quick connect. Filled by the
+    /// sidebar when it opens a saved session; read by the terminal view and the tab bar.
+    #[expect(
+        dead_code,
+        reason = "contract for the M2 theme worker, who removes this"
+    )]
+    pub look: shellf_core::Look,
 }
 
 impl fmt::Debug for Target {
