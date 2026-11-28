@@ -166,14 +166,25 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The active session's own key options (spec F2 "Keys"), if it is a saved session.
+    fn session_keys(&self) -> shellf_core::KeyOptions {
+        let sessions = self.services.sessions.borrow();
+        sessions
+            .active()
+            .and_then(|s| s.target.as_ref())
+            .map(|t| t.keys)
+            .unwrap_or_default()
+    }
+
     fn backspace_mode(&self) -> BackspaceMode {
-        if self
-            .services
-            .settings
-            .borrow()
-            .terminal
-            .backspace_sends_ctrl_h
-        {
+        let ctrl_h = self.session_keys().backspace_ctrl_h.unwrap_or_else(|| {
+            self.services
+                .settings
+                .borrow()
+                .terminal
+                .backspace_sends_ctrl_h
+        });
+        if ctrl_h {
             BackspaceMode::CtrlH
         } else {
             BackspaceMode::Delete
@@ -216,10 +227,16 @@ impl TerminalView {
         };
         let plain = !(m.control || m.alt || m.shift || m.platform || m.function);
         if state.can_reconnect() {
-            // "Press R to reconnect" (spec F4).
+            // "Press R to reconnect" (spec F4); Esc stops a waiting auto-reconnect.
             if plain && ks.key == "r" {
                 cx.stop_propagation();
                 self.services.reconnect(id, cx);
+            } else if plain
+                && ks.key == "escape"
+                && self.services.sessions.borrow_mut().stop_retry(id)
+            {
+                cx.stop_propagation();
+                self.services.notify_sessions(cx);
             }
             return;
         }
@@ -571,7 +588,11 @@ impl TerminalView {
                 cx.notify();
             }
             MouseButton::Right => {
-                if self.services.settings.borrow().terminal.right_click_paste {
+                let paste = self
+                    .session_keys()
+                    .right_click_paste
+                    .unwrap_or_else(|| self.services.settings.borrow().terminal.right_click_paste);
+                if paste {
                     if self.copy_selection(cx) {
                         terminal.clear_selection();
                     } else {

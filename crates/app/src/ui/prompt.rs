@@ -11,10 +11,10 @@ use gpui::{
 
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, error_text, heading, paragraph};
+use super::widgets::{ButtonKind, button, checkbox, error_text, heading, paragraph};
 use crate::actions::CloseOverlay;
 use crate::services::Services;
-use crate::sessions::{Answer, DialogId, DialogInfo, SessionId};
+use crate::sessions::{Answer, DialogId, DialogInfo, SaveOffer, SessionId};
 
 pub struct PromptView {
     services: Rc<Services>,
@@ -22,6 +22,8 @@ pub struct PromptView {
     dialog: DialogId,
     info: DialogInfo,
     fields: Vec<Entity<TextField>>,
+    /// "Save in the vault" is ticked (saved sessions; saved only after the login worked).
+    save_login: bool,
     /// The card itself, focused when the dialog has no fields (Tab reaches the buttons).
     main_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -77,6 +79,7 @@ impl PromptView {
             dialog,
             info,
             fields,
+            save_login: false,
             main_focus,
             _subscriptions: subscriptions,
         }
@@ -111,7 +114,15 @@ impl PromptView {
                 let Some(field) = self.fields.first() else {
                     return;
                 };
-                Answer::Secret(Some(field.update(cx, |f, cx| f.take_secret(cx))))
+                let secret = field.update(cx, |f, cx| f.take_secret(cx));
+                if self.save_login && matches!(self.info, DialogInfo::Password { .. }) {
+                    // Kept by the session only until the server accepted it (decision 063).
+                    self.services
+                        .sessions
+                        .borrow_mut()
+                        .remember_login(self.session, secret.clone());
+                }
+                Answer::Secret(Some(secret))
             }
             DialogInfo::KeyboardInteractive { .. } => {
                 let answers = self
@@ -246,13 +257,37 @@ impl Render for PromptView {
                     ))
                     .child(self.buttons(None, "Close", cx));
             }
-            DialogInfo::Password { user, retry } => {
+            DialogInfo::Password { user, retry, save } => {
+                let save_label = match save {
+                    SaveOffer::Save => Some("Save in the vault"),
+                    SaveOffer::Replace => Some("Replace the saved password with this one"),
+                    SaveOffer::No => None,
+                };
                 body = body
                     .child(heading(format!("Password for {user}")).text_size(px(18.)))
                     .when(retry, |b| {
-                        b.child(error_text("That password was not accepted. Try again."))
+                        b.child(error_text(if save == SaveOffer::Replace {
+                            "The saved password was not accepted. Type the right one."
+                        } else {
+                            "That password was not accepted. Try again."
+                        }))
                     })
                     .children(self.fields.first().cloned())
+                    .when_some(save_label, |b, label| {
+                        b.child(checkbox(
+                            "prompt-save-login",
+                            self.save_login,
+                            label,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_login = !this.save_login;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(paragraph(
+                            "It is saved only after the server accepts it, inside the \
+                             encrypted vault.",
+                        ))
+                    })
                     .child(self.buttons(Some("Cancel"), "Log in", cx));
             }
             DialogInfo::KeyPassphrase { key, retry } => {

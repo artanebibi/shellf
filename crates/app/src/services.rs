@@ -19,7 +19,7 @@ use shellf_vault::{UnlockGuard, UnlockedVault, VaultStore, VaultWriter};
 use crate::logic::gate::AttemptGate;
 use crate::logic::sequencer::Sequencer;
 use crate::logic::slot::{Generation, Slot};
-use crate::sessions::{SessionId, SessionManager, Target, UiMsg};
+use crate::sessions::{FollowUp, SessionId, SessionManager, Target, UiMsg};
 
 /// Views observe this entity; it is notified after every saved vault edit, after unlock and
 /// on lock, so views that show vault data (the sidebar) re-read or wipe it. Carries no data.
@@ -133,11 +133,24 @@ impl Services {
                     batch.push(more);
                 }
                 let applied = cx.update(|cx| {
-                    let mut trusted = Vec::new();
+                    let mut follow_ups = Vec::new();
                     {
                         let mut sessions = self.sessions.borrow_mut();
                         for message in batch {
-                            trusted.extend(sessions.apply(message));
+                            follow_ups.extend(sessions.apply(message));
+                        }
+                    }
+                    let mut trusted = Vec::new();
+                    for follow_up in follow_ups {
+                        match follow_up {
+                            FollowUp::Trusted(known) => trusted.push(known),
+                            FollowUp::SaveLogin { saved, password } => {
+                                self.save_login(saved, password, cx)
+                            }
+                            FollowUp::SavedPassphrase { saved, reply } => {
+                                self.send_saved_passphrase(saved, reply, cx)
+                            }
+                            FollowUp::RetryScheduled(id) => self.start_retry_timer(id, cx),
                         }
                     }
                     if !trusted.is_empty() {
@@ -170,10 +183,6 @@ impl Services {
     }
 
     /// True while the vault is unlocked.
-    #[expect(
-        dead_code,
-        reason = "contract for the M2 sidebar worker, who removes this"
-    )]
     pub fn is_unlocked(&self) -> bool {
         self.unlocked.get().is_some()
     }
@@ -217,10 +226,6 @@ impl Services {
     /// notifies [`Services::vault_changed`]. Resolves to the closure's result, or to plain
     /// words for the screen. The edit, the seal and the queueing all happen while the vault
     /// is held, so saves reach the disk in the order the edits were made.
-    #[expect(
-        dead_code,
-        reason = "contract for the M2 sidebar worker, who removes this"
-    )]
     pub fn edit_vault<R: Send + 'static>(
         self: &Rc<Self>,
         edit: impl FnOnce(&mut VaultData) -> R + Send + 'static,
@@ -281,6 +286,24 @@ impl Services {
         })
     }
 
+    /// Opens a saved session in a new tab and connects at once with its saved login
+    /// (decision 062). The vault is read on a background thread; the tab keeps no secret.
+    pub fn open_saved(self: &Rc<Self>, saved: shellf_core::SessionId, cx: &mut App) {
+        let read = self.read_vault(
+            move |data| Target::from_vault(data, saved).map(|(target, _login)| target),
+            cx,
+        );
+        let services = self.clone();
+        cx.spawn(async move |cx| match read.await {
+            Some(Some(target)) => {
+                let _ = cx.update(|cx| services.connect(target, cx));
+            }
+            Some(None) => log::warn!("a saved session could not be opened: it no longer exists"),
+            None => log::info!("a saved session was not opened: the vault is locked"),
+        })
+        .detach();
+    }
+
     /// Opens a tab and connects (quick connect or the connect form).
     pub fn connect(self: &Rc<Self>, target: Target, cx: &mut App) {
         let config = self.term_config_for(Some(&target.look));
@@ -298,10 +321,19 @@ impl Services {
     }
 
     fn start_session(self: &Rc<Self>, id: SessionId, cx: &mut App) {
-        let snapshot = self.known_hosts(cx);
+        // A saved session reads its target and login again at every (re)connect, so the tab
+        // never keeps a secret (decision 063) and edits apply on the next reconnect.
+        let saved = self.sessions.borrow().get(id).and_then(|s| s.saved_id());
+        let snapshot = self.read_vault(
+            move |data| {
+                let fresh = saved.map(|saved| Target::from_vault(data, saved));
+                (data.known_hosts.clone(), fresh)
+            },
+            cx,
+        );
         let services = self.clone();
         cx.spawn(async move |cx| {
-            let Some(known_hosts) = snapshot.await else {
+            let Some((known_hosts, fresh)) = snapshot.await else {
                 log::warn!("session s{id}: not started, the vault is locked");
                 let _ = cx.update(|cx| {
                     services
@@ -319,9 +351,110 @@ impl Services {
                     &mut known_hosts,
                     services.pending_known_hosts.borrow().clone(),
                 );
-                services.sessions.borrow_mut().start(id, known_hosts);
+                match fresh {
+                    Some(None) => {
+                        log::warn!("session s{id}: its saved session or key no longer exists");
+                        services
+                            .sessions
+                            .borrow_mut()
+                            .mark_closed(id, "This saved session (or its stored key) was deleted.");
+                    }
+                    Some(Some(fresh)) => {
+                        services
+                            .sessions
+                            .borrow_mut()
+                            .start(id, known_hosts, Some(fresh))
+                    }
+                    None => services.sessions.borrow_mut().start(id, known_hosts, None),
+                }
                 services.notify_sessions(cx);
             });
+        })
+        .detach();
+    }
+
+    /// The server accepted a password typed with "Save in the vault": store it in the saved
+    /// session. The password moves into the vault edit; no other copy is kept.
+    fn save_login(
+        self: &Rc<Self>,
+        saved: shellf_core::SessionId,
+        password: shellf_core::SecretString,
+        cx: &mut App,
+    ) {
+        let task = self.edit_vault(
+            move |data| {
+                let session = data.sessions.iter_mut().find(|s| s.id == saved);
+                match session.map(|s| &mut s.auth) {
+                    Some(shellf_core::Auth::Password { saved: slot }) => {
+                        *slot = Some(password);
+                        true
+                    }
+                    _ => false,
+                }
+            },
+            cx,
+        );
+        let services = self.clone();
+        cx.spawn(async move |cx| match task.await {
+            Ok(true) => {
+                log::info!("a login password was saved in the vault");
+                let _ = cx.update(|cx| {
+                    services.sessions.borrow_mut().mark_password_saved(saved);
+                    services.notify_sessions(cx);
+                });
+            }
+            Ok(false) => log::info!("login not saved: the saved session changed meanwhile"),
+            Err(err) => log::warn!("could not save the login: {err}"),
+        })
+        .detach();
+    }
+
+    /// Answers a key passphrase question with the passphrase saved in the vault, read and
+    /// sent on a background thread. Locked or missing: the question is cancelled.
+    fn send_saved_passphrase(
+        &self,
+        saved: shellf_core::SessionId,
+        reply: tokio::sync::oneshot::Sender<Option<shellf_core::SecretString>>,
+        cx: &mut App,
+    ) {
+        self.read_vault(
+            move |data| {
+                let passphrase =
+                    data.sessions
+                        .iter()
+                        .find(|s| s.id == saved)
+                        .and_then(|s| match &s.auth {
+                            shellf_core::Auth::Key { passphrase, .. } => passphrase.clone(),
+                            _ => None,
+                        });
+                let _ = reply.send(passphrase);
+            },
+            cx,
+        )
+        .detach();
+    }
+
+    /// Auto-reconnect: ticks once a second (the banner counts down) and reconnects when the
+    /// wait is over. Stops when Esc, R, a close or a good connection ends the wait.
+    fn start_retry_timer(self: &Rc<Self>, id: SessionId, cx: &mut App) {
+        let services = self.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let tick = cx.update(|cx| {
+                    let tick = services.sessions.borrow_mut().retry_tick(id);
+                    if tick == Some(true) {
+                        services.reconnect(id, cx);
+                    }
+                    services.notify_sessions(cx);
+                    tick
+                });
+                if !matches!(tick, Ok(Some(false))) {
+                    break;
+                }
+            }
         })
         .detach();
     }

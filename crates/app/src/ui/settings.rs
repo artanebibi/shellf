@@ -123,6 +123,8 @@ pub struct SettingsView {
     known_hosts: Option<Vec<KnownHostRow>>,
     known_hosts_outcome: Option<Outcome>,
     ticking: bool,
+    /// Result of "Add 200 test sessions".
+    test_sessions_note: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -180,6 +182,7 @@ impl SettingsView {
             known_hosts: None,
             known_hosts_outcome: None,
             ticking: false,
+            test_sessions_note: None,
             _subscriptions: subscriptions,
         };
         if this.services.guard_ready() {
@@ -501,6 +504,55 @@ impl SettingsView {
                 "Backspace sends Ctrl+H (^H) instead of DEL (^?)",
                 |t| t.backspace_sends_ctrl_h = !t.backspace_sends_ctrl_h,
             ))
+            .child(subheading("Sessions"))
+            .child(checkbox(
+                "open-on-single-click",
+                self.services.settings.borrow().sidebar.open_on_single_click,
+                "Open saved sessions with one click (instead of a double-click)",
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| {
+                        s.sidebar.open_on_single_click = !s.sidebar.open_on_single_click
+                    });
+                }),
+            ))
+            .child(paragraph(
+                "A saved session's own Backspace and right-click choices (Edit \u{2192} \
+                 Advanced \u{2192} Keys) win over the ones above.",
+            ))
+    }
+
+    /// Settings → Diagnostics: a "Test sessions" folder with 200 sessions on
+    /// documentation-only addresses (owner test aid for "200 sessions load instantly").
+    fn add_test_sessions(&mut self, cx: &mut Context<Self>) {
+        self.test_sessions_note = Some("Adding\u{2026}".into());
+        cx.notify();
+        let task = self.services.edit_vault(
+            |data| {
+                let (folder, sessions) = crate::logic::test_sessions::make(200);
+                data.folders.push(folder);
+                data.sessions.extend(sessions);
+                data.sessions.len()
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.test_sessions_note = Some(match result {
+                    Ok(total) => {
+                        log::info!("200 test sessions added ({total} sessions in the vault)");
+                        format!(
+                            "Added the folder \u{201c}Test sessions\u{201d} with 200 sessions \
+                             ({total} in total). Delete the folder and its sessions when done."
+                        )
+                        .into()
+                    }
+                    Err(err) => err.into(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ----- Known hosts -----
@@ -969,6 +1021,21 @@ impl SettingsView {
                 true,
                 cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_diagnostics(true, cx)),
             )))
+            .child(subheading("Test data"))
+            .child(paragraph(
+                "Adds a folder with 200 sessions on documentation-only addresses (they lead \
+                 nowhere), to check that the sidebar stays fast. The log shows how long it took.",
+            ))
+            .child(div().flex().child(button(
+                "diagnostics-test-sessions",
+                "Add 200 test sessions",
+                ButtonKind::Normal,
+                true,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.add_test_sessions(cx)),
+            )))
+            .when_some(self.test_sessions_note.clone(), |d, note| {
+                d.child(paragraph(note))
+            })
     }
 
     // ----- About -----
@@ -987,6 +1054,7 @@ impl SettingsView {
             .child(paragraph(WORD_LIST_CREDIT))
             .child(paragraph(super::terminal_font::CREDIT))
             .child(paragraph(shellf_themes::CREDIT))
+            .child(paragraph(shellf_geo::CREDIT))
     }
 }
 

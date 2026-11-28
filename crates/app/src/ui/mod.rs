@@ -2,13 +2,16 @@
 //! first; while locked, nothing about the workspace exists).
 
 pub mod color_picker;
-pub mod connect_form;
+pub mod context_menu;
 pub mod new_password;
 pub mod password_form;
+pub mod place_picker;
 pub mod prompt;
 pub mod root;
+pub mod session_form;
 pub mod settings;
 pub mod setup;
+pub mod sidebar;
 pub mod terminal_font;
 pub mod terminal_view;
 pub mod text_field;

@@ -15,6 +15,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use shellf_core::{KnownHost, SecretString};
@@ -31,8 +32,9 @@ pub type SessionId = u64;
 /// Identifies one queued dialog.
 pub type DialogId = u64;
 
-/// How to log in, as chosen in the connect form. Holds no secrets: passwords are asked for
-/// through a prompt each time.
+/// How to log in for a quick connect. Holds no secrets: passwords are asked for through a
+/// prompt each time. Saved sessions get their login from the vault at every (re)connect
+/// (decision 063), see [`Target::saved`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum AuthChoice {
     Auto,
@@ -54,24 +56,192 @@ impl AuthChoice {
     }
 }
 
-/// Where to connect. Kept for reconnecting. `Debug` hides the host and user.
+/// A tab opened from a saved session: which one, and what its login has saved (never the
+/// secret itself; that is read from the vault right before each connect).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedRef {
+    pub id: shellf_core::SessionId,
+    /// The session logs in with a password (so the prompt may offer to save it).
+    pub password_auth: bool,
+    pub has_saved_password: bool,
+    /// A key passphrase is saved: the first passphrase question is answered from the vault.
+    pub has_saved_passphrase: bool,
+}
+
+/// Where to connect. Kept for reconnecting; for a saved session it is refreshed from the
+/// vault at every connect. Holds no secrets. `Debug` hides the host and user.
 #[derive(Clone)]
 pub struct Target {
     pub host: String,
     pub port: u16,
     pub user: String,
     pub auth: AuthChoice,
-    pub allow_legacy: bool,
+    /// `Some` for a saved session: the vault is read again at every (re)connect.
+    pub saved: Option<SavedRef>,
+    /// The tab title of a saved session (its name); `user@host` when `None`.
+    pub name: Option<String>,
+    /// Timeouts, keepalive, compression and older algorithms (spec F2 "Connection").
+    pub connection: shellf_core::ConnectionOptions,
+    /// Spec F2 "On login" (machine data, never logged).
+    pub on_login: shellf_core::OnLogin,
     /// The tab's look, already resolved through the folders
     /// ([`shellf_core::VaultData::resolved_look`]). Default for quick connect. Filled by the
     /// sidebar when it opens a saved session; read by the terminal view and the tab bar.
     pub look: shellf_core::Look,
+    /// Per-session Backspace, right-click paste and auto-reconnect (spec F2 "Keys").
+    pub keys: shellf_core::KeyOptions,
+}
+
+impl Target {
+    /// A quick connect target: defaults everywhere.
+    pub fn quick(host: String, port: u16, user: String, auth: AuthChoice) -> Self {
+        Self {
+            host,
+            port,
+            user,
+            auth,
+            saved: None,
+            name: None,
+            connection: Default::default(),
+            on_login: Default::default(),
+            look: Default::default(),
+            keys: Default::default(),
+        }
+    }
+
+    /// The tab of a saved session, read from the vault, and its login with the secret (for
+    /// this one connect only). `None` if the session or its stored key no longer exists.
+    pub fn from_vault(
+        data: &shellf_core::VaultData,
+        id: shellf_core::SessionId,
+    ) -> Option<(Self, AuthPlan)> {
+        use shellf_core::{Auth, KeyRef};
+        let s = data.sessions.iter().find(|s| s.id == id)?;
+        let mut saved = SavedRef {
+            id,
+            password_auth: false,
+            has_saved_password: false,
+            has_saved_passphrase: false,
+        };
+        let (auth, plan) = match &s.auth {
+            Auth::Auto => (AuthChoice::Auto, AuthPlan::Auto),
+            Auth::Agent => (AuthChoice::Agent, AuthPlan::Agent),
+            Auth::KeyboardInteractive => (
+                AuthChoice::KeyboardInteractive,
+                AuthPlan::KeyboardInteractive,
+            ),
+            Auth::Password { saved: password } => {
+                saved.password_auth = true;
+                saved.has_saved_password = password.is_some();
+                (AuthChoice::Password, AuthPlan::Password(password.clone()))
+            }
+            Auth::Key {
+                key, passphrase, ..
+            } => {
+                saved.has_saved_passphrase = passphrase.is_some();
+                match key {
+                    KeyRef::File(path) => (
+                        AuthChoice::KeyFile(path.clone()),
+                        AuthPlan::Key(KeySource::File(path.clone())),
+                    ),
+                    KeyRef::Vault(key_id) => {
+                        let stored = data.keys.iter().find(|k| k.id == *key_id)?;
+                        (
+                            // The tab never keeps the key; reconnects read the vault again.
+                            AuthChoice::Auto,
+                            AuthPlan::Key(KeySource::Vault(stored.private_key.clone())),
+                        )
+                    }
+                }
+            }
+        };
+        let target = Self {
+            host: s.host.clone(),
+            port: s.port,
+            user: s.user.clone(),
+            auth,
+            saved: Some(saved),
+            name: Some(s.name.clone()),
+            connection: s.connection,
+            on_login: s.on_login.clone(),
+            look: data.resolved_look(s),
+            keys: s.keys,
+        };
+        Some((target, plan))
+    }
+
+    fn title(&self) -> String {
+        match &self.name {
+            Some(name) if !name.trim().is_empty() => name.clone(),
+            _ => tab_label(&self.user, &self.host, self.port),
+        }
+    }
+
+    fn timeouts(&self) -> Timeouts {
+        let defaults = Timeouts::default();
+        Timeouts {
+            connect: self
+                .connection
+                .connect_timeout_secs
+                .map_or(defaults.connect, |s| Duration::from_secs(s.into())),
+            keepalive: match self.connection.keepalive_secs {
+                None => defaults.keepalive,
+                Some(0) => None,
+                Some(s) => Some(Duration::from_secs(s.into())),
+            },
+        }
+    }
+
+    fn login_actions(&self) -> shellf_ssh::LoginActions {
+        shellf_ssh::LoginActions {
+            env: self
+                .on_login
+                .env
+                .iter()
+                .map(|v| (v.name.clone(), v.value.clone()))
+                .collect(),
+            command: self
+                .on_login
+                .command
+                .clone()
+                .filter(|c| !c.trim().is_empty()),
+            stay_open: self.on_login.stay_open,
+        }
+    }
 }
 
 impl fmt::Debug for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Target([masked])")
     }
+}
+
+/// Whether the password prompt offers to keep the typed password in the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveOffer {
+    No,
+    /// "Save in the vault" (a saved session without a saved password).
+    Save,
+    /// The saved password was not accepted: "Replace the saved password".
+    Replace,
+}
+
+/// Work the UI thread does after applying a session message.
+pub enum FollowUp {
+    /// A host key the user trusted, to save in the vault.
+    Trusted(KnownHost),
+    /// The login worked: save this password in the saved session (decision 063).
+    SaveLogin {
+        saved: shellf_core::SessionId,
+        password: SecretString,
+    },
+    /// Answer this passphrase question with the passphrase saved in the vault.
+    SavedPassphrase {
+        saved: shellf_core::SessionId,
+        reply: tokio::sync::oneshot::Sender<Option<SecretString>>,
+    },
+    /// The connection dropped and a retry waits (auto-reconnect).
+    RetryScheduled(SessionId),
 }
 
 /// A question waiting for the user, shown as a modal over the terminal.
@@ -106,6 +276,7 @@ pub enum DialogInfo {
     Password {
         user: String,
         retry: bool,
+        save: SaveOffer,
     },
     KeyPassphrase {
         key: String,
@@ -246,6 +417,11 @@ pub struct Session {
     pub bell: bool,
     /// Shown instead of the session's own close reason (for example after a lock).
     close_note: Option<&'static str>,
+    /// A password typed at the prompt with "Save in the vault": kept only until the login
+    /// worked (then saved) or failed (then wiped).
+    pending_login: Option<SecretString>,
+    /// Auto-reconnect state.
+    backoff: crate::logic::reconnect::Backoff,
 }
 
 impl Session {
@@ -274,6 +450,7 @@ impl Session {
             Dialog::Prompt(Prompt::Password { user, retry, .. }) => DialogInfo::Password {
                 user: user.clone(),
                 retry: *retry,
+                save: self.save_offer(*retry),
             },
             Dialog::Prompt(Prompt::KeyPassphrase { key, retry, .. }) => DialogInfo::KeyPassphrase {
                 key: key.clone(),
@@ -306,8 +483,27 @@ impl Session {
         Some((*id, info))
     }
 
+    fn save_offer(&self, retry: bool) -> SaveOffer {
+        match self.target.as_ref().and_then(|t| t.saved) {
+            Some(saved) if saved.password_auth && !saved.has_saved_password => SaveOffer::Save,
+            Some(saved) if saved.password_auth && retry => SaveOffer::Replace,
+            _ => SaveOffer::No,
+        }
+    }
+
+    /// The saved session this tab was opened from.
+    pub fn saved_id(&self) -> Option<shellf_core::SessionId> {
+        self.target.as_ref().and_then(|t| t.saved).map(|s| s.id)
+    }
+
+    /// Seconds until the next automatic reconnect, while one waits.
+    pub fn retry_in(&self) -> Option<u64> {
+        self.backoff.seconds_left(std::time::Instant::now())
+    }
+
     /// Drops every waiting prompt: dropping a reply channel counts as Cancel.
     fn cancel_prompts(&mut self) {
+        self.pending_login = None;
         self.dialogs
             .retain(|(_, d)| matches!(d, Dialog::HostKeyChanged { .. }));
     }
@@ -402,7 +598,7 @@ impl SessionManager {
         self.sessions.push(Session {
             id,
             label: format!("s{id}"),
-            title: tab_label(&target.user, &target.host, target.port),
+            title: target.title(),
             target: Some(target),
             state: TabState::Connecting,
             terminal,
@@ -413,6 +609,8 @@ impl SessionManager {
             remote_title: None,
             bell: false,
             close_note: None,
+            pending_login: None,
+            backoff: Default::default(),
         });
         self.active = Some(id);
         log::info!("session s{id}: opened");
@@ -420,29 +618,47 @@ impl SessionManager {
     }
 
     /// Starts (or restarts) the SSH connection of a tab, with a snapshot of known hosts.
-    pub fn start(&mut self, id: SessionId, known_hosts: Vec<KnownHost>) {
+    /// `fresh` is a saved session's target and login, just read from the vault; without it
+    /// the tab's own target is used (quick connect: no secrets).
+    pub fn start(
+        &mut self,
+        id: SessionId,
+        known_hosts: Vec<KnownHost>,
+        fresh: Option<(Target, AuthPlan)>,
+    ) {
         let runtime = self.runtime.clone();
         let ui = self.ui.clone();
         let Some(session) = self.get_mut(id) else {
             return;
         };
-        let Some(target) = session.target.clone() else {
-            return;
+        let (target, plan) = match fresh {
+            Some((target, plan)) => {
+                session.title = target.title();
+                session.target = Some(target.clone());
+                (target, plan)
+            }
+            None => {
+                let Some(target) = session.target.clone() else {
+                    return;
+                };
+                let plan = target.auth.plan();
+                (target, plan)
+            }
         };
         let size = session.terminal.size();
         let params = ConnectParams {
             label: session.label.clone(),
+            timeouts: target.timeouts(),
+            allow_legacy: target.connection.allow_legacy,
+            compression: target.connection.compression,
+            on_login: target.login_actions(),
             host: target.host,
             port: target.port,
             user: target.user,
-            auth: target.auth.plan(),
+            auth: plan,
             term: "xterm-256color".to_string(),
             pty: pty_size(size),
             known_hosts,
-            timeouts: Timeouts::default(),
-            allow_legacy: target.allow_legacy,
-            compression: false,
-            on_login: shellf_ssh::LoginActions::default(),
         };
         let sink = Arc::new(Sink {
             terminal: session.terminal.clone(),
@@ -454,6 +670,8 @@ impl SessionManager {
         session.handle = Some(handle);
         session.state = TabState::Connecting;
         session.close_note = None;
+        session.pending_login = None;
+        session.backoff.stop();
         // Forward this session's events to the UI thread, off the UI thread.
         runtime.spawn(async move {
             while let Some(event) = events.recv().await {
@@ -491,6 +709,8 @@ impl SessionManager {
             remote_title: None,
             bell: false,
             close_note: None,
+            pending_login: None,
+            backoff: Default::default(),
         });
         if self.active.is_none() {
             self.active = Some(id);
@@ -518,6 +738,7 @@ impl SessionManager {
         if let Some(session) = self.get_mut(id) {
             session.state = TabState::Connecting;
             session.banner = None;
+            session.backoff.stop();
             log::info!("session {}: reconnecting", session.label);
         }
         true
@@ -637,9 +858,57 @@ impl SessionManager {
         }
     }
 
-    /// Applies one message from the session threads. Returns a host key the user trusted,
-    /// for the caller to save in the vault.
-    pub fn apply(&mut self, message: UiMsg) -> Option<KnownHost> {
+    /// The prompt's "Save in the vault" was ticked: keep this password until the login
+    /// worked (then [`FollowUp::SaveLogin`]) or failed (then it is wiped).
+    pub fn remember_login(&mut self, id: SessionId, password: SecretString) {
+        if let Some(session) = self.get_mut(id) {
+            session.pending_login = Some(password);
+        }
+    }
+
+    /// The password of saved session `saved` is now in the vault.
+    pub fn mark_password_saved(&mut self, saved: shellf_core::SessionId) {
+        for session in &mut self.sessions {
+            if let Some(target) = session.target.as_mut()
+                && let Some(r) = target.saved.as_mut()
+                && r.id == saved
+            {
+                r.has_saved_password = true;
+            }
+        }
+    }
+
+    /// Esc on the "Reconnecting in N s" banner. Returns true if a retry was waiting.
+    pub fn stop_retry(&mut self, id: SessionId) -> bool {
+        let Some(session) = self.get_mut(id) else {
+            return false;
+        };
+        let waiting = session.backoff.is_waiting();
+        session.backoff.stop();
+        if waiting {
+            log::info!("session {}: auto-reconnect stopped", session.label);
+        }
+        waiting
+    }
+
+    /// The auto-reconnect timer ticked: `Some(true)` when the retry should start now,
+    /// `Some(false)` while it still waits, `None` when nothing waits any more.
+    pub fn retry_tick(&mut self, id: SessionId) -> Option<bool> {
+        let locked = self.locked;
+        let session = self.get_mut(id)?;
+        if !session.backoff.is_waiting() || !session.state.can_reconnect() {
+            return None;
+        }
+        if locked {
+            // Nothing connects for the user while locked; try again after the unlock.
+            return Some(false);
+        }
+        Some(session.backoff.take_due(std::time::Instant::now()))
+    }
+
+    /// Applies one message from the session threads. Returns work for the UI thread: a host
+    /// key to save, a login to save, a saved passphrase to send, or a retry to time.
+    pub fn apply(&mut self, message: UiMsg) -> Option<FollowUp> {
         let locked = self.locked;
         let active = self.active;
         match message {
@@ -662,7 +931,7 @@ impl SessionManager {
                 let next_dialog = self.next_dialog;
                 let session = self.get_mut(id)?;
                 let mut used_dialog_id = false;
-                let trusted = match event {
+                let follow_up = match event {
                     Event::Status(status) => {
                         session.state = match status {
                             Status::Connecting => TabState::Connecting,
@@ -670,9 +939,41 @@ impl SessionManager {
                             Status::Connected => TabState::Connected,
                         };
                         log::info!("session {}: {}", session.label, session.state.word());
-                        None
+                        if status == Status::Connected {
+                            session.backoff.reset();
+                            // The server accepted the password: now it may be saved.
+                            match (session.pending_login.take(), session.saved_id()) {
+                                (Some(password), Some(saved)) => {
+                                    Some(FollowUp::SaveLogin { saved, password })
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    Event::Prompt(Prompt::KeyPassphrase {
+                        retry: false,
+                        reply,
+                        ..
+                    }) if !locked
+                        && session
+                            .target
+                            .as_ref()
+                            .and_then(|t| t.saved)
+                            .is_some_and(|s| s.has_saved_passphrase) =>
+                    {
+                        // Answered from the vault on a background thread (decision 063).
+                        session
+                            .saved_id()
+                            .map(|saved| FollowUp::SavedPassphrase { saved, reply })
                     }
                     Event::Prompt(prompt) => {
+                        if matches!(prompt, Prompt::Password { .. }) {
+                            // A new question (for example after a wrong password): a copy kept
+                            // for saving belongs to the old answer.
+                            session.pending_login = None;
+                        }
                         if locked {
                             // No questions while locked: dropping the reply cancels.
                             log::info!("session {}: prompt cancelled (locked)", session.label);
@@ -689,7 +990,7 @@ impl SessionManager {
                         session.banner = Some(text);
                         None
                     }
-                    Event::NewHostKey(known) => Some(known),
+                    Event::NewHostKey(known) => Some(FollowUp::Trusted(known)),
                     Event::HostKeyChanged {
                         host,
                         port,
@@ -721,6 +1022,8 @@ impl SessionManager {
                             session.label,
                             close_kind(&reason)
                         );
+                        // Closed by shellf itself ("disconnect on lock"): never retried.
+                        let by_lock = session.close_note.is_some();
                         session.state = TabState::Disconnected {
                             reason: session
                                 .close_note
@@ -730,13 +1033,29 @@ impl SessionManager {
                         session.handle = None;
                         session.link.set_handle(None);
                         session.cancel_prompts();
-                        None
+                        let wanted = session
+                            .target
+                            .as_ref()
+                            .is_some_and(|t| t.keys.auto_reconnect);
+                        if wanted && !by_lock && end_kind(&reason).retries() {
+                            let due = session.backoff.schedule(std::time::Instant::now());
+                            let secs = due
+                                .saturating_duration_since(std::time::Instant::now())
+                                .as_secs();
+                            log::info!(
+                                "session {}: auto-reconnect in about {secs} s",
+                                session.label
+                            );
+                            Some(FollowUp::RetryScheduled(id))
+                        } else {
+                            None
+                        }
                     }
                 };
                 if used_dialog_id {
                     self.next_dialog += 1;
                 }
-                trusted
+                follow_up
             }
         }
     }
@@ -748,6 +1067,25 @@ fn pty_size(size: TermSize) -> PtySize {
         rows: size.rows,
         width_px: size.cols.saturating_mul(size.cell_width),
         height_px: size.rows.saturating_mul(size.cell_height),
+    }
+}
+
+/// The kind of close reason, for auto-reconnect.
+fn end_kind(reason: &shellf_ssh::CloseReason) -> crate::logic::reconnect::EndKind {
+    use crate::logic::reconnect::EndKind as K;
+    use shellf_ssh::CloseReason as R;
+    match reason {
+        R::Exited => K::Exited,
+        R::ByUser => K::ByUser,
+        R::AuthFailed(_) => K::AuthFailed,
+        R::HostKeyRejected | R::HostKeyChanged => K::HostKey,
+        R::Timeout => K::Timeout,
+        // A server that stops answering during login is treated like one that cannot be
+        // reached in time; a finished login command is like an exited shell.
+        R::LoginTimeout => K::Timeout,
+        R::CommandExited(_) => K::Exited,
+        R::Network(_) => K::Network,
+        R::Other(_) => K::Other,
     }
 }
 
