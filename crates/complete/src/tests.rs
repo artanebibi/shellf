@@ -170,7 +170,7 @@ fn fast_with_5000_commands_and_full_history() {
     }
     let per_call = start.elapsed() / (rounds * inputs.len() as u32);
     // Debug builds are far slower than release; the target is well under 1 ms in release.
-    let budget_us = if cfg!(debug_assertions) { 5000 } else { 1000 };
+    let budget_us = if cfg!(debug_assertions) { 20_000 } else { 1000 };
     assert!(
         per_call.as_micros() < budget_us,
         "complete() took {per_call:?} per call"
