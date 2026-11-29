@@ -14,7 +14,9 @@ backup and restore, installer).
 **Part 2 (owner's redesign round, decision 144):** see `docs/design/m6-owner-feedback.md`. Agent 1 (built 29 Nov,
 decisions 150–155): warm window themes, flat controls, VS Code-like title bar, interface size,
 settings page, resizable left panel, new seashell icon. Open: the paste dialog and search bar
-still use unscaled sizes. Agent 2 after it: home tab,
+still use unscaled sizes. Logic crates (decisions 160–161): `shellf-complete` (command autocomplete,
+~0.2 ms per keystroke), `shellf-import` (MobaXterm, ssh_config, PuTTY), DPAPI and the PuTTY
+registry in `shellf-win`; not wired into the UI yet. Agent 2 after it: home tab,
 tab drag, reorder, colours and names, command autocomplete, unlock with the Windows account.
 
 ## Built, waiting for the owner's test: M5 Map and status
