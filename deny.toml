@@ -23,6 +23,7 @@ ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser: gpui -> usvg / resvg -> fontdb, rustybuzz" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz: gpui -> usvg / resvg" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils: gpui -> gpui_http_client -> zed-async-tar -> async-std" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: AVX-512 backend only; shellf never enables it (no avx512 cfg, target-feature or target-cpu=native)" },
 ]
 
 [licenses]

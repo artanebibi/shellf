@@ -676,7 +676,9 @@ impl TerminalView {
             field.read(cx).focus(window);
             return;
         }
-        let field = cx.new(|cx| TextField::new(cx, "Search", false, 1));
+        let field = cx.new(|cx| {
+            TextField::new(cx, "Search", false, 1).compact(Some(super::icon::Icon::Search))
+        });
         self._search_subscriptions = vec![
             cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, _, cx| {
                 match event {
@@ -740,29 +742,29 @@ impl TerminalView {
                 .key_context("Overlay")
                 .on_action(cx.listener(Self::close_search))
                 .absolute()
-                .top(px(6.))
-                .right(px(16.))
-                .w(px(320.))
-                .p(px(8.))
-                .rounded(px(theme::radius::LG))
+                .top(theme::px(theme::space::SM))
+                .right(theme::px(theme::space::XL))
+                .w(theme::px(320.))
+                .p(theme::px(theme::space::MD))
+                .rounded(theme::px(theme::radius::LG))
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
                 .occlude()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(theme::px(theme::space::XS))
                 .child(field)
                 .child(
                     div()
-                        .text_size(px(theme::text::SM))
+                        .text_size(theme::px(theme::text::SM))
                         .text_color(theme::text_muted())
                         .child("Enter: older match \u{b7} Shift+Enter: newer \u{b7} Esc: close"),
                 )
                 .when_some(self.search_message.clone(), |d, m| {
                     d.child(
                         div()
-                            .text_size(px(theme::text::SM))
+                            .text_size(theme::px(theme::text::SM))
                             .text_color(theme::warning())
                             .child(m),
                     )
@@ -1019,15 +1021,15 @@ impl TerminalView {
                 .occlude()
                 .child(
                     div()
-                        .w(px(420.))
-                        .p(px(20.))
-                        .rounded(px(theme::radius::LG))
+                        .w(theme::px(420.))
+                        .p(theme::px(theme::space::XL))
+                        .rounded(theme::px(theme::radius::LG))
                         .bg(theme::surface())
                         .border_1()
                         .border_color(theme::border())
                         .flex()
                         .flex_col()
-                        .gap(px(12.))
+                        .gap(theme::px(theme::space::LG))
                         .child(dialog_title("Paste several lines?"))
                         .child(paragraph(format!(
                             "The text has {lines} lines. Each line break works like pressing \
@@ -1038,7 +1040,7 @@ impl TerminalView {
                             div()
                                 .flex()
                                 .justify_end()
-                                .gap(px(10.))
+                                .gap(theme::px(theme::space::MD))
                                 .child(button(
                                     "paste-cancel",
                                     "Cancel",
