@@ -16,7 +16,13 @@ decisions 150–155): warm window themes, flat controls, VS Code-like title bar,
 settings page, resizable left panel, new seashell icon. Open: the paste dialog and search bar
 still use unscaled sizes. Logic crates (decisions 160–161): `shellf-complete` (command autocomplete,
 ~0.2 ms per keystroke), `shellf-import` (MobaXterm, ssh_config, PuTTY), DPAPI and the PuTTY
-registry in `shellf-win`; not wired into the UI yet. Agent 2 after it: home tab,
+registry in `shellf-win`. Agent 2 (built 29 Nov, decisions 170–173): tab names and colours,
+drag to reorder and to split, Home tab, command autocomplete in the terminal, import dialog,
+"open without the master password" (DPAPI). 558 tests pass here. Notes: each command typed in a
+saved session writes the vault once (fine, could be batched later); switching the Windows-account
+option off does not invalidate a copy of the key file taken earlier, only the next password change
+does (decision 173); `deny.toml` ignores RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend only,
+never enabled here). Next: macros, encrypted backup and restore, installer. Agent 2 after it: home tab,
 tab drag, reorder, colours and names, command autocomplete, unlock with the Windows account.
 
 ## Built, waiting for the owner's test: M5 Map and status
