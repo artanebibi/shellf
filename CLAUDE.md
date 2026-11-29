@@ -61,6 +61,8 @@ These notes are not part of the spec; they record how this repository works toda
   panic messages, so `expect(...)`/`panic!` texts and error `Display` strings must never contain
   secrets or machine data either.
 - **Subagents:** the owner asked that subagents run Claude Opus 5.5 at medium effort or lower.
+- **Hard rule 6 exception (owner, 29 Nov 2026, decision 144):** an opt-in setting may unlock the
+  vault with a DPAPI-protected key for the current Windows account instead of the master password.
 - **From M3 on (owner, 28 Nov 2026, to save usage):** agents only for development work, as few as
   possible; no separate reviewer, tester or fix agents. The lead checks the merged diff itself
   and keeps PROGRESS.md and reports short.

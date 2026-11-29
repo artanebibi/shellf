@@ -1,0 +1,5 @@
+# 144: Owner's redesign round and unlocking with the Windows account
+
+- **Context:** on 29 Nov 2026 the owner asked for a full visual redesign, a VS Code-like title bar, new tab features, command autocomplete and "an option to log in without the password" (`docs/design/m6-owner-feedback.md`). The last one touches hard rule 6 and the Decisions table ("a master password is required at every app start"); the owner asked for it explicitly.
+- **Decision:** the redesign comes first (one agent), then the tab and terminal features (a second agent, on top of the new design), then the rest of M6. The password-free option is opt-in, off by default, and needs the master password to switch on: it keeps the vault encrypted and stores its key protected by Windows DPAPI for the current Windows account, so shellf opens without a password for that Windows user only. The master password and recovery key still work and are still needed on another PC.
+- **Why:** owner's choice; DPAPI keeps the files encrypted at rest (hard rule 5) and limits the convenience to the owner's own Windows login. This is the only exception to hard rule 6.

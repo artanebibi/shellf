@@ -11,6 +11,10 @@ the owner's screenshot (Lucide icons, ISC), remote monitoring bar under every pa
 app icon, new home screen. Screen-share mode is dropped. Next: the rest of M6 (macros, import,
 backup and restore, installer).
 
+**Part 2 (owner's redesign round, decision 144):** see `docs/design/m6-owner-feedback.md`. Agent 1: design
+system, title bar, settings page, icon, scale option, resizable panels. Agent 2 after it: home tab,
+tab drag, reorder, colours and names, command autocomplete, unlock with the Windows account.
+
 ## Built, waiting for the owner's test: M5 Map and status
 
 **Built 28 Nov 2026** by one development agent. 497 tests pass here, including TCP checks
