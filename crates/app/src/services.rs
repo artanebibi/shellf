@@ -388,6 +388,23 @@ impl Services {
         .detach();
     }
 
+    /// Records a command run in saved session `saved` in the vault's history for
+    /// autocomplete (decision 161). The line moves into the edit and is wiped after it.
+    pub fn record_command(
+        self: &Rc<Self>,
+        saved: shellf_core::SessionId,
+        line: zeroize::Zeroizing<String>,
+        cx: &mut App,
+    ) {
+        let edit = self.edit_vault(move |data| data.record_command(saved, &line), cx);
+        cx.spawn(async move |_| {
+            if edit.await.is_err() {
+                log::info!("a command line was not added to the vault history (locked or busy)");
+            }
+        })
+        .detach();
+    }
+
     /// Remembers in the vault that `saved` was opened (home screen's recent sessions).
     fn note_opened(self: &Rc<Self>, saved: shellf_core::SessionId, cx: &mut App) {
         let at = std::time::SystemTime::now()
@@ -585,13 +602,15 @@ impl Services {
         let snapshot = self.read_vault(
             move |data| {
                 let fresh = saved.map(|saved| Target::from_vault(data, saved));
-                (data.known_hosts.clone(), fresh)
+                // The saved session's command history, for autocomplete (decision 161).
+                let history = saved.and_then(|saved| data.command_history(saved).cloned());
+                (data.known_hosts.clone(), fresh, history)
             },
             cx,
         );
         let services = self.clone();
         cx.spawn(async move |cx| {
-            let Some((known_hosts, fresh)) = snapshot.await else {
+            let Some((known_hosts, fresh, history)) = snapshot.await else {
                 log::warn!("session s{id}: not started, the vault is locked");
                 let _ = cx.update(|cx| {
                     services
@@ -622,8 +641,9 @@ impl Services {
                         // palette, cursor, scrollback and font size follow it.
                         let config = services.term_config_for(Some(&fresh.0.look));
                         let mut sessions = services.sessions.borrow_mut();
-                        if let Some(session) = sessions.get(id) {
+                        if let Some(session) = sessions.get_mut(id) {
                             session.terminal.set_config(config);
+                            session.complete.history = history.unwrap_or_default();
                         }
                         sessions.start(id, known_hosts, Some(fresh));
                     }

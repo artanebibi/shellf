@@ -194,6 +194,8 @@ pub struct TerminalSettings {
     pub confirm_multiline_paste: bool,
     /// Backspace sends Ctrl+H (`^H`) instead of DEL (`^?`).
     pub backspace_sends_ctrl_h: bool,
+    /// Command autocomplete at the shell prompt (decision 161): ghost text and Ctrl+Space.
+    pub autocomplete: bool,
 }
 
 impl Default for TerminalSettings {
@@ -205,6 +207,7 @@ impl Default for TerminalSettings {
             right_click_paste: true,
             confirm_multiline_paste: true,
             backspace_sends_ctrl_h: false,
+            autocomplete: true,
         }
     }
 }
@@ -345,6 +348,7 @@ mod tests {
                 right_click_paste: false,
                 confirm_multiline_paste: false,
                 backspace_sends_ctrl_h: true,
+                autocomplete: false,
             },
             disconnect_on_lock: true,
             appearance: AppearanceSettings {

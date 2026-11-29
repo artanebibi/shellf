@@ -11,6 +11,8 @@ mod app;
 #[cfg(windows)]
 mod appearance;
 #[cfg(windows)]
+mod completion;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 mod highlighting;

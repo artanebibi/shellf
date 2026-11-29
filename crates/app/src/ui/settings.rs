@@ -594,6 +594,18 @@ impl SettingsView {
                 "Backspace sends Ctrl+H (^H) instead of DEL (^?)",
                 |t| t.backspace_sends_ctrl_h = !t.backspace_sends_ctrl_h,
             ))
+            .child(subheading("Autocomplete"))
+            .child(toggle(
+                "autocomplete",
+                terminal.autocomplete,
+                "Suggest commands while typing at the shell prompt",
+                |t| t.autocomplete = !t.autocomplete,
+            ))
+            .child(paragraph(
+                "The suggestion shows greyed out after the cursor: \u{2192} or End accepts it, \
+                 Ctrl+Space lists more. Tab stays the shell's own completion. Commands you \
+                 run in a saved session are remembered in the vault only.",
+            ))
             .child(subheading("Sessions"))
             .child(checkbox(
                 "open-on-single-click",

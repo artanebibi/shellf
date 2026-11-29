@@ -95,6 +95,16 @@ pub struct VaultData {
     /// Recently opened saved sessions, newest first (home screen, decision 142). Kept here
     /// because when a machine was used is machine data.
     pub recent: Vec<RecentOpen>,
+    /// Commands typed in shellf, per saved session, for autocomplete (decision 161).
+    pub command_history: Vec<CommandHistory>,
+}
+
+/// The commands typed in one saved session (machine data: only ever in the vault).
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct CommandHistory {
+    #[zeroize(skip)]
+    pub session: SessionId,
+    pub history: shellf_complete::History,
 }
 
 /// A saved session and when it was last opened.
@@ -109,6 +119,41 @@ pub struct RecentOpen {
 impl VaultData {
     /// How many recently opened sessions are remembered.
     pub const RECENT_MAX: usize = 12;
+
+    /// The command history of saved session `session`, if any.
+    pub fn command_history(&self, session: SessionId) -> Option<&shellf_complete::History> {
+        self.command_history
+            .iter()
+            .find(|h| h.session == session)
+            .map(|h| &h.history)
+    }
+
+    /// Records a command run in saved session `session`. Histories of sessions that no
+    /// longer exist are dropped on the way. False if `session` is not saved.
+    pub fn record_command(&mut self, session: SessionId, line: &str) -> bool {
+        let sessions = &self.sessions;
+        self.command_history
+            .retain(|h| sessions.iter().any(|s| s.id == h.session));
+        if !self.sessions.iter().any(|s| s.id == session) {
+            return false;
+        }
+        let index = match self
+            .command_history
+            .iter()
+            .position(|h| h.session == session)
+        {
+            Some(i) => i,
+            None => {
+                self.command_history.push(CommandHistory {
+                    session,
+                    history: shellf_complete::History::new(),
+                });
+                self.command_history.len() - 1
+            }
+        };
+        self.command_history[index].history.record(line);
+        true
+    }
 
     /// Notes that `session` was opened at `at` (seconds since 1970).
     pub fn note_opened(&mut self, session: SessionId, at: u64) {
@@ -128,6 +173,7 @@ impl fmt::Debug for VaultData {
             .field("highlight_sets", &self.highlight_sets.len())
             .field("tunnels", &self.tunnels.len())
             .field("recent", &self.recent.len())
+            .field("command_history", &self.command_history.len())
             .finish()
     }
 }
@@ -1127,6 +1173,7 @@ mod tests {
                 session: SessionId::new(),
                 at: 1_795_780_000,
             }],
+            command_history: Vec::new(),
         }
     }
 
@@ -1237,5 +1284,24 @@ mod tests {
             data.note_opened(SessionId::new(), 4);
         }
         assert_eq!(data.recent.len(), VaultData::RECENT_MAX);
+    }
+
+    #[test]
+    fn command_history_per_saved_session() {
+        let mut data = sample();
+        let id = data.sessions[0].id;
+        assert!(data.record_command(id, "systemctl status nginx"));
+        assert!(data.record_command(id, "ls"));
+        assert!(!data.record_command(SessionId::new(), "ls"));
+        assert_eq!(data.command_history(id).map(|h| h.len()), Some(2));
+        // Round trip through the vault body format.
+        let bytes = rmp_serde::to_vec_named(&data).expect("serialize");
+        let back: VaultData = rmp_serde::from_slice(&bytes).expect("parse");
+        assert_eq!(back.command_history(id).map(|h| h.len()), Some(2));
+        // A deleted session's history goes at the next record.
+        data.sessions.clear();
+        assert!(!data.record_command(id, "ls"));
+        assert!(data.command_history.is_empty());
+        assert!(format!("{data:?}").contains("command_history: 0"));
     }
 }

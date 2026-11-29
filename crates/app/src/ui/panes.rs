@@ -277,9 +277,13 @@ impl PaneArea {
         };
         let view = self.view_for(id, window, cx);
         let monitor_bar = {
-            let enabled = self.services.settings.borrow().remote_monitoring;
+            let (enabled, autocomplete) = {
+                let settings = self.services.settings.borrow();
+                (settings.remote_monitoring, settings.terminal.autocomplete)
+            };
             let mut sessions = self.services.sessions.borrow_mut();
             crate::monitoring::sync(&mut sessions, id, enabled);
+            crate::completion::sync(&mut sessions, id, autocomplete);
             sessions
                 .get(id)
                 .filter(|s| enabled && s.state == TabState::Connected)

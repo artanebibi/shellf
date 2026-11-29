@@ -504,6 +504,7 @@ pub(crate) mod tests {
                 session: shellf_core::SessionId::new(),
                 at: 1_795_780_000,
             }],
+            command_history: Vec::new(),
         }
     }
 

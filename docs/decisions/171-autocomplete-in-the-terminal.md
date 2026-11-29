@@ -1,0 +1,5 @@
+# 171: Command autocomplete in the terminal (decision 161 on screen)
+
+- **Context:** shellf cannot see the shell's line editor, yet the owner wants fish-like suggestions at the prompt.
+- **Decision:** `logic::command_line::LineTracker` follows the keys shellf sends: text adds, Backspace and Ctrl+W remove, Enter/Ctrl+C/Ctrl+U start over; Tab, arrows, Home and other control keys make the line unknown (no suggestion) until the next new line; keys on the alternate screen are not followed. Ghost text is drawn dim from the cursor; → or End takes it, Ctrl+Space opens a list (↑/↓, Enter, Esc). `compgen -c` runs once per connection on its own exec channel (bash only, 1 MB and 20 s caps). History lives in `VaultData::command_history` per saved session (recorded with one vault edit per command run), quick connect tabs keep theirs in memory; MultiExec shows no ghost text and records nothing. Settings → Terminal → Autocomplete switches it off.
+- **Why:** following sent keys is predictable and needs no shell integration; one small vault edit per command is cheap and keeps history encrypted (hard rule 5).

@@ -25,6 +25,7 @@ use shellf_ssh::{
 };
 use shellf_term::{TermConfig, TermHost, TermSize, Terminal};
 
+use crate::logic::command_line::KeyEffect;
 use crate::logic::multiexec::MultiExec;
 use crate::logic::panes::{Axis, Layout, MAIN_WINDOW, Removed, TabId, WindowKey};
 use crate::logic::reconnect::{Reached, should_retry};
@@ -406,6 +407,8 @@ pub enum UiMsg {
     Cwd(SessionId, shellf_sftp::CwdReport),
     /// Remote monitoring (decision 141): a report for one start of a tab's monitor.
     Monitor(SessionId, u64, crate::monitoring::MonitorMsg),
+    /// The server's command names for autocomplete (decision 161).
+    Commands(SessionId, Vec<String>),
 }
 
 /// The terminal's host: forwards everything to the UI channel or to the session.
@@ -549,6 +552,8 @@ pub struct Session {
     pub files: crate::files::TabFiles,
     /// Remote monitoring of this tab's connection (decision 141).
     pub monitor: crate::monitoring::TabMonitor,
+    /// Command autocomplete (decision 161): typed line, history, server commands.
+    pub complete: crate::completion::TabComplete,
     /// Tunnels running on this tab's connection (spec F7).
     pub tunnels: Vec<(shellf_core::TunnelId, shellf_ssh::TunnelHandle)>,
     /// Tunnels the user started while this tab was connecting: started once it is up.
@@ -973,6 +978,40 @@ impl SessionManager {
         sent
     }
 
+    /// Follows input sent with [`Self::send_each`] in each receiving tab's typed-line
+    /// tracker (autocomplete, decision 161). Returns the line `origin` ran, if any, and only
+    /// when the input went to `origin` alone (MultiExec lines are not recorded).
+    /// `follow` is false on the alternate screen: the keys are for a full-screen program.
+    pub fn track_input(
+        &mut self,
+        origin: SessionId,
+        follow: bool,
+        mut track: impl FnMut(&mut crate::logic::command_line::LineTracker) -> KeyEffect,
+    ) -> Option<zeroize::Zeroizing<String>> {
+        if !follow {
+            return None;
+        }
+        let broadcast = self.multiexec.is_target(origin);
+        let mut ran = None;
+        for session in &mut self.sessions {
+            let wanted = if broadcast {
+                self.multiexec.includes(session.id)
+            } else {
+                session.id == origin
+            };
+            if !wanted || session.state.can_reconnect() {
+                continue;
+            }
+            if let KeyEffect::Ran(line) = track(&mut session.complete.tracker)
+                && !broadcast
+            {
+                session.complete.history.record(&line);
+                ran = Some(line);
+            }
+        }
+        ran
+    }
+
     /// Ctrl+= / Ctrl+- for a session with its own font size (P-009): changes its zoom so
     /// the size stays in `range`. False if the session follows the Settings font size.
     pub fn zoom(&mut self, id: SessionId, step: f32, range: (f32, f32)) -> bool {
@@ -1028,6 +1067,7 @@ impl SessionManager {
             hop: None,
             files: Default::default(),
             monitor: Default::default(),
+            complete: Default::default(),
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
@@ -1167,6 +1207,7 @@ impl SessionManager {
             hop: None,
             files: Default::default(),
             monitor: Default::default(),
+            complete: Default::default(),
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
@@ -1425,6 +1466,12 @@ impl SessionManager {
             UiMsg::Monitor(id, generation, msg) => {
                 if let Some(s) = self.get_mut(id) {
                     s.monitor.apply(generation, msg);
+                }
+                None
+            }
+            UiMsg::Commands(id, names) => {
+                if let Some(s) = self.get_mut(id) {
+                    s.complete.set_commands(names);
                 }
                 None
             }
