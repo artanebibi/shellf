@@ -1,0 +1,445 @@
+# shellf's bundled list of common Linux commands, their common options and one-line
+# descriptions. Written for shellf from general knowledge of the tools (MIT OR Apache-2.0);
+# nothing here is copied from bash-completion, fish or any other GPL source.
+#
+# Format: a command line is `name | description`. An indented line under it is an option:
+# `-s, --long | description` (one or more flags separated by ", ").
+alias | Define or show command aliases
+apt | Install, update and remove packages (Debian, Ubuntu)
+  install | Install packages
+  remove | Remove packages
+  purge | Remove packages and their configuration
+  update | Refresh the package lists
+  upgrade | Upgrade installed packages
+  full-upgrade | Upgrade, removing packages if needed
+  search | Search package descriptions
+  show | Show package details
+  list | List packages
+  autoremove | Remove packages nobody needs any more
+  -y, --yes | Answer yes to every question
+apt-get | Low-level package tool (Debian, Ubuntu)
+  install | Install packages
+  remove | Remove packages
+  update | Refresh the package lists
+  upgrade | Upgrade installed packages
+  -y | Answer yes to every question
+awk | Pattern scanning and text processing
+  -F | Field separator
+  -v | Set a variable
+basename | Strip the folder part from a path
+bash | GNU Bourne-Again shell
+  -c | Run the given command string
+  -x | Print commands as they run
+bg | Resume a job in the background
+cat | Print and join files
+  -n, --number | Number all lines
+  -A, --show-all | Show non-printing characters
+cd | Change the working folder
+chgrp | Change group ownership
+  -R, --recursive | Work on folders recursively
+chmod | Change file permissions
+  -R, --recursive | Work on folders recursively
+  -v, --verbose | Report every file processed
+chown | Change file owner and group
+  -R, --recursive | Work on folders recursively
+  -h, --no-dereference | Change symbolic links themselves
+clear | Clear the screen
+cp | Copy files and folders
+  -r, -R, --recursive | Copy folders recursively
+  -a, --archive | Copy recursively, keeping attributes
+  -i, --interactive | Ask before overwriting
+  -f, --force | Overwrite without asking
+  -p | Keep mode, owner and timestamps
+  -v, --verbose | Explain what is being done
+  -u, --update | Copy only when the source is newer
+crontab | Edit scheduled jobs
+  -e | Edit the crontab
+  -l | List the crontab
+  -r | Remove the crontab
+curl | Transfer data from or to a URL
+  -o, --output | Write output to a file
+  -O, --remote-name | Save under the remote file name
+  -L, --location | Follow redirects
+  -I, --head | Fetch headers only
+  -s, --silent | No progress output
+  -X, --request | Request method
+  -H, --header | Extra header
+  -d, --data | Send data in a POST request
+  -k, --insecure | Skip TLS certificate checks
+  -v, --verbose | Show the request and response
+cut | Cut out fields or columns of lines
+  -d, --delimiter | Field delimiter
+  -f, --fields | Fields to keep
+  -c, --characters | Characters to keep
+date | Print or set the date and time
+  -u, --utc | Use UTC
+  -d, --date | Show the given time instead of now
+dd | Copy and convert raw data
+df | Show free disk space
+  -h, --human-readable | Sizes like 1K, 2M, 3G
+  -T, --print-type | Show file system type
+  -i, --inodes | Show inode use
+diff | Compare files line by line
+  -u, --unified | Unified output format
+  -r, --recursive | Compare folders recursively
+  -q, --brief | Report only whether files differ
+dig | DNS lookup
+dirname | Strip the last part from a path
+dmesg | Show kernel messages
+  -T, --ctime | Readable timestamps
+  -w, --follow | Wait for new messages
+  -H, --human | Readable output
+dnf | Install, update and remove packages (Fedora, RHEL)
+  install | Install packages
+  remove | Remove packages
+  update | Update packages
+  search | Search packages
+  info | Show package details
+  list | List packages
+  -y, --assumeyes | Answer yes to every question
+docker | Manage containers
+  ps | List containers
+  images | List images
+  run | Run a command in a new container
+  exec | Run a command in a running container
+  logs | Show a container's logs
+  start | Start containers
+  stop | Stop containers
+  restart | Restart containers
+  rm | Remove containers
+  rmi | Remove images
+  pull | Download an image
+  build | Build an image
+  compose | Manage multi-container apps
+  inspect | Show low-level details
+  stats | Live resource use of containers
+  -a, --all | Include stopped containers
+  -f, --follow | Follow log output
+  -it | Interactive with a terminal
+du | Show disk use of files and folders
+  -h, --human-readable | Sizes like 1K, 2M, 3G
+  -s, --summarize | Only a total for each argument
+  -d, --max-depth | Limit folder depth
+  -c, --total | Print a grand total
+echo | Print a line of text
+  -n | No trailing newline
+  -e | Interpret backslash escapes
+env | Show or change the environment for a command
+exit | Leave the shell
+export | Set an environment variable for child processes
+fg | Bring a job to the foreground
+file | Detect a file's type
+find | Search for files in a folder tree
+  -name | Match the file name (pattern)
+  -iname | Match the file name, ignoring case
+  -type | File type: f file, d folder, l link
+  -mtime | Modified n days ago
+  -size | Match the file size
+  -maxdepth | Limit folder depth
+  -exec | Run a command on each match
+  -delete | Delete matches
+  -user | Owned by a user
+  -perm | Match permissions
+free | Show memory use
+  -h, --human | Sizes like 1K, 2M, 3G
+  -m, --mebi | Sizes in MiB
+git | Version control
+  status | Show the working tree status
+  log | Show commit history
+  diff | Show changes
+  add | Stage changes
+  commit | Record changes
+  push | Upload commits
+  pull | Fetch and merge
+  fetch | Download objects and refs
+  checkout | Switch branches or restore files
+  switch | Switch branches
+  branch | List, create or delete branches
+  merge | Join histories
+  rebase | Reapply commits on another base
+  clone | Copy a repository
+  stash | Set changes aside
+  reset | Reset the current HEAD
+  remote | Manage remotes
+  tag | Manage tags
+  show | Show an object
+grep | Print lines that match a pattern
+  -i, --ignore-case | Ignore case
+  -r, --recursive | Search folders recursively
+  -n, --line-number | Show line numbers
+  -v, --invert-match | Print lines that do not match
+  -l, --files-with-matches | Print only file names
+  -c, --count | Count matching lines
+  -E, --extended-regexp | Extended regular expressions
+  -F, --fixed-strings | Plain text, not a pattern
+  -w, --word-regexp | Match whole words
+  -A, --after-context | Lines after each match
+  -B, --before-context | Lines before each match
+  -C, --context | Lines around each match
+  --color | Colour the matches
+groups | Show a user's groups
+gunzip | Decompress .gz files
+gzip | Compress files
+  -d, --decompress | Decompress
+  -k, --keep | Keep the input file
+  -r, --recursive | Work on folders recursively
+head | Print the first lines of files
+  -n, --lines | Number of lines
+  -c, --bytes | Number of bytes
+history | Show the shell's command history
+hostname | Show or set the host name
+  -I, --all-ip-addresses | Show all IP addresses
+htop | Interactive process viewer
+id | Show user and group ids
+ifconfig | Show or configure network interfaces (older systems)
+ip | Show and change network settings
+  addr | Addresses
+  link | Network interfaces
+  route | Routing table
+  neigh | Neighbour (ARP) table
+  -br, -brief | Short output
+  -c, -color | Coloured output
+iptables | IPv4 packet filter rules
+  -L, --list | List rules
+  -n, --numeric | Numeric addresses and ports
+  -v, --verbose | Verbose output
+journalctl | Show the systemd journal
+  -u, --unit | Messages of one unit
+  -f, --follow | Follow new messages
+  -n, --lines | Number of recent lines
+  -b, --boot | Messages of this boot
+  -e, --pager-end | Jump to the end
+  -p, --priority | Filter by priority
+  --since | Messages since a time
+  -x, --catalog | Add explanations
+jobs | List the shell's jobs
+kill | Send a signal to a process
+  -9 | Kill at once (SIGKILL)
+  -l | List signal names
+killall | Kill processes by name
+less | View a file one screen at a time
+  -N | Show line numbers
+  -S | Do not wrap long lines
+  -R | Show colours
+ln | Create links
+  -s, --symbolic | Symbolic link
+  -f, --force | Replace existing files
+lsblk | List block devices
+  -f, --fs | Show file systems
+lsof | List open files
+  -i | Network connections
+  -p | Files of a process
+ls | List folder contents
+  -l | Long listing
+  -a, --all | Include hidden files
+  -A, --almost-all | Hidden files, without . and ..
+  -h, --human-readable | Sizes like 1K, 2M, 3G
+  -t | Sort by time, newest first
+  -S | Sort by size, largest first
+  -r, --reverse | Reverse the order
+  -R, --recursive | List folders recursively
+  -d, --directory | List folders themselves
+  -1 | One entry per line
+  --color | Colour the output
+make | Build programs from a Makefile
+  -j, --jobs | Parallel jobs
+  -C, --directory | Change folder first
+man | Show a command's manual
+mkdir | Create folders
+  -p, --parents | Create parent folders as needed
+  -v, --verbose | Report each folder created
+more | View a file one screen at a time
+mount | Mount a file system
+mv | Move or rename files
+  -i, --interactive | Ask before overwriting
+  -f, --force | Overwrite without asking
+  -n, --no-clobber | Never overwrite
+  -v, --verbose | Explain what is being done
+nano | Simple text editor
+nc | Read and write network connections (netcat)
+  -l | Listen
+  -v | Verbose
+  -z | Scan without sending data
+netstat | Network connections (older systems)
+  -t | TCP
+  -u | UDP
+  -l | Listening sockets
+  -n | Numeric addresses
+  -p | Show the program
+nice | Run a program with a different priority
+nohup | Run a command that keeps going after logout
+nslookup | DNS lookup
+passwd | Change a password
+ping | Send ICMP echo requests
+  -c | Number of requests
+  -i | Seconds between requests
+  -W | Timeout in seconds
+pkill | Signal processes by name
+  -f | Match the full command line
+  -u | Processes of a user
+printenv | Print environment variables
+ps | Show running processes
+  aux | All processes, user-oriented
+  -e | All processes
+  -f | Full format
+  -u | Processes of a user
+  -p | Process ids
+  --forest | Show the process tree
+pwd | Print the working folder
+reboot | Restart the machine
+rm | Remove files or folders
+  -r, -R, --recursive | Remove folders and their contents
+  -f, --force | Never ask, ignore missing files
+  -i | Ask before every removal
+  -v, --verbose | Explain what is being done
+rmdir | Remove empty folders
+rsync | Fast, versatile file copy
+  -a, --archive | Archive mode (recursive, keeps attributes)
+  -v, --verbose | Verbose
+  -z, --compress | Compress during transfer
+  -P | Progress and resume partial files
+  -n, --dry-run | Show what would happen
+  --delete | Delete files missing from the source
+  -e | Remote shell to use
+scp | Copy files over SSH
+  -r | Copy folders recursively
+  -P | Port
+  -i | Identity (key) file
+screen | Terminal multiplexer
+  -S | Name a new session
+  -r | Reattach a session
+  -ls | List sessions
+sed | Stream editor
+  -i, --in-place | Edit files in place
+  -n, --quiet | Print only on request
+  -e, --expression | Add a script
+  -E, -r | Extended regular expressions
+seq | Print a sequence of numbers
+service | Run a System V init script
+shutdown | Power off or restart the machine
+  -h | Halt
+  -r | Restart
+  now | At once
+sleep | Wait for a time
+sort | Sort lines
+  -n, --numeric-sort | Numeric order
+  -r, --reverse | Reverse the order
+  -u, --unique | Drop duplicates
+  -k, --key | Sort by a field
+  -h, --human-numeric-sort | Sizes like 2K, 1G
+ss | Show sockets
+  -t | TCP
+  -u | UDP
+  -l | Listening sockets
+  -n | Numeric addresses
+  -p | Show the process
+  -tulpn | Listening TCP and UDP with processes
+ssh | Secure shell client
+  -p | Port
+  -i | Identity (key) file
+  -J | Jump host
+  -L | Local port forward
+  -R | Remote port forward
+  -D | SOCKS proxy
+  -v | Verbose
+ssh-keygen | Create and manage SSH keys
+  -t | Key type
+  -f | Key file
+  -R | Remove a host from known_hosts
+  -l | Show a key's fingerprint
+stat | Show file status
+su | Switch user
+  - | Start a login shell
+sudo | Run a command as another user
+  -i | Login shell as root
+  -u | Run as this user
+  -s | Run a shell
+  -E | Keep the environment
+systemctl | Control systemd services
+  status | Show a unit's status
+  start | Start units
+  stop | Stop units
+  restart | Restart units
+  reload | Reload units' configuration
+  enable | Start units at boot
+  disable | Do not start units at boot
+  daemon-reload | Reload systemd's configuration
+  list-units | List loaded units
+  is-active | Check whether units are running
+  --failed | Only failed units
+  --now | Also start or stop
+tail | Print the last lines of files
+  -n, --lines | Number of lines
+  -f, --follow | Follow new lines
+  -F | Follow, even across rotation
+tar | Pack and unpack archives
+  -c, --create | Create an archive
+  -x, --extract | Extract an archive
+  -t, --list | List an archive's contents
+  -v, --verbose | List files processed
+  -f, --file | Archive file
+  -z, --gzip | gzip compression
+  -j, --bzip2 | bzip2 compression
+  -J, --xz | xz compression
+  -C, --directory | Change folder first
+  -xzf | Extract a .tar.gz file
+  -czf | Create a .tar.gz file
+tee | Copy input to a file and the screen
+  -a, --append | Append to the file
+time | Time a command
+tmux | Terminal multiplexer
+  new | New session
+  attach | Attach a session
+  ls | List sessions
+  kill-session | Kill a session
+  -s | Session name
+  -t | Target session
+top | Show processes live
+touch | Create files or change their timestamps
+tr | Translate or delete characters
+traceroute | Show the route packets take
+type | Describe how a command name is resolved
+umount | Unmount a file system
+uname | Show system information
+  -a, --all | All information
+  -r, --kernel-release | Kernel release
+uniq | Drop repeated lines
+  -c, --count | Prefix lines with counts
+  -d, --repeated | Only repeated lines
+unzip | Extract .zip archives
+  -l | List contents
+  -d | Extract into a folder
+uptime | Show how long the system has been running
+useradd | Create a user
+  -m | Create the home folder
+  -s | Login shell
+  -G | Extra groups
+usermod | Change a user
+  -aG | Add to extra groups
+vi | Text editor
+vim | Text editor
+watch | Run a command again and again
+  -n | Seconds between runs
+  -d | Highlight changes
+wc | Count lines, words and bytes
+  -l, --lines | Lines
+  -w, --words | Words
+  -c, --bytes | Bytes
+wget | Download files
+  -O | Output file
+  -c, --continue | Resume a partial download
+  -q, --quiet | No output
+which | Show the full path of a command
+whoami | Print the current user name
+xargs | Build command lines from input
+  -I | Replace a string with each input
+  -n | Arguments per command
+  -0 | Input separated by NUL
+yum | Install, update and remove packages (older RHEL, CentOS)
+  install | Install packages
+  remove | Remove packages
+  update | Update packages
+  search | Search packages
+  -y | Answer yes to every question
+zip | Create .zip archives
+  -r | Add folders recursively

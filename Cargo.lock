@@ -5230,6 +5230,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shellf-complete"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "serde",
+ "zeroize",
+]
+
+[[package]]
 name = "shellf-core"
 version = "0.1.0"
 dependencies = [
@@ -5256,6 +5265,14 @@ dependencies = [
  "regex",
  "shellf-core",
  "shellf-term",
+]
+
+[[package]]
+name = "shellf-import"
+version = "0.1.0"
+dependencies = [
+ "shellf-core",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,0 +1,18 @@
+[package]
+name = "shellf-complete"
+description = "shellf Linux command autocomplete: bundled command list, server commands, history (no AI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rmp-serde.workspace = true
+
+[lints]
+workspace = true
