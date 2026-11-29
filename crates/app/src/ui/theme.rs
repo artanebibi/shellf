@@ -238,3 +238,19 @@ pub fn status(state: &shellf_status::State) -> Rgba {
         State::Checking | State::NotChecked | State::BehindJump => text_disabled(),
     }
 }
+
+/// The colours a tab can take (right-click → Colour): warm, readable on light and dark
+/// window themes. Names and RGB values.
+pub const TAB_COLORS: [(&str, u32); 6] = [
+    ("Amber", 0xd9a441),
+    ("Terracotta", 0xc8664a),
+    ("Rose", 0xc75b7a),
+    ("Olive", 0x8a9a4b),
+    ("Teal", 0x3f9a8f),
+    ("Slate blue", 0x5f7fb8),
+];
+
+/// The colour of tab colour `index`, if there is one.
+pub fn tab_color(index: usize) -> Option<Rgba> {
+    TAB_COLORS.get(index).map(|&(_, c)| rgb(c))
+}

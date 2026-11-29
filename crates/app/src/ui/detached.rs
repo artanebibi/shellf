@@ -187,9 +187,17 @@ impl DetachedView {
         let focused = sessions
             .focused_in(self.key)
             .and_then(|id| sessions.get(id));
+        let own = sessions
+            .layout()
+            .active_tab(self.key)
+            .and_then(|t| t.name.as_ref())
+            .map(|n| n.0.clone());
         let (title, dot) = match focused {
-            // A per-frame copy for drawing: `user@host` is machine data.
-            Some(s) => (SharedString::from(s.title.clone()), state_dot(&s.state)),
+            // A per-frame copy for drawing (machine data).
+            Some(s) => (
+                SharedString::from(s.tab_title(own.as_deref())),
+                state_dot(&s.state),
+            ),
             None => (SharedString::default(), theme::text_muted()),
         };
         let multiexec = sessions.multiexec().is_on();

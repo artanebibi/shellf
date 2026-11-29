@@ -21,6 +21,8 @@ pub struct MenuItem {
     note: Option<&'static str>,
     on_click: Option<Handler>,
     danger: bool,
+    /// A colour square in front of the label (tab colours).
+    swatch: Option<gpui::Rgba>,
 }
 
 impl MenuItem {
@@ -34,6 +36,7 @@ impl MenuItem {
             note: None,
             on_click: Some(Box::new(on_click)),
             danger: false,
+            swatch: None,
         }
     }
 
@@ -46,7 +49,19 @@ impl MenuItem {
             note: Some(note),
             on_click: None,
             danger: false,
+            swatch: None,
         }
+    }
+
+    /// A colour square in front of the label (`None`: an empty, outlined square).
+    pub fn swatch(mut self, color: Option<gpui::Rgba>) -> Self {
+        self.swatch = Some(color.unwrap_or(gpui::Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        }));
+        self
     }
 
     /// Drawn in red (Delete).
@@ -82,6 +97,20 @@ pub fn context_menu(
             .px(px(10.))
             .py(px(5.))
             .rounded(px(theme::radius::MD))
+            .flex()
+            .items_center()
+            .gap(px(theme::space::MD))
+            .when_some(item.swatch, |r, c| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .size(px(12.))
+                        .rounded(px(theme::radius::SM))
+                        .bg(c)
+                        .border_1()
+                        .border_color(theme::border()),
+                )
+            })
             .child(item.label);
         let row = if item.enabled {
             let handler = item.on_click;

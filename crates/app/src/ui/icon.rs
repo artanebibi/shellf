@@ -53,6 +53,7 @@ icons! {
     HardDrive => "hard-drive",
     Highlighter => "highlighter",
     History => "history",
+    Home => "house",
     Info => "info",
     Key => "key-round",
     Lock => "lock",

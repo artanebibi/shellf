@@ -1,0 +1,5 @@
+# 170: Tab names, colours, dragging and the Home tab (owner feedback items 5 and 6)
+
+- **Context:** the owner wants tabs renamed and coloured, reordered and split by dragging, the laptop's name never shown, and the home screen as a tab.
+- **Decision:** a tab shows its own name (Rename, memory only), else the saved session's name, else the host or IP; the remote window title (OSC 0/2) is no longer drawn. Name and colour (six warm choices or none, a 3 px bar on top) live on `logic::panes::Tab` (name has a redacting `Debug`). Dragging uses GPUI 0.2.2 `on_drag`/`drag_over`/`on_drop`: on a tab it reorders, on a pane's left/right/top/bottom edge (`can_drop` refuses own tab and more than 4 panes) the whole dragged tab joins that pane's tab on that side (`Layout::merge_tab`). The Home tab is a view-level tab (first, closable, reopened by the house in the title bar); with no sessions the home screen always shows.
+- **Why:** moving the whole tab keeps split trees intact and the 4-pane rule simple; keeping Home out of the session layout leaves the layout logic and its tests about sessions only.

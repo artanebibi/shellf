@@ -17,7 +17,7 @@ use shellf_core::quick_connect;
 use shellf_core::settings::SIDEBAR_WIDTH_RANGE;
 use shellf_vault::BackupPolicy;
 
-use super::panes::{PaneArea, state_dot};
+use super::panes::{DraggedTab, PaneArea, state_dot};
 use super::prompt::PromptView;
 use super::session_form::{FormStart, SessionForm, SessionFormEvent};
 use super::settings::{SettingsEvent, SettingsView};
@@ -34,6 +34,14 @@ use crate::actions::{
 use crate::logic::format::auto_lock_status;
 use crate::logic::multiexec::label as multiexec_label;
 use crate::logic::panes::{Axis, Direction, MAIN_WINDOW, TabId};
+
+/// A tab's right-click menu while open.
+struct TabMenu {
+    tab: TabId,
+    position: gpui::Point<gpui::Pixels>,
+    /// Showing the colour choices (after "Colour…").
+    colours: bool,
+}
 use crate::logic::session_form::sentence;
 use crate::logic::slot::Generation;
 use crate::logic::tabs::{status_line, tab_count};
@@ -113,6 +121,15 @@ pub struct WorkspaceView {
     _theme_picker_subscription: Option<Subscription>,
     /// The machine map (spec F13), replacing the terminal area while open.
     map: Option<(Entity<super::map_view::MapView>, Subscription)>,
+    /// The Home tab is in the tab bar (owner feedback item 5; closed with its ×, opened
+    /// again from the title bar).
+    home_open: bool,
+    /// The Home tab is the selected one.
+    home_active: bool,
+    /// A tab's right-click menu.
+    tab_menu: Option<TabMenu>,
+    /// The tab being renamed and its inline field (memory only).
+    renaming: Option<(TabId, Entity<TextField>, Subscription)>,
 }
 
 impl EventEmitter<LockRequested> for WorkspaceView {}
@@ -256,6 +273,10 @@ impl WorkspaceView {
             _overlay_subscription: None,
             theme_picker: None,
             _theme_picker_subscription: None,
+            home_open: true,
+            home_active: true,
+            tab_menu: None,
+            renaming: None,
         };
         if from_backup {
             this.notice = Some(
@@ -333,6 +354,10 @@ impl WorkspaceView {
             return;
         }
         self.last_focused = now;
+        // A session opened or another tab took over: leave the Home tab.
+        if now.is_some() {
+            self.home_active = false;
+        }
         let overlay = self.settings.is_some()
             || self.connect_form.is_some()
             || self.prompt.is_some()
@@ -783,6 +808,20 @@ impl WorkspaceView {
         let browser_on = self.show_sidebar && self.left == LeftPanel::Browser;
         let right = vec![
             bar_toggle(
+                "tb-home",
+                Icon::Home,
+                self.home_shown(),
+                "Home",
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.home_open = true;
+                    this.home_active = true;
+                    this.renaming = None;
+                    window.focus(&this.focus_handle);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+            bar_toggle(
                 "tb-toggle-sidebar",
                 Icon::PanelLeft,
                 sessions_on,
@@ -874,7 +913,12 @@ impl WorkspaceView {
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sessions = self.services.sessions.borrow();
         let layout = sessions.layout();
-        let active_tab = layout.active_tab(MAIN_WINDOW).map(|t| t.id);
+        let home_shown = self.home_shown();
+        let active_tab = if home_shown {
+            None
+        } else {
+            layout.active_tab(MAIN_WINDOW).map(|t| t.id)
+        };
         // Decision 151: flat tabs, full height, a hairline between them; the active tab
         // takes the terminal's background and an accent line on top.
         let mut bar = div()
@@ -887,6 +931,102 @@ impl WorkspaceView {
             .border_b_1()
             .border_color(theme::border_subtle())
             .overflow_x_scroll();
+        // The corner buttons (close, detach) appear in the tab's top-right corner while
+        // the pointer is over the tab (owner request, 28 Nov 2026).
+        let corner = |id: &'static str, index: usize, label: &'static str| {
+            div()
+                .id((id, index))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(theme::radius::SM))
+                .text_size(px(theme::text::MD))
+                .text_color(theme::text_muted())
+                .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                .child(label)
+        };
+        let tab_shell = |id: gpui::ElementId, group: SharedString, active: bool| {
+            div()
+                .id(id)
+                .group(group)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(theme::space::SM))
+                .h_full()
+                .max_w(px(280.))
+                .pl(px(theme::space::LG))
+                .border_r_1()
+                .border_color(theme::border_subtle())
+                .text_size(px(theme::text::MD))
+                .cursor_pointer()
+                .map(|t| {
+                    if active {
+                        t.bg(theme::bg()).text_color(theme::text())
+                    } else {
+                        t.text_color(theme::text_muted())
+                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                    }
+                })
+        };
+        // Owner feedback item 5: the home screen is a tab too, the first one.
+        if self.home_open || sessions.active().is_none() {
+            let group = SharedString::from("tab-home");
+            let close = corner("tab-home-close", 0, "\u{d7}")
+                .tooltip(tooltip(
+                    "Close the home tab (the house in the top bar opens it)",
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.home_open = false;
+                    this.home_active = false;
+                    this.initial_focus(window, cx);
+                    cx.notify();
+                }));
+            bar = bar.child(
+                tab_shell("tab-home".into(), group.clone(), home_shown)
+                    .pr(px(28.))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .when(home_shown, |line| line.bg(theme::accent())),
+                    )
+                    .child(super::icon::icon(
+                        super::icon::Icon::Home,
+                        px(theme::height::ICON_SM),
+                        if home_shown {
+                            theme::accent()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
+                    .child("Home")
+                    .when(self.home_open, |t| {
+                        t.child(
+                            div()
+                                .absolute()
+                                .top(px(8.))
+                                .right(px(theme::space::SM))
+                                .invisible()
+                                .group_hover(group, |s| s.visible())
+                                .child(close),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.home_open = true;
+                        this.home_active = true;
+                        this.renaming = None;
+                        window.focus(&this.focus_handle);
+                        cx.notify();
+                    })),
+            );
+        }
         for tab in layout.tabs_in(MAIN_WINDOW) {
             let tab_id = tab.id;
             let panes = tab.root.panes();
@@ -896,7 +1036,10 @@ impl WorkspaceView {
             };
             let is_active = active_tab == Some(tab_id);
             let dot = state_dot(&session.state);
-            let subtitle = session.remote_title.clone();
+            // A per-frame copy for drawing (machine data). Owner feedback item 6: never
+            // the remote window title, which can hold the name of the user's own PC.
+            let title =
+                SharedString::from(session.tab_title(tab.name.as_ref().map(|n| n.0.as_str())));
             let bell = panes
                 .iter()
                 .any(|&p| sessions.get(p).is_some_and(|s| s.bell));
@@ -904,29 +1047,17 @@ impl WorkspaceView {
                 .iter()
                 .any(|&p| sessions.get(p).is_some_and(|s| s.has_dialog()));
             let count = panes.len();
-            // Spec F11: a coloured top border for tabs whose session or folder sets one.
-            let tab_color = session
-                .target
-                .as_ref()
-                .and_then(|t| t.look.tab_color)
-                .map(theme::rgba);
-            // The close and the detach button appear in the tab's top-right corner while
-            // the pointer is over the tab (owner request, 28 Nov 2026).
+            // The tab's own colour (right-click → Colour), else the one its session or
+            // folder sets (spec F11).
+            let tab_color = tab.color.and_then(theme::tab_color).or_else(|| {
+                session
+                    .target
+                    .as_ref()
+                    .and_then(|t| t.look.tab_color)
+                    .map(theme::rgba)
+            });
             let group = SharedString::from(format!("tab-{tab_id}"));
-            let corner = |id: &'static str, label: &'static str| {
-                div()
-                    .id((id, tab_id as usize))
-                    .size(px(18.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(theme::radius::SM))
-                    .text_size(px(theme::text::MD))
-                    .text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
-                    .child(label)
-            };
-            let close = corner("tab-close", "\u{d7}")
+            let close = corner("tab-close", tab_id as usize, "\u{d7}")
                 .tooltip(tooltip(if count > 1 {
                     "Close this tab and its panes"
                 } else {
@@ -939,50 +1070,53 @@ impl WorkspaceView {
                     this.services.notify_sessions(cx);
                     this.initial_focus(window, cx);
                 }));
-            let detach = corner("tab-detach", "\u{2197}")
+            let detach = corner("tab-detach", tab_id as usize, "\u{2197}")
                 .tooltip(tooltip("Move this tab into its own window"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.detach_tab(tab_id, window, cx);
                 }));
-            bar = bar.child(
-                div()
-                    .id(("tab", tab_id as usize))
-                    .group(group.clone())
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(theme::space::SM))
-                    .h_full()
-                    .max_w(px(280.))
-                    .pl(px(theme::space::LG))
-                    .pr(px(48.))
-                    .border_r_1()
-                    .border_color(theme::border_subtle())
-                    .text_size(px(theme::text::MD))
-                    .cursor_pointer()
-                    .map(|t| {
-                        if is_active {
-                            t.bg(theme::bg()).text_color(theme::text())
-                        } else if bell {
-                            t.bg(theme::notice_bg()).text_color(theme::warning())
-                        } else {
-                            t.text_color(theme::text_muted())
-                                .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+            let renaming = self
+                .renaming
+                .as_ref()
+                .filter(|(t, _, _)| *t == tab_id)
+                .map(|(_, field, _)| field.clone());
+            let label = match renaming {
+                Some(field) => div()
+                    .w(px(160.))
+                    .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                        if e.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.renaming = None;
+                            this.focus_terminal(window, cx);
+                            cx.notify();
                         }
+                    }))
+                    .child(field)
+                    .into_any_element(),
+                None => truncated(title.clone()).into_any_element(),
+            };
+            let drag = DraggedTab {
+                tab: tab_id,
+                panes: count,
+                title,
+            };
+            bar = bar.child(
+                tab_shell(("tab", tab_id as usize).into(), group.clone(), is_active)
+                    .pr(px(48.))
+                    .when(!is_active && bell, |t| {
+                        t.bg(theme::notice_bg()).text_color(theme::warning())
                     })
-                    // The top line: the tab's own colour (spec F11), else the accent.
-                    .child(div().absolute().top_0().left_0().right_0().h(px(2.)).map(
-                        |line| match (tab_color, is_active) {
-                            (Some(c), _) => line.bg(c),
-                            (None, true) => line.bg(theme::accent()),
+                    // The top line: the tab's colour, else the accent on the active tab.
+                    .child(div().absolute().top_0().left_0().right_0().map(|line| {
+                        match (tab_color, is_active) {
+                            (Some(c), _) => line.h(px(3.)).bg(c),
+                            (None, true) => line.h(px(2.)).bg(theme::accent()),
                             (None, false) => line,
-                        },
-                    ))
+                        }
+                    }))
                     .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-                    // A per-frame copy for drawing: `user@host` is machine data.
-                    .child(truncated(SharedString::from(session.title.clone())))
+                    .child(label)
                     .when(count > 1, |t| {
                         t.child(
                             div()
@@ -990,14 +1124,6 @@ impl WorkspaceView {
                                 .text_size(px(theme::text::XS))
                                 .text_color(theme::text_muted())
                                 .child(format!("{count} panes")),
-                        )
-                    })
-                    .when_some(subtitle, |t, sub| {
-                        t.child(
-                            truncated(SharedString::from(sub))
-                                .max_w(px(140.))
-                                .text_size(px(theme::text::XS))
-                                .text_color(theme::text_muted()),
                         )
                     })
                     .when(asks, |t| {
@@ -1015,9 +1141,44 @@ impl WorkspaceView {
                             .child(detach)
                             .child(close),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    // Owner feedback item 6: drag to reorder, or onto a pane's edge to
+                    // split there.
+                    .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::accent_soft()))
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| {
+                        if this
+                            .services
+                            .sessions
+                            .borrow_mut()
+                            .reorder_tab(d.tab, tab_id)
+                        {
+                            this.services.notify_sessions(cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.tab_menu = Some(TabMenu {
+                                tab: tab_id,
+                                position: e.position,
+                                colours: false,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        if this.renaming.as_ref().is_some_and(|(t, _, _)| *t == tab_id) {
+                            return;
+                        }
+                        this.renaming = None;
+                        this.home_active = false;
                         this.services.sessions.borrow_mut().activate_tab(tab_id);
-                        this.focus_terminal(window, cx);
+                        if e.click_count() >= 2 {
+                            this.start_rename(tab_id, window, cx);
+                        } else {
+                            this.focus_terminal(window, cx);
+                        }
                         this.services.notify_sessions(cx);
                     })),
             );
@@ -1047,6 +1208,143 @@ impl WorkspaceView {
         )
     }
 
+    /// The home screen is on screen: its tab is selected, or no session is open.
+    fn home_shown(&self) -> bool {
+        (self.home_open && self.home_active) || self.services.sessions.borrow().active().is_none()
+    }
+
+    /// Double-click or right-click → Rename: an inline field in the tab (memory only).
+    fn start_rename(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let current = {
+            let sessions = self.services.sessions.borrow();
+            sessions.layout().tab(tab).and_then(|t| {
+                sessions
+                    .get(t.focused)
+                    .map(|s| s.tab_title(t.name.as_ref().map(|n| n.0.as_str())))
+            })
+        };
+        let Some(current) = current else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            let mut f = TextField::new(cx, "Tab name", false, 1).compact(None);
+            f.set_text(&current, cx);
+            f
+        });
+        let subscription = cx.subscribe_in(
+            &field,
+            window,
+            move |this, field, event: &TextFieldEvent, window, cx| {
+                if let TextFieldEvent::Submitted = event {
+                    let name = field.read(cx).text().to_string();
+                    this.services
+                        .sessions
+                        .borrow_mut()
+                        .rename_tab(tab, Some(name));
+                    this.renaming = None;
+                    this.focus_terminal(window, cx);
+                    this.services.notify_sessions(cx);
+                }
+            },
+        );
+        field.read(cx).focus(window);
+        self.renaming = Some((tab, field, subscription));
+        cx.notify();
+    }
+
+    /// The right-click menu of a tab: Rename, Colour, Detach, Close.
+    fn render_tab_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use super::context_menu::{MenuItem, context_menu};
+        let menu = self.tab_menu.as_ref()?;
+        let tab = menu.tab;
+        let dismiss = cx.listener(|this, _: &(), _, cx| {
+            this.tab_menu = None;
+            cx.notify();
+        });
+        let entity = cx.entity().downgrade();
+        let with = move |f: fn(&mut Self, TabId, &mut Window, &mut Context<Self>)| {
+            let entity = entity.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.tab_menu = None;
+                    f(this, tab, window, cx);
+                    cx.notify();
+                });
+            }
+        };
+        let items = if menu.colours {
+            let current = self
+                .services
+                .sessions
+                .borrow()
+                .layout()
+                .tab(tab)
+                .and_then(|t| t.color);
+            let mut items = vec![
+                MenuItem::new(
+                    if current.is_none() {
+                        "None  \u{2713}"
+                    } else {
+                        "None"
+                    },
+                    with(|this, tab, _, cx| {
+                        this.services.sessions.borrow_mut().set_tab_color(tab, None);
+                        this.services.notify_sessions(cx);
+                    }),
+                )
+                .swatch(None),
+            ];
+            for (i, (name, _)) in theme::TAB_COLORS.iter().enumerate() {
+                let entity = cx.entity().downgrade();
+                let label = if current == Some(i) {
+                    format!("{name}  \u{2713}")
+                } else {
+                    (*name).to_string()
+                };
+                items.push(
+                    MenuItem::new(label, move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.tab_menu = None;
+                            this.services
+                                .sessions
+                                .borrow_mut()
+                                .set_tab_color(tab, Some(i));
+                            this.services.notify_sessions(cx);
+                        });
+                    })
+                    .swatch(theme::tab_color(i)),
+                );
+            }
+            items
+        } else {
+            let entity = cx.entity().downgrade();
+            vec![
+                MenuItem::new("Rename\u{2026}", with(Self::start_rename)),
+                MenuItem::new("Colour\u{2026}", move |_, _, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        if let Some(menu) = &mut this.tab_menu {
+                            menu.colours = true;
+                        }
+                        cx.notify();
+                    });
+                }),
+                MenuItem::new("Move to its own window", with(Self::detach_tab)),
+                MenuItem::new(
+                    "Close tab",
+                    with(|this, tab, window, cx| {
+                        this.services.sessions.borrow_mut().close_tab(tab);
+                        this.services.notify_sessions(cx);
+                        this.initial_focus(window, cx);
+                    }),
+                )
+                .danger(),
+            ]
+        };
+        Some(context_menu(menu.position, items, move |window, cx| {
+            dismiss(&(), window, cx)
+        }))
+    }
+
     fn render_terminal_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sessions = self.services.sessions.borrow();
         let area = div()
@@ -1064,10 +1362,10 @@ impl WorkspaceView {
             .and_then(|t| t.look.tab_color)
             .map(theme::rgba);
         let area = area.when_some(tab_color, |d, c| d.border_2().border_color(c));
-        if sessions.active().is_none() {
-            return area.child(self.home.clone());
-        };
         drop(sessions);
+        if self.home_shown() {
+            return area.child(self.home.clone());
+        }
         let save_offer = self.render_save_offer(cx);
         area.children(save_offer)
             .child(div().flex_1().min_h(px(0.)).child(self.panes.clone()))
@@ -1349,6 +1647,7 @@ impl Render for WorkspaceView {
                 // No scrim: the live preview must stay visible.
                 d.child(div().absolute().top(px(48.)).right(px(16.)).child(picker))
             })
+            .children(self.render_tab_menu(cx))
     }
 }
 

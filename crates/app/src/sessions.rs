@@ -639,6 +639,20 @@ impl Session {
     }
 
     /// The saved session this tab was opened from.
+    /// The name tabs and pane headers show: the saved session's name, else the host or
+    /// IP address (never the remote window title). Machine data: on screen only.
+    pub fn display_name(&self) -> String {
+        self.tab_title(None)
+    }
+
+    /// The tab's title with its own name (Rename) first.
+    pub fn tab_title(&self, own: Option<&str>) -> String {
+        match &self.target {
+            Some(t) => crate::logic::tabs::tab_title(own, t.name.as_deref(), &t.host),
+            None => crate::logic::tabs::tab_title(own, None, &self.title),
+        }
+    }
+
     pub fn saved_id(&self) -> Option<shellf_core::SessionId> {
         self.target.as_ref().and_then(|t| t.saved).map(|s| s.id)
     }
@@ -868,6 +882,36 @@ impl SessionManager {
             log::info!("tab moved to window w{window}");
         }
         moved
+    }
+
+    /// Rename a tab (memory only); `None` or a blank name goes back to the session's.
+    pub fn rename_tab(&mut self, tab: TabId, name: Option<String>) -> bool {
+        self.layout.rename_tab(tab, name)
+    }
+
+    /// A tab's colour (index into `ui::theme::TAB_COLORS`), or none.
+    pub fn set_tab_color(&mut self, tab: TabId, color: Option<usize>) -> bool {
+        self.layout.set_tab_color(tab, color)
+    }
+
+    /// Drag to reorder tabs.
+    pub fn reorder_tab(&mut self, tab: TabId, to: TabId) -> bool {
+        self.layout.reorder_tab(tab, to)
+    }
+
+    /// Drag a tab onto a pane's edge: its panes join that pane's tab on `side`.
+    pub fn merge_tab(
+        &mut self,
+        tab: TabId,
+        at: SessionId,
+        side: crate::logic::panes::Side,
+    ) -> Result<(), crate::logic::panes::SplitError> {
+        self.layout.merge_tab(tab, at, side)?;
+        if let Some(id) = self.layout.tab_of(at).map(|t| t.focused) {
+            self.set_active(id);
+        }
+        log::info!("tab t{tab} moved into a split");
+        Ok(())
     }
 
     /// A detached window closed: its tabs go back to the main window.
