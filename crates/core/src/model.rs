@@ -92,6 +92,30 @@ pub struct VaultData {
     pub highlight_sets: Vec<HighlightSet>,
     /// Saved tunnels (spec F7).
     pub tunnels: Vec<Tunnel>,
+    /// Recently opened saved sessions, newest first (home screen, decision 142). Kept here
+    /// because when a machine was used is machine data.
+    pub recent: Vec<RecentOpen>,
+}
+
+/// A saved session and when it was last opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+pub struct RecentOpen {
+    #[zeroize(skip)]
+    pub session: SessionId,
+    /// Seconds since 1970 (UTC).
+    pub at: u64,
+}
+
+impl VaultData {
+    /// How many recently opened sessions are remembered.
+    pub const RECENT_MAX: usize = 12;
+
+    /// Notes that `session` was opened at `at` (seconds since 1970).
+    pub fn note_opened(&mut self, session: SessionId, at: u64) {
+        self.recent.retain(|r| r.session != session);
+        self.recent.insert(0, RecentOpen { session, at });
+        self.recent.truncate(Self::RECENT_MAX);
+    }
 }
 
 impl fmt::Debug for VaultData {
@@ -103,6 +127,7 @@ impl fmt::Debug for VaultData {
             .field("known_hosts", &self.known_hosts.len())
             .field("highlight_sets", &self.highlight_sets.len())
             .field("tunnels", &self.tunnels.len())
+            .field("recent", &self.recent.len())
             .finish()
     }
 }
@@ -1098,6 +1123,10 @@ mod tests {
                 target_port: 5432,
                 auto_start: false,
             }],
+            recent: vec![RecentOpen {
+                session: SessionId::new(),
+                at: 1_795_780_000,
+            }],
         }
     }
 
@@ -1188,5 +1217,25 @@ mod tests {
     fn invalid_country_code_is_rejected_on_load() {
         let bytes = rmp_serde::to_vec_named(&"XYZ").expect("serialize");
         assert!(rmp_serde::from_slice::<CountryCode>(&bytes).is_err());
+    }
+
+    #[test]
+    fn recent_sessions_are_newest_first_without_repeats() {
+        let mut data = VaultData::default();
+        let (a, b) = (SessionId::new(), SessionId::new());
+        data.note_opened(a, 1);
+        data.note_opened(b, 2);
+        data.note_opened(a, 3);
+        assert_eq!(
+            data.recent,
+            vec![
+                RecentOpen { session: a, at: 3 },
+                RecentOpen { session: b, at: 2 }
+            ]
+        );
+        for _ in 0..20 {
+            data.note_opened(SessionId::new(), 4);
+        }
+        assert_eq!(data.recent.len(), VaultData::RECENT_MAX);
     }
 }

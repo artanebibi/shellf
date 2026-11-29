@@ -190,6 +190,11 @@ impl StatusService {
         self.states.borrow().clone()
     }
 
+    /// How many saved sessions are online, offline and so on (home screen).
+    pub fn counts(&self) -> Summary {
+        Summary::of(self.states.borrow().values())
+    }
+
     /// The status bar text ("42 online · 3 offline"), or `None` when nothing is checked.
     pub fn summary(&self) -> Option<String> {
         Summary::of(self.states.borrow().values()).text()

@@ -48,9 +48,32 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month as u32, day as u32)
 }
 
+/// "just now", "5 min ago", "3 h ago", "2 days ago" for a moment `at` seen from `now`
+/// (both seconds since 1970).
+pub fn ago(now: u64, at: u64) -> String {
+    let secs = now.saturating_sub(at);
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        86400..172800 => "yesterday".to_owned(),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ago_in_words() {
+        assert_eq!(ago(100, 90), "just now");
+        assert_eq!(ago(100, 200), "just now");
+        assert_eq!(ago(4000, 100), "1 h ago");
+        assert_eq!(ago(700, 100), "10 min ago");
+        assert_eq!(ago(100_000, 0), "yesterday");
+        assert_eq!(ago(900_000, 0), "10 days ago");
+    }
 
     fn at(secs: u64) -> UtcParts {
         utc_parts(UNIX_EPOCH + Duration::from_secs(secs))

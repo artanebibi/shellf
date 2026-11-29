@@ -16,9 +16,9 @@ pub use highlight::{
 pub use model::{
     Auth, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar, FileOptions, FilePanel,
     Folder, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, KnownHost, Location, Look, ModelError,
-    NetworkOptions, OnLogin, ProxySettings, ProxyType, RgbColor, SCHEMA_VERSION, Session,
-    SessionId, StatusMethod, StatusOptions, StoredKey, Tunnel, TunnelId, TunnelKind, VaultData,
-    default_listen_host,
+    NetworkOptions, OnLogin, ProxySettings, ProxyType, RecentOpen, RgbColor, SCHEMA_VERSION,
+    Session, SessionId, StatusMethod, StatusOptions, StoredKey, Tunnel, TunnelId, TunnelKind,
+    VaultData, default_listen_host,
 };
 pub use secret::{Secret, SecretString};
 

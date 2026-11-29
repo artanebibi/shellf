@@ -10,11 +10,37 @@ use shellf_themes::{Theme, UiColors};
 
 thread_local! {
     static CURRENT: Cell<UiColors> = Cell::new(UiColors::from_theme(&Theme::campbell()));
+    static HUES: Cell<[RgbColor; 6]> = Cell::new(hues_of(&Theme::campbell()));
+}
+
+/// The coloured-icon hues (decision 140): the theme's bright ANSI red, green, yellow, blue,
+/// magenta and cyan, lifted until they read on the panels.
+fn hues_of(theme: &Theme) -> [RgbColor; 6] {
+    let ui = UiColors::from_theme(theme);
+    let on = [ui.bg, ui.panel, ui.surface];
+    std::array::from_fn(|i| shellf_themes::color::ensure_contrast(theme.ansi[9 + i], &on, 3.0))
+}
+
+/// A coloured icon hue of the current theme.
+#[derive(Clone, Copy)]
+pub enum Hue {
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+}
+
+/// The current theme's colour for `hue`.
+pub fn hue(hue: Hue) -> Rgba {
+    rgba(HUES.with(Cell::get)[hue as usize])
 }
 
 /// Uses the window colours that go with `theme` from the next frame on.
 pub fn set(theme: &Theme) {
     CURRENT.with(|c| c.set(UiColors::from_theme(theme)));
+    HUES.with(|c| c.set(hues_of(theme)));
 }
 
 fn current() -> UiColors {

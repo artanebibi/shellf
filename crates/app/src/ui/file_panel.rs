@@ -1,5 +1,6 @@
-//! The file panel (spec F6), on the right of the terminal area: the SFTP listing of the
-//! focused tab's current folder, its file operations and the transfer queue.
+//! The SSH browser (spec F6, decision 140), in the left panel: the SFTP listing of the
+//! focused tab's current folder, its file operations, the transfer queue and the remote
+//! monitoring switch.
 //!
 //! Threading: every SFTP call and file transfer runs on the tokio runtime; this view only
 //! starts them and draws results. Transfer progress is sampled four times a second while a
@@ -12,26 +13,27 @@ use std::time::Duration;
 
 use gpui::{
     ClickEvent, Context, Entity, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px, uniform_list,
+    Rgba, SharedString, Styled, Subscription, Window, div, prelude::*, px, uniform_list,
 };
 use shellf_sftp::{
     CwdReport, Direction, EntryKind, Remote, SftpError, TransferState, human_size, mode, path,
 };
 
+use super::icon::{Icon, icon};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, error_text};
+use super::theme::{Hue, hue};
+use super::widgets::{ButtonKind, button, error_text, tooltip};
+use crate::logic::file_kinds::{self, Kind, Recent};
 use crate::logic::tabs::TabState;
 use crate::services::Services;
 use crate::sessions::SessionId;
-
-/// Width of the panel (spec "UI layout": about 180 px; a little wider for file names).
-const WIDTH: f32 = 220.;
 
 /// An inline edit at the bottom of the panel.
 #[derive(Clone)]
 enum Edit {
     NewFolder,
+    NewFile,
     Rename(String),
     Chmod(String),
 }
@@ -39,6 +41,15 @@ enum Edit {
 pub struct FilePanel {
     services: Rc<Services>,
     field: Entity<TextField>,
+    /// The folder path field at the top; Enter goes there.
+    path_field: Entity<TextField>,
+    /// The folder the path field and recent list last saw.
+    shown_dir: Option<String>,
+    /// Recently shown folders (memory only, gone with the view on lock).
+    recent: Recent,
+    recent_open: bool,
+    /// Names sorted Z to A.
+    descending: bool,
     edit: Option<Edit>,
     edit_error: Option<SharedString>,
     confirm_delete: Option<String>,
@@ -52,7 +63,21 @@ pub struct FilePanel {
 impl FilePanel {
     pub fn new(services: Rc<Services>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextField::new(cx, "", false, 0));
+        let path_field = cx.new(|cx| TextField::new(cx, "", false, 0));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &path_field,
+                window,
+                |this, field, event: &TextFieldEvent, _, cx| {
+                    if *event == TextFieldEvent::Submitted {
+                        let dir = field.read(cx).text().trim().to_owned();
+                        if dir.starts_with('/') {
+                            this.recent_open = false;
+                            this.go(dir, cx);
+                        }
+                    }
+                },
+            ),
             cx.observe(&services.sessions_changed, |_, _, cx| cx.notify()),
             cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, _, cx| {
                 if *event == TextFieldEvent::Submitted {
@@ -63,6 +88,11 @@ impl FilePanel {
         Self {
             services,
             field,
+            path_field,
+            shown_dir: None,
+            recent: Recent::default(),
+            recent_open: false,
+            descending: false,
             edit: None,
             edit_error: None,
             confirm_delete: None,
@@ -75,6 +105,9 @@ impl FilePanel {
     /// Wipes what the panel shows (on lock the view goes away; this clears its field).
     pub fn wipe(&mut self, cx: &mut Context<Self>) {
         self.field.update(cx, |f, cx| f.clear(cx));
+        self.path_field.update(cx, |f, cx| f.clear(cx));
+        self.shown_dir = None;
+        self.recent = Recent::default();
         self.edit = None;
         self.confirm_delete = None;
     }
@@ -422,7 +455,7 @@ impl FilePanel {
 
     fn begin_edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let text = match &edit {
-            Edit::NewFolder => String::new(),
+            Edit::NewFolder | Edit::NewFile => String::new(),
             Edit::Rename(name) => name.clone(),
             Edit::Chmod(name) => {
                 let sessions = self.services.sessions.borrow();
@@ -451,7 +484,7 @@ impl FilePanel {
         };
         let text = self.field.read(cx).text().to_owned();
         match edit {
-            Edit::NewFolder | Edit::Rename(_) => {
+            Edit::NewFolder | Edit::NewFile | Edit::Rename(_) => {
                 let name = match path::check_name(&text) {
                     Ok(name) => name.to_owned(),
                     Err(e) => {
@@ -470,6 +503,11 @@ impl FilePanel {
                             cx,
                         );
                     }
+                    Edit::NewFile => self.operate(
+                        async move { remote.create_file(&to).await },
+                        "File created.",
+                        cx,
+                    ),
                     _ => self.operate(
                         async move { remote.mkdir(&to).await },
                         "Folder created.",
@@ -546,36 +584,73 @@ impl FilePanel {
         else {
             return Vec::new();
         };
+        let Some(dir) = files.dir.as_deref() else {
+            return Vec::new();
+        };
+        let has_parent = dir != "/";
+        let offset = usize::from(has_parent);
+        let count = files.entries.len();
+        let dirs = files
+            .entries
+            .iter()
+            .take_while(|e| e.kind == EntryKind::Dir)
+            .count();
+        let row = |id: usize| {
+            div()
+                .id(("file-row", id))
+                .flex()
+                .gap(px(6.))
+                .h(px(22.))
+                .px(px(6.))
+                .items_center()
+                .rounded(px(3.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::button_hover()))
+        };
         let mut rows = Vec::new();
         for i in range {
-            let Some(entry) = files.entries.get(i) else {
+            if has_parent && i == 0 {
+                let up = path::parent(dir);
+                rows.push(
+                    row(0)
+                        .child(icon(Icon::FolderUp, px(15.), hue(Hue::Green)))
+                        .child("..")
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            if e.click_count() >= 2 {
+                                this.go(up.clone(), cx);
+                            }
+                        }))
+                        .into_any_element(),
+                );
+                continue;
+            }
+            let index = file_kinds::display_index(i - offset, dirs, count, self.descending);
+            let Some(entry) = files.entries.get(index) else {
                 break;
             };
             let selected = files.selected.as_deref() == Some(entry.name.as_str());
             let (name, kind) = (entry.name.clone(), entry.kind);
-            let label = match kind {
-                EntryKind::Dir => format!("{}/", entry.name),
-                EntryKind::Link => format!("{}@", entry.name),
-                _ => entry.name.clone(),
-            };
             let size = match kind {
                 EntryKind::File => human_size(entry.size),
                 _ => String::new(),
             };
+            let class =
+                file_kinds::classify(&entry.name, kind == EntryKind::Dir, kind == EntryKind::Link);
+            let (which, color) = match class {
+                Kind::Folder => (Icon::FolderFilled, hue(Hue::Yellow)),
+                Kind::HiddenFolder => (Icon::FolderFilled, dim(hue(Hue::Yellow))),
+                Kind::Link => (Icon::FileLink, hue(Hue::Cyan)),
+                Kind::Archive => (Icon::FileArchive, hue(Hue::Magenta)),
+                Kind::Image => (Icon::FileImage, hue(Hue::Green)),
+                Kind::Code => (Icon::FileCode, hue(Hue::Blue)),
+                Kind::Text => (Icon::FileText, theme::text()),
+                Kind::Plain => (Icon::File, theme::text_muted()),
+            };
             rows.push(
-                div()
-                    .id(("file-row", i))
-                    .flex()
-                    .justify_between()
-                    .gap(px(6.))
-                    .h(px(22.))
-                    .px(px(6.))
-                    .items_center()
-                    .rounded(px(3.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
+                row(i)
                     .when(selected, |d| d.bg(theme::selection()))
-                    .hover(|s| s.bg(theme::button_hover()))
+                    .child(icon(which, px(15.), color))
                     .child(
                         div()
                             .flex_1()
@@ -583,10 +658,10 @@ impl FilePanel {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .when(kind == EntryKind::Dir, |d| {
-                                d.font_weight(FontWeight::SEMIBOLD)
+                            .when(class == Kind::HiddenFolder, |d| {
+                                d.text_color(theme::text_muted())
                             })
-                            .child(SharedString::from(label)),
+                            .child(SharedString::from(entry.name.clone())),
                     )
                     .child(
                         div()
@@ -698,169 +773,439 @@ impl FilePanel {
     }
 }
 
+/// A colour at reduced strength (hidden folders).
+fn dim(c: Rgba) -> Rgba {
+    Rgba { a: c.a * 0.55, ..c }
+}
+
+/// A small coloured toolbar button with a tooltip; greyed out and inert when not `enabled`.
+fn tool(
+    id: &'static str,
+    which: Icon,
+    color: Rgba,
+    tip: &'static str,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded(px(4.))
+        .child(icon(
+            which,
+            px(16.),
+            if enabled {
+                color
+            } else {
+                theme::text_disabled()
+            },
+        ))
+        .tooltip(tooltip(tip))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(theme::button_hover()))
+        })
+}
+
+impl FilePanel {
+    /// Keeps the path field and the recent folders in step with the folder shown.
+    fn sync_path(&mut self, dir: Option<&str>, cx: &mut Context<Self>) {
+        if self.shown_dir.as_deref() == dir {
+            return;
+        }
+        self.shown_dir = dir.map(str::to_owned);
+        let text = dir.unwrap_or_default().to_owned();
+        if let Some(dir) = dir {
+            self.recent.visit(dir);
+        }
+        self.path_field.update(cx, |f, cx| f.set_text(&text, cx));
+    }
+
+    fn toggle_monitoring(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut settings = self.services.settings.borrow_mut();
+            settings.remote_monitoring = !settings.remote_monitoring;
+        }
+        self.services.save_settings(cx).detach();
+        self.services.notify_sessions(cx);
+    }
+
+    fn render_monitoring_toggle(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let on = self.services.settings.borrow().remote_monitoring;
+        div()
+            .id("browser-monitoring")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .border_1()
+            .border_color(if on { theme::accent() } else { theme::border() })
+            .text_color(if on {
+                theme::text()
+            } else {
+                theme::text_muted()
+            })
+            .hover(|s| s.bg(theme::button_hover()))
+            .child(icon(
+                Icon::Monitor,
+                px(16.),
+                if on {
+                    hue(Hue::Green)
+                } else {
+                    theme::text_muted()
+                },
+            ))
+            .child("Remote monitoring")
+            .tooltip(tooltip(if on {
+                "On: CPU, memory, network and disks under each terminal. Click to switch off."
+            } else {
+                "Off. Click to show CPU, memory, network and disks under each terminal."
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_monitoring(cx)))
+    }
+
+    fn render_recent(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.recent_open {
+            return None;
+        }
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .p(px(4.))
+            .rounded(px(4.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .text_size(px(12.))
+            .child(
+                div()
+                    .px(px(4.))
+                    .pb(px(2.))
+                    .text_color(theme::text_muted())
+                    .child("Recent folders"),
+            );
+        for (i, dir) in self.recent.list().iter().enumerate() {
+            let target = dir.clone();
+            list = list.child(
+                div()
+                    .id(("recent-dir", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(4.))
+                    .h(px(22.))
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::button_hover()))
+                    .child(icon(Icon::History, px(13.), theme::text_muted()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(dir.clone())),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.recent_open = false;
+                        this.go(target.clone(), cx);
+                    })),
+            );
+        }
+        Some(list)
+    }
+}
+
 impl Render for FilePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
-        let panel = div()
-            .id("file-panel")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(WIDTH))
-            .h_full()
-            .gap(px(6.))
-            .p(px(8.))
-            .bg(theme::panel())
-            .border_l_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Files"),
-            );
         let message = |text: &str| {
             div()
+                .px(px(4.))
                 .text_size(px(12.))
                 .text_color(theme::text_muted())
                 .child(SharedString::from(text.to_owned()))
         };
-        let (state, dir, count, selected, note, error, loading) = {
+        // What to show, read in one borrow.
+        let (dir, count, selected, note, problem) = {
             let sessions = self.services.sessions.borrow();
-            let Some(s) = self.active().and_then(|id| sessions.get(id)) else {
-                return panel
-                    .child(message("Open a session to browse its files."))
-                    .children(self.render_transfers(cx));
-            };
-            let off = s
-                .target
-                .as_ref()
-                .is_none_or(|t| t.files.panel == shellf_core::FilePanel::Off);
-            if off {
-                return panel
-                    .child(message(
-                        "The file panel is off for this session (session form, Files).",
-                    ))
-                    .children(self.render_transfers(cx));
-            }
-            (
-                s.state.clone(),
-                s.files.dir.clone(),
-                s.files.entries.len(),
-                s.files.selected_entry().map(|e| (e.name.clone(), e.kind)),
-                s.files.note.clone(),
-                s.files.error.clone(),
-                s.files.loading || s.files.opening,
-            )
-        };
-        if let Some(error) = error {
-            return panel
-                .child(error_text(error))
-                .children(self.render_transfers(cx));
-        }
-        let Some(dir) = dir else {
-            let text = if state == TabState::Connected || loading {
-                "Opening the file list\u{2026}"
-            } else {
-                "The file list opens once the session is connected."
-            };
-            return panel
-                .child(message(text))
-                .children(self.render_transfers(cx));
-        };
-        let tool = |id: &'static str, label: &'static str| {
-            button(id, label, ButtonKind::Normal, true, |_, _, _| {})
-                .px(px(6.))
-                .text_size(px(11.))
-        };
-        let up = path::parent(&dir);
-        let mut body = panel
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme::text_muted())
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(dir.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .child(tool("files-up", "Up").on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.go(up.clone(), cx)),
-                    ))
-                    .child(
-                        tool("files-refresh", "Refresh")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
-                    )
-                    .child(tool("files-mkdir", "New folder").on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.begin_edit(Edit::NewFolder, window, cx)
-                        },
-                    )))
-                    .child(
-                        tool("files-upload", "Upload").on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.pick_upload(cx)),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(if count == 0 {
-                        message(if loading {
-                            "Loading\u{2026}"
+            match self.active().and_then(|id| sessions.get(id)) {
+                None => (
+                    None,
+                    0,
+                    None,
+                    None,
+                    Some("Open a session to browse its files."),
+                ),
+                Some(s) => {
+                    let off = s
+                        .target
+                        .as_ref()
+                        .is_none_or(|t| t.files.panel == shellf_core::FilePanel::Off);
+                    let loading = s.files.loading || s.files.opening;
+                    let problem = if off {
+                        Some("The SSH browser is off for this session (session form, Files).")
+                    } else if s.files.dir.is_none() && s.files.error.is_none() {
+                        Some(if s.state == TabState::Connected || loading {
+                            "Opening the file list\u{2026}"
                         } else {
-                            "Empty folder."
+                            "The file list opens once the session is connected."
                         })
-                        .into_any_element()
                     } else {
-                        uniform_list(
-                            "file-list",
-                            count,
-                            cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+                        None
+                    };
+                    let note = s
+                        .files
+                        .error
+                        .clone()
+                        .map(|e| (e, true))
+                        .or_else(|| s.files.note.clone().map(|n| (n, false)));
+                    let dir = if off { None } else { s.files.dir.clone() };
+                    let count = s.files.entries.len();
+                    let empty = if count == 0 && loading {
+                        Some("Loading\u{2026}")
+                    } else {
+                        None
+                    };
+                    (
+                        dir,
+                        count,
+                        s.files.selected_entry().map(|e| (e.name.clone(), e.kind)),
+                        note,
+                        problem.or(empty),
+                    )
+                }
+            }
+        };
+        self.sync_path(dir.as_deref(), cx);
+        let ready = dir.is_some();
+        let has_parent = dir.as_deref().is_some_and(|d| d != "/");
+        let up = dir.as_deref().map(path::parent).unwrap_or_default();
+        let picked = selected.is_some();
+        let file_picked = selected.as_ref().is_some_and(|(_, k)| *k != EntryKind::Dir);
+        let name = selected.map(|(n, _)| n).unwrap_or_default();
+        let (n1, n2, n3, n4) = (name.clone(), name.clone(), name.clone(), name);
+
+        let toolbar =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(1.))
+                .child(
+                    tool(
+                        "files-up",
+                        Icon::FolderUp,
+                        hue(Hue::Blue),
+                        "Parent folder",
+                        has_parent,
+                    )
+                    .when(has_parent, |d| {
+                        d.on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.go(up.clone(), cx)),
                         )
-                        .flex_1()
-                        .into_any_element()
                     }),
-            );
-        if let Some((name, kind)) = selected {
-            let (n1, n2, n3, n4) = (name.clone(), name.clone(), name.clone(), name.clone());
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .when(kind != EntryKind::Dir, |d| {
-                        d.child(tool("files-download", "Download").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| this.download(n1.clone(), cx),
-                        )))
-                    })
-                    .child(tool("files-rename", "Rename").on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
+                )
+                .child(
+                    tool(
+                        "files-download",
+                        Icon::Download,
+                        hue(Hue::Blue),
+                        "Download the selected file",
+                        file_picked,
+                    )
+                    .when(file_picked, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.download(n1.clone(), cx)
+                        }))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-upload",
+                        Icon::Upload,
+                        hue(Hue::Green),
+                        "Upload files here (or drop them on the window)",
+                        ready,
+                    )
+                    .when(ready, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_upload(cx)))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-refresh",
+                        Icon::Refresh,
+                        hue(Hue::Green),
+                        "Refresh",
+                        ready,
+                    )
+                    .when(ready, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-mkdir",
+                        Icon::FolderPlus,
+                        hue(Hue::Yellow),
+                        "New folder",
+                        ready,
+                    )
+                    .when(ready, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_edit(Edit::NewFolder, window, cx)
+                        }))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-touch",
+                        Icon::FilePlus,
+                        hue(Hue::Cyan),
+                        "New empty file",
+                        ready,
+                    )
+                    .when(ready, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_edit(Edit::NewFile, window, cx)
+                        }))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-rename",
+                        Icon::FilePen,
+                        hue(Hue::Magenta),
+                        "Rename the selected item",
+                        picked,
+                    )
+                    .when(picked, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.begin_edit(Edit::Rename(n2.clone()), window, cx)
-                        },
-                    )))
-                    .child(tool("files-chmod", "Permissions").on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
+                        }))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-chmod",
+                        Icon::Key,
+                        hue(Hue::Yellow),
+                        "Permissions of the selected item",
+                        picked,
+                    )
+                    .when(picked, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.begin_edit(Edit::Chmod(n3.clone()), window, cx)
-                        },
-                    )))
-                    .child(tool("files-delete", "Delete").on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                        }))
+                    }),
+                )
+                .child(
+                    tool(
+                        "files-delete",
+                        Icon::Trash,
+                        hue(Hue::Red),
+                        "Delete the selected item",
+                        picked,
+                    )
+                    .when(picked, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.confirm_delete = Some(n4.clone());
                             this.edit = None;
                             cx.notify();
-                        },
-                    ))),
+                        }))
+                    }),
+                );
+
+        let path_row = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(div().flex_1().min_w(px(0.)).child(self.path_field.clone()))
+            .child(
+                tool(
+                    "files-recent",
+                    if self.recent_open {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    theme::text(),
+                    "Recent folders",
+                    !self.recent.list().is_empty(),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.recent_open = !this.recent_open && !this.recent.list().is_empty();
+                    cx.notify();
+                })),
             );
-        }
+
+        let header = div()
+            .id("files-sort")
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(22.))
+            .px(px(6.))
+            .border_b_1()
+            .border_color(theme::border())
+            .text_size(px(12.))
+            .text_color(theme::text_muted())
+            .cursor_pointer()
+            .hover(|s| s.text_color(theme::text()))
+            .child(icon(
+                if self.descending {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronUp
+                },
+                px(12.),
+                hue(Hue::Blue),
+            ))
+            .child("Name")
+            .tooltip(tooltip("Sort by name"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.descending = !this.descending;
+                cx.notify();
+            }));
+
+        let rows = count + usize::from(has_parent);
+        let list = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .map(|d| match problem {
+                Some(text) => d.child(message(text)),
+                None if ready => d.child(header).child(
+                    uniform_list(
+                        "file-list",
+                        rows,
+                        cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+                    )
+                    .flex_1(),
+                ),
+                None => d,
+            });
+
+        let mut body = div()
+            .id("file-panel")
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(px(6.))
+            .p(px(6.))
+            .child(toolbar)
+            .child(path_row)
+            .children(self.render_recent(cx))
+            .child(list);
         if let Some(name) = self.confirm_delete.clone() {
             body = body.child(
                 div()
@@ -898,6 +1243,7 @@ impl Render for FilePanel {
         if let Some(edit) = &self.edit {
             let label = match edit {
                 Edit::NewFolder => "New folder name",
+                Edit::NewFile => "New file name",
                 Edit::Rename(_) => "New name",
                 Edit::Chmod(_) => "Permissions (octal, e.g. 644)",
             };
@@ -935,8 +1281,17 @@ impl Render for FilePanel {
                     ),
             );
         }
-        body.when_some(note, |d, note| d.child(message(&note)))
-            .child(message("Drop files here to upload."))
-            .children(self.render_transfers(cx))
+        body.when_some(note, |d, (note, is_error)| {
+            d.child(if is_error {
+                error_text(note)
+            } else {
+                message(&note)
+            })
+        })
+        .when(ready, |d| {
+            d.child(message("Drop files on the window to upload them here."))
+        })
+        .children(self.render_transfers(cx))
+        .child(self.render_monitoring_toggle(cx))
     }
 }

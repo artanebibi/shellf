@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use shellf_core::quick_connect;
 use shellf_vault::BackupPolicy;
@@ -37,6 +37,13 @@ use crate::logic::tabs::{status_line, tab_count};
 use crate::services::Services;
 use crate::sessions::{AuthChoice, Place, SessionId, Target};
 
+/// What the left panel shows; the activity bar on the far left switches it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftPanel {
+    Sessions,
+    Browser,
+}
+
 /// The workspace asks the root view to lock.
 pub struct LockRequested;
 
@@ -46,8 +53,10 @@ pub struct WorkspaceView {
     focus_handle: FocusHandle,
     notice: Option<SharedString>,
     settings: Option<Entity<SettingsView>>,
+    /// The left panel is open (Ctrl+Shift+S).
     show_sidebar: bool,
-    show_files: bool,
+    /// What the left panel shows (activity bar, decision 140).
+    left: LeftPanel,
     panes: Entity<PaneArea>,
     /// The pane that had focus when sessions last changed, to follow focus moves.
     last_focused: Option<SessionId>,
@@ -64,6 +73,8 @@ pub struct WorkspaceView {
     /// gone with the view on lock).
     save_offer: Option<(String, u16, String)>,
     prompt: Option<Entity<PromptView>>,
+    /// The home screen, shown while no session is open (decision 142).
+    home: Entity<super::home::HomeView>,
     _subscriptions: Vec<Subscription>,
     _overlay_subscription: Option<Subscription>,
     /// The theme picker (Ctrl+Shift+T), floating over the top right while open.
@@ -102,7 +113,26 @@ impl WorkspaceView {
             let services = services.clone();
             cx.new(|cx| super::file_panel::FilePanel::new(services, window, cx))
         };
+        let home = {
+            let services = services.clone();
+            cx.new(|cx| super::home::HomeView::new(services, cx))
+        };
         let subscriptions = vec![
+            cx.subscribe_in(
+                &home,
+                window,
+                |this, _, action: &super::home::HomeAction, window, cx| {
+                    use super::home::HomeAction;
+                    match action {
+                        HomeAction::NewSession => this.new_session(&NewSession, window, cx),
+                        HomeAction::QuickConnect => {
+                            this.focus_quick_connect(&FocusQuickConnect, window, cx)
+                        }
+                        HomeAction::OpenMap => this.toggle_map(&ToggleMap, window, cx),
+                        HomeAction::Themes => this.open_theme_picker(window, cx),
+                    }
+                },
+            ),
             cx.observe(&services.status.changed, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &sidebar,
@@ -174,7 +204,7 @@ impl WorkspaceView {
             notice: None,
             settings: None,
             show_sidebar: true,
-            show_files: true,
+            left: LeftPanel::Sessions,
             panes,
             last_focused: None,
             quick_connect,
@@ -182,6 +212,7 @@ impl WorkspaceView {
             connect_form: None,
             sidebar,
             file_panel,
+            home,
             tunnels: None,
             _tunnels_subscription: None,
             save_offer: None,
@@ -235,7 +266,8 @@ impl WorkspaceView {
                     }
                     MapEvent::OpenFiles(id) => {
                         this.close_map(window, cx);
-                        this.show_files = true;
+                        this.show_sidebar = true;
+                        this.left = LeftPanel::Browser;
                         this.services.open_saved(*id, cx);
                     }
                     MapEvent::Edit(id) => this.open_form(FormStart::Edit(*id), window, cx),
@@ -344,6 +376,7 @@ impl WorkspaceView {
         self.quick_connect.update(cx, |f, cx| f.clear(cx));
         self.sidebar.update(cx, |s, cx| s.wipe(cx));
         self.file_panel.update(cx, |p, cx| p.wipe(cx));
+        self.home.update(cx, |h, cx| h.wipe(cx));
         if let Some(tunnels) = self.tunnels.take() {
             tunnels.update(cx, |t, cx| t.wipe(cx));
         }
@@ -396,7 +429,12 @@ impl WorkspaceView {
     }
 
     fn toggle_files(&mut self, _: &ToggleFilePanel, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_files = !self.show_files;
+        if self.show_sidebar && self.left == LeftPanel::Browser {
+            self.left = LeftPanel::Sessions;
+        } else {
+            self.show_sidebar = true;
+            self.left = LeftPanel::Browser;
+        }
         cx.notify();
     }
 
@@ -950,29 +988,7 @@ impl WorkspaceView {
             .map(theme::rgba);
         let area = area.when_some(tab_color, |d, c| d.border_2().border_color(c));
         if sessions.active().is_none() {
-            return area.items_center().justify_center().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .child("No sessions open"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(theme::text_muted())
-                            .child(
-                                "Type user@host in the quick connect box (Ctrl+Shift+K), \
-                                 or press Ctrl+Shift+N for a new session.",
-                            ),
-                    ),
-            );
+            return area.child(self.home.clone());
         };
         drop(sessions);
         let save_offer = self.render_save_offer(cx);
@@ -992,6 +1008,77 @@ impl WorkspaceView {
                         .child(prompt),
                 )
             })
+    }
+
+    /// The narrow bar on the far left: Sessions and SSH browser. Clicking the item shown
+    /// folds the panel away; clicking the other switches to it.
+    fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::icon::{Icon, icon};
+        let item = |id: &'static str, which: Icon, panel: LeftPanel, tip: &'static str| {
+            let active = self.show_sidebar && self.left == panel;
+            div()
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .h(px(42.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::button_hover()))
+                .when(active, |d| {
+                    d.bg(theme::surface()).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(8.))
+                            .bottom(px(8.))
+                            .w(px(3.))
+                            .rounded(px(2.))
+                            .bg(theme::accent()),
+                    )
+                })
+                .child(icon(
+                    which,
+                    px(20.),
+                    if active {
+                        theme::accent()
+                    } else {
+                        theme::text_muted()
+                    },
+                ))
+                .tooltip(tooltip(tip))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.show_sidebar && this.left == panel {
+                        this.show_sidebar = false;
+                    } else {
+                        this.show_sidebar = true;
+                        this.left = panel;
+                    }
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(44.))
+            .h_full()
+            .bg(theme::panel())
+            .border_r_1()
+            .border_color(theme::border())
+            .child(item(
+                "activity-sessions",
+                Icon::Server,
+                LeftPanel::Sessions,
+                "Sessions (Ctrl+Shift+S)",
+            ))
+            .child(item(
+                "activity-browser",
+                Icon::FolderTree,
+                LeftPanel::Browser,
+                "SSH browser (Ctrl+Shift+B)",
+            ))
     }
 
     fn render_status_bar(&self) -> impl IntoElement {
@@ -1050,20 +1137,31 @@ impl Render for WorkspaceView {
             .flex()
             .flex_1()
             .min_h(px(0.))
-            .when(self.show_sidebar, |d| d.child(self.sidebar.clone()))
+            .child(self.render_activity_bar(cx))
+            .when(self.show_sidebar, |d| match self.left {
+                LeftPanel::Sessions => d.child(self.sidebar.clone()),
+                LeftPanel::Browser => d.child(
+                    div()
+                        .flex_none()
+                        .w(px(270.))
+                        .h_full()
+                        .bg(theme::panel())
+                        .border_r_1()
+                        .border_color(theme::border())
+                        .child(self.file_panel.clone()),
+                ),
+            })
             .map(|d| match &self.map {
                 Some((map, _)) => d.child(map.clone()),
-                None => d
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(self.render_tab_bar(cx))
-                            .child(self.render_terminal_area(cx)),
-                    )
-                    .when(self.show_files, |d| d.child(self.file_panel.clone())),
+                None => d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(self.render_tab_bar(cx))
+                        .child(self.render_terminal_area(cx)),
+                ),
             });
 
         let overlay = |id: &'static str, child: gpui::AnyElement| {
@@ -1200,9 +1298,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if !has_theme_files(paths.paths()) {
-            // Anything else dropped on the window uploads into the file panel's folder.
+            // Anything else dropped on the window uploads into the SSH browser's folder.
             let paths = paths.paths().to_vec();
-            self.show_files = true;
+            self.show_sidebar = true;
+            self.left = LeftPanel::Browser;
             self.file_panel.update(cx, |p, cx| p.upload(paths, cx));
             return;
         }

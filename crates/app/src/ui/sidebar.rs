@@ -745,6 +745,15 @@ impl SidebarView {
                 .filter(|(n, _)| *n == row.node)
                 .map(|(_, z)| z);
             let mut status = None;
+            // Session folders get a folder icon, open or closed (decision 140).
+            let folder_icon = matches!(row.node, NodeId::Folder(_)).then(|| {
+                let which = if row.open {
+                    super::icon::Icon::FolderOpenFilled
+                } else {
+                    super::icon::Icon::FolderFilled
+                };
+                super::icon::icon(which, px(15.), theme::hue(theme::Hue::Yellow))
+            });
             let (arrow, icon, color, label, tip): (
                 &str,
                 &str,
@@ -815,6 +824,7 @@ impl SidebarView {
                         .text_color(theme::text_muted())
                         .child(arrow),
                 )
+                .children(folder_icon)
                 .when(!icon.is_empty(), |d| {
                     d.child(
                         div()

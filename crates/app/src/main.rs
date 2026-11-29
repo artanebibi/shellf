@@ -17,6 +17,8 @@ mod highlighting;
 #[cfg(windows)]
 mod logger;
 #[cfg(windows)]
+mod monitoring;
+#[cfg(windows)]
 mod services;
 #[cfg(windows)]
 mod sessions;

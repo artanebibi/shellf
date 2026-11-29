@@ -4,14 +4,17 @@
 //! compiled for the tests only, which is why unused-code warnings are silenced there.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod file_kinds;
 pub mod format;
 pub mod gate;
 pub mod highlight_editor;
+pub mod home;
 pub mod icons;
 pub mod keymap;
 pub mod known_hosts;
 pub mod logfile;
 pub mod map;
+pub mod monitor;
 pub mod multiexec;
 pub mod panes;
 pub mod paste;
