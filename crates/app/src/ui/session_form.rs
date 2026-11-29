@@ -11,8 +11,10 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, PathPromptOptions, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    Subscription, Window, div, prelude::*, relative,
 };
+
+use super::theme::px;
 use shellf_core::{
     Auth, ConnectionOptions, CursorStyle, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, Look,
     OnLogin, RgbColor, SecretString, Session, SessionId, StoredKey, VaultData,
@@ -22,7 +24,9 @@ use zeroize::Zeroizing;
 use super::place_picker::{PlaceChanged, PlaceKind, PlacePicker};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, checkbox, chip, error_text, heading, paragraph, tooltip};
+use super::widgets::{
+    ButtonKind, button, checkbox, chip, dialog_title, error_text, paragraph, tooltip,
+};
 use crate::actions::CloseOverlay;
 use crate::logic::icons::{COLORS, ICONS};
 use crate::logic::session_form::{
@@ -1883,7 +1887,7 @@ impl Render for SessionForm {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(heading(title).text_size(px(18.)))
+            .child(dialog_title(title))
             .when(!self.loaded, |d| d.child(paragraph("Loading\u{2026}")))
             .child(Self::row("Name", None, self.name.clone(), None))
             .child(

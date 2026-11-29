@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Subscription,
-    Window, div, prelude::*, px, relative,
+    Window, div, prelude::*, relative,
 };
+
+use super::theme::px;
 use shellf_core::VaultData;
 use shellf_vault::recovery::CHALLENGE_WORDS;
 use shellf_vault::{BackupPolicy, Challenge, KdfParams, UnlockedVault};

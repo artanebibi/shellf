@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
+
+use super::theme::px;
 use shellf_vault::{
     LockedVault, PhraseError, RecoveryPhrase, UnlockError, UnlockedVault, VaultError, VaultSource,
     VaultStore,

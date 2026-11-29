@@ -6,8 +6,10 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Window, div, prelude::*,
 };
+
+use super::theme::px;
 use shellf_themes::Theme;
 use shellf_themes::color::Hsv;
 

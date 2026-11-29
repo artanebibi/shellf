@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Hsla, Pixels, SharedString, Svg, prelude::*, svg};
+use gpui::{AssetSource, Hsla, Img, Pixels, SharedString, Svg, img, prelude::*, svg};
 
 macro_rules! icons {
     ($($variant:ident => $file:literal,)*) => {
@@ -27,11 +27,13 @@ macro_rules! icons {
 }
 
 icons! {
+    Activity => "activity",
     ArrowDown => "arrow-down",
     ArrowUp => "arrow-up",
     ChevronDown => "chevron-down",
     ChevronUp => "chevron-up",
     Clock => "clock",
+    Close => "x",
     Cpu => "cpu",
     Download => "download",
     File => "file",
@@ -42,25 +44,37 @@ icons! {
     FilePen => "file-pen-line",
     FilePlus => "file-plus",
     FileText => "file-text",
+    Fingerprint => "fingerprint",
     FolderFilled => "folder-filled",
     FolderOpenFilled => "folder-open-filled",
     FolderPlus => "folder-plus",
     FolderTree => "folder-tree",
     FolderUp => "folder-up",
     HardDrive => "hard-drive",
+    Highlighter => "highlighter",
     History => "history",
+    Info => "info",
     Key => "key-round",
+    Lock => "lock",
     Map => "map",
     Memory => "memory-stick",
+    Minus => "minus",
     Monitor => "monitor",
+    Moon => "moon",
     Palette => "palette",
+    PanelLeft => "panel-left",
     Plus => "plus",
     Refresh => "refresh-cw",
+    Search => "search",
     Server => "server",
+    Shield => "shield",
+    Square => "square",
+    Sun => "sun",
     Terminal => "terminal",
     Trash => "trash-2",
     Upload => "upload",
     Users => "users",
+    WindowRestore => "copy",
     Zap => "zap",
 }
 
@@ -73,11 +87,24 @@ pub fn icon(which: Icon, size: Pixels, color: impl Into<Hsla>) -> Svg {
         .text_color(color.into())
 }
 
+/// The app mark (decision 155): the icon artwork as a PNG, for the title bar, the lock
+/// screen and the home screen. Drawn in full colour, unlike the one-colour icons.
+const APP_MARK: &str = "brand/shellf-128.png";
+const APP_MARK_BYTES: &[u8] = include_bytes!("../../../../assets/brand/shellf-128.png");
+
+/// The app mark at `size` pixels.
+pub fn app_mark(size: Pixels) -> Img {
+    img(APP_MARK).size(size).flex_none()
+}
+
 /// The embedded icon files, handed to `Application::with_assets`.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_MARK {
+            return Ok(Some(Cow::Borrowed(APP_MARK_BYTES)));
+        }
         Ok(FILES
             .iter()
             .find(|(name, _)| *name == path)

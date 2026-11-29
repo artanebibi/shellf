@@ -15,8 +15,10 @@ use gpui::{
     Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point, Render, ScrollWheelEvent,
     SharedString, Subscription, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
-    px, uniform_list,
+    uniform_list,
 };
+
+use super::theme::px;
 use shellf_core::{CountryCode, FolderId, SessionId};
 use shellf_status::State;
 use zeroize::Zeroize;
@@ -561,8 +563,8 @@ impl MapView {
         div()
             .id(("map-pin", ci))
             .absolute()
-            .left(px(x - d / 2.0))
-            .top(px(y - d / 2.0))
+            .left(gpui::px(x) - px(d / 2.0))
+            .top(gpui::px(y) - px(d / 2.0))
             .size(px(d))
             .rounded_full()
             .border_2()
@@ -816,7 +818,7 @@ fn paint_countries(
     let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let to_px = |p: [f32; 2]| {
         let [x, y] = view.to_screen(p);
-        point(px(ox + x), px(oy + y))
+        point(gpui::px(ox + x), gpui::px(oy + y))
     };
     let mut plain: Option<Path<Pixels>> = None;
     let mut marked: Option<Path<Pixels>> = None;
@@ -856,8 +858,8 @@ fn paint_countries(
                     continue;
                 }
                 let n = point(
-                    px(-dy / len * BORDER_HALF_WIDTH),
-                    px(dx / len * BORDER_HALF_WIDTH),
+                    gpui::px(-dy / len * BORDER_HALF_WIDTH),
+                    gpui::px(dx / len * BORDER_HALF_WIDTH),
                 );
                 let (a1, a2, b1, b2) = (*a + n, *a - n, b + n, b - n);
                 lines.push_triangle((a1, a2, b1), solid);

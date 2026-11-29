@@ -9,8 +9,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
+
+use super::theme::px;
 use shellf_core::{HighlightChoice, HighlightColor, HighlightRule, HighlightStyle, RgbColor};
 
 use super::text_field::{TextField, TextFieldEvent};

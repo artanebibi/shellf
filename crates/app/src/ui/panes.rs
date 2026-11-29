@@ -9,8 +9,10 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, DragMoveEvent, Entity, Rgba, SharedString, Subscription, Window, div,
-    prelude::*, px, relative,
+    prelude::*, relative,
 };
+
+use super::theme::px;
 
 use super::prompt::PromptView;
 use super::terminal_view::TerminalView;

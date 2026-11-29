@@ -1,7 +1,9 @@
 //! The remote monitoring bar under each terminal pane (decision 141): host, CPU with a small
 //! live graph, memory, upload and download speed, uptime, users and disks.
 
-use gpui::{Div, Rgba, SharedString, div, prelude::*, px};
+use gpui::{Div, Rgba, SharedString, div, prelude::*};
+
+use super::theme::px;
 
 use super::icon::{Icon, icon};
 use super::theme::{self, Hue, hue};

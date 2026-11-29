@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, ClickEvent, Context, EventEmitter, FontWeight, Rgba, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Window, div, prelude::*,
 };
+
+use super::theme::px;
 
 use super::icon::{Icon, icon};
 use super::theme::{self, Hue, hue};
+use super::widgets::{kbd, section_label};
 use crate::logic::home::{Card, cards};
 use crate::logic::icons::glyph;
 use crate::services::Services;
@@ -102,37 +105,33 @@ impl HomeView {
             .id(id)
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .w(px(168.))
-            .p(px(14.))
-            .rounded(px(10.))
+            .gap(px(theme::space::MD))
+            .w(px(160.))
+            .p(px(theme::space::LG))
+            .rounded(px(theme::radius::LG))
             .bg(theme::surface())
             .border_1()
-            .border_color(theme::border())
+            .border_color(theme::border_subtle())
             .cursor_pointer()
-            .hover(|s| s.border_color(theme::accent()).bg(theme::button()))
+            .hover(|s| s.border_color(theme::border()).bg(theme::hover()))
+            .active(|s| s.bg(theme::active()))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(34.))
-                    .rounded(px(8.))
-                    .bg(Rgba { a: 0.16, ..color })
-                    .child(icon(which, px(18.), color)),
+                    .size(px(30.))
+                    .rounded(px(theme::radius::LG))
+                    .bg(Rgba { a: 0.14, ..color })
+                    .child(icon(which, px(theme::height::ICON), color)),
             )
             .child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(px(theme::text::MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme::text_muted())
-                    .child(keys),
-            )
+            .child(div().flex().child(kbd(keys)))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(action)))
     }
 
@@ -160,25 +159,26 @@ impl HomeView {
         div()
             .id(("home-card", i))
             .flex()
-            .gap(px(12.))
+            .gap(px(theme::space::LG))
             .items_center()
             .w(px(240.))
-            .p(px(12.))
-            .rounded(px(10.))
+            .p(px(theme::space::LG))
+            .rounded(px(theme::radius::LG))
             .bg(theme::surface())
             .border_1()
-            .border_color(theme::border())
+            .border_color(theme::border_subtle())
             .cursor_pointer()
-            .hover(|s| s.border_color(color).bg(theme::button()))
+            .hover(|s| s.border_color(color).bg(theme::hover()))
+            .active(|s| s.bg(theme::active()))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(36.))
-                    .rounded(px(8.))
-                    .bg(Rgba { a: 0.18, ..color })
+                    .size(px(32.))
+                    .rounded(px(theme::radius::LG))
+                    .bg(Rgba { a: 0.16, ..color })
                     .text_color(color)
                     .text_size(px(16.))
                     .child(glyph(card.icon.as_deref())),
@@ -239,19 +239,7 @@ fn shortcut(keys: &'static str, what: &'static str) -> impl IntoElement {
         .gap(px(6.))
         .text_size(px(12.))
         .text_color(theme::text_muted())
-        .child(
-            div()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(theme::field_bg())
-                .border_1()
-                .border_color(theme::border())
-                .font_family(theme::MONO_FONT)
-                .text_size(px(11.))
-                .text_color(theme::text())
-                .child(keys),
-        )
+        .child(kbd(keys))
         .child(what)
 }
 
@@ -271,15 +259,7 @@ impl Render for HomeView {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let counts = self.services.status.counts();
-        let mark = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(64.))
-            .rounded(px(16.))
-            .bg(theme::accent())
-            .shadow_md()
-            .child(icon(Icon::Terminal, px(34.), theme::accent_text()));
+        let mark = super::icon::app_mark(px(56.));
         let hero = div().flex().items_center().gap(px(18.)).child(mark).child(
             div()
                 .flex()
@@ -287,7 +267,7 @@ impl Render for HomeView {
                 .gap(px(2.))
                 .child(
                     div()
-                        .text_size(px(30.))
+                        .text_size(px(28.))
                         .font_weight(FontWeight::BOLD)
                         .child(shellf_core::APP_NAME),
                 )
@@ -382,13 +362,7 @@ impl Render for HomeView {
         } else {
             div().flex().flex_wrap().gap(px(12.)).children(cards)
         };
-        let section = |title: &'static str| {
-            div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text_muted())
-                .child(title)
-        };
+        let section = |title: &'static str| section_label(title);
         let shortcuts = div()
             .flex()
             .flex_wrap()

@@ -10,7 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
-use gpui::{ClickEvent, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*};
+
+use super::theme::px;
 use shellf_vault::StoreState;
 use shellf_win::events::{SystemEvent, SystemEventListener};
 
@@ -442,6 +444,11 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.schedule_cold_start(window);
+        // Decision 152: GPUI's rem-based sizes follow the interface size too.
+        window.set_rem_size(theme::rem_size());
+        // The workspace draws its own title bar with the app's actions; every other screen
+        // (lock, setup, errors) gets the plain one: hard rule 6, nothing but the unlock UI.
+        let plain_bar = !matches!(self.screen, Screen::Workspace(_));
         let screen = match &self.screen {
             Screen::Setup(view) => view.clone().into_any_element(),
             Screen::Unlock(view) => view.clone().into_any_element(),
@@ -454,13 +461,24 @@ impl Render for Root {
         };
         div()
             .size_full()
+            .flex()
+            .flex_col()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::lock_now))
             .on_action(cx.listener(|_, _: &FocusNext, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &FocusPrev, window, _| window.focus_prev()))
             .font_family(theme::UI_FONT)
+            .text_size(px(theme::text::MD))
             .bg(theme::bg())
-            .child(screen)
+            .when(plain_bar, |d| {
+                d.child(super::title_bar::title_bar(
+                    window,
+                    vec![super::title_bar::app_title().into_any_element()],
+                    None,
+                    Vec::new(),
+                ))
+            })
+            .child(div().flex_1().min_h(px(0.)).child(screen))
     }
 }
 

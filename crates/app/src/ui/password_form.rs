@@ -3,8 +3,10 @@
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px, relative,
+    prelude::*, relative,
 };
+
+use super::theme::px;
 use shellf_core::SecretString;
 use shellf_vault::StrengthReport;
 use shellf_vault::strength::evaluate;

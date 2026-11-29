@@ -3,8 +3,10 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, MouseButton, Pixels, Point, SharedString, Window, anchored,
-    deferred, div, point, prelude::*, px,
+    deferred, div, point, prelude::*,
 };
+
+use super::theme::px;
 
 use super::theme;
 use super::widgets::tooltip;

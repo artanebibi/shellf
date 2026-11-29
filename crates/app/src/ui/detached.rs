@@ -10,14 +10,16 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, size,
 };
+
+use super::theme::px;
 use shellf_core::APP_NAME;
 
 use super::panes::{PaneArea, state_dot, sync_prompt};
 use super::prompt::PromptView;
 use super::theme;
-use super::widgets::{ButtonKind, button, tooltip};
+use super::widgets::tooltip;
 use crate::actions::{
     CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, LockNow, NextTab, PrevTab,
     SplitDown, SplitRight, ToggleMultiExec,
@@ -43,6 +45,8 @@ pub fn open(services: Rc<Services>, tab: TabId, cx: &mut App) {
         titlebar: Some(TitlebarOptions {
             // No machine data in the title: the taskbar shows it.
             title: Some(APP_NAME.into()),
+            // Decision 151: the view draws its own title bar.
+            appears_transparent: true,
             ..Default::default()
         }),
         window_min_size: Some(size(px(420.), px(280.))),
@@ -174,7 +178,11 @@ impl DetachedView {
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The window's title bar (decision 151): the tab's state and title, MultiExec and
+    /// "Back to main window", then the window buttons.
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::title_bar::{bar_item, title_bar};
+        use super::widgets::truncated;
         let sessions = self.services.sessions.borrow();
         let focused = sessions
             .focused_in(self.key)
@@ -187,48 +195,45 @@ impl DetachedView {
         let multiexec = sessions.multiexec().is_on();
         let count = sessions.multiexec_count();
         drop(sessions);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(38.))
-            .px(px(10.))
-            .bg(theme::panel())
-            .border_b_1()
-            .border_color(theme::border())
-            .text_size(px(13.))
-            .child(div().size(px(8.)).rounded(px(4.)).bg(dot))
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(title))
-            .child(
-                button(
-                    "dt-multiexec",
-                    multiexec_label(multiexec, count),
-                    if multiexec {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Normal
-                    },
-                    true,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.services.sessions.borrow_mut().toggle_multiexec();
-                        this.services.notify_sessions(cx);
-                    }),
-                )
-                .tooltip(tooltip(
-                    "Type into every highlighted pane at once (Ctrl+Shift+M)",
-                )),
+        let left = vec![
+            div()
+                .flex()
+                .items_center()
+                .min_w(px(0.))
+                .gap(px(theme::space::SM))
+                .px(px(theme::space::XS))
+                .text_size(px(theme::text::MD))
+                .text_color(theme::text())
+                .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                .child(truncated(title))
+                .into_any_element(),
+        ];
+        let right = vec![
+            bar_item(
+                "dt-multiexec",
+                multiexec_label(multiexec, count),
+                multiexec,
+                true,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.services.sessions.borrow_mut().toggle_multiexec();
+                    this.services.notify_sessions(cx);
+                }),
             )
-            .child(
-                button(
-                    "dt-back",
-                    "Back to main window",
-                    ButtonKind::Normal,
-                    true,
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.back_to_main(window, cx)),
-                )
-                .tooltip(tooltip("Move this tab back into the main window")),
+            .tooltip(tooltip(
+                "Type into every highlighted pane at once (Ctrl+Shift+M)",
+            ))
+            .into_any_element(),
+            bar_item(
+                "dt-back",
+                "Back to main window",
+                false,
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| this.back_to_main(window, cx)),
             )
+            .tooltip(tooltip("Move this tab back into the main window"))
+            .into_any_element(),
+        ];
+        title_bar(window, left, None, right)
     }
 
     fn render_status(&self) -> impl IntoElement {
@@ -245,14 +250,14 @@ impl DetachedView {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(24.))
-            .px(px(10.))
-            .bg(theme::panel())
+            .h(px(theme::height::STATUS_BAR))
+            .px(px(theme::space::MD + 2.))
+            .bg(theme::titlebar())
             .border_t_1()
-            .border_color(theme::border())
-            .text_size(px(12.))
+            .border_color(theme::border_subtle())
+            .text_size(px(theme::text::SM))
             .text_color(theme::text_muted())
-            .child(SharedString::from(text))
+            .child(super::widgets::truncated(SharedString::from(text)))
     }
 }
 
@@ -261,18 +266,25 @@ impl Render for DetachedView {
         if !self.services.is_unlocked() {
             // Hard rule 6: never show a session while locked (the lock closes this window
             // before it could render; this is a second line of defence).
-            return div().size_full().bg(theme::bg()).into_any_element();
+            return div()
+                .size_full()
+                .bg(theme::bg())
+                .child(super::title_bar::simple_title_bar(window, APP_NAME))
+                .into_any_element();
         }
         let focused = self.services.sessions.borrow().focused_in(self.key);
         let services = self.services.clone();
         if sync_prompt(&services, focused, &mut self.prompt, window, cx) {
             self.focus_terminal(window, cx);
         }
+        window.set_rem_size(theme::rem_size());
         div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
+            .font_family(theme::UI_FONT)
+            .text_size(px(theme::text::MD))
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .bg(theme::bg())
@@ -321,7 +333,7 @@ impl Render for DetachedView {
             .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
                 this.focus_towards(Direction::Down, window, cx)
             }))
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .child(
                 div()
                     .relative()

@@ -164,8 +164,10 @@ fn open_main_window(
     };
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
+        // Decision 151: shellf draws its own title bar (`ui::title_bar`).
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
+            appears_transparent: true,
             ..Default::default()
         }),
         window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),

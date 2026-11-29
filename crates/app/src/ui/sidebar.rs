@@ -13,14 +13,16 @@ use std::time::Instant;
 use gpui::{
     ClickEvent, ClipboardItem, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
+
+use super::theme::px;
 use shellf_core::{Folder, FolderId, RgbColor, SessionId};
 
 use super::context_menu::{MenuItem, context_menu, modal};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, chip, heading, paragraph, tooltip};
+use super::widgets::{ButtonKind, button, chip, dialog_title, heading, paragraph, tooltip};
 use crate::actions::{
     ClearSearch, CollapseSelected, DeleteSelected, ExpandSelected, OpenSelected, SelectDown,
     SelectUp,
@@ -955,16 +957,16 @@ impl SidebarView {
         let card = div();
         let card = match dialog {
             Dialog::DeleteSession(_, name) => card
-                .child(heading(format!("Delete \u{201c}{name}\u{201d}?")).text_size(px(18.)))
+                .child(dialog_title(format!("Delete \u{201c}{name}\u{201d}?")))
                 .child(paragraph(
                     "The session and its saved login are removed from the vault. Open tabs \
                      stay open.",
                 ))
                 .child(buttons("Delete", true, cx)),
             Dialog::DeleteFolder(id, name, (sessions, folders)) => {
-                let card = card.child(
-                    heading(format!("Delete folder \u{201c}{name}\u{201d}?")).text_size(px(18.)),
-                );
+                let card = card.child(dialog_title(format!(
+                    "Delete folder \u{201c}{name}\u{201d}?"
+                )));
                 if (*sessions, *folders) == (0, 0) {
                     card.child(paragraph("The folder is empty.")).child(buttons(
                         "Delete folder",
@@ -1036,7 +1038,7 @@ impl SidebarView {
                     cx,
                 )),
             Dialog::OpenMany { ids, tiled: false } => card
-                .child(heading(format!("Open {} tabs?", ids.len())).text_size(px(18.)))
+                .child(dialog_title(format!("Open {} tabs?", ids.len())))
                 .child(paragraph(
                     "Every session in this folder and its subfolders opens in its own tab and \
                      connects at once.",
@@ -1143,7 +1145,7 @@ impl SidebarView {
                             })),
                     );
                 }
-                card.child(heading("Theme and tab colour").text_size(px(18.)))
+                card.child(dialog_title("Theme and tab colour"))
                     .child(paragraph(
                         "Every session in this folder and its subfolders uses these, unless it \
                          or a nearer folder sets its own.",
@@ -1268,14 +1270,10 @@ impl Render for SidebarView {
             .on_action(cx.listener(Self::delete_selected))
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(240.))
-            .h_full()
+            .size_full()
             .gap(px(8.))
             .p(px(8.))
             .bg(theme::panel())
-            .border_r_1()
-            .border_color(theme::border())
             .child(self.search.clone())
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().text_size(px(12.)).text_color(theme::error()).child(e))

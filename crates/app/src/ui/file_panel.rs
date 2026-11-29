@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use gpui::{
     ClickEvent, Context, Entity, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
-    Rgba, SharedString, Styled, Subscription, Window, div, prelude::*, px, uniform_list,
+    Rgba, SharedString, Styled, Subscription, Window, div, prelude::*, uniform_list,
 };
+
+use super::theme::px;
 use shellf_sftp::{
     CwdReport, Direction, EntryKind, Remote, SftpError, TransferState, human_size, mode, path,
 };

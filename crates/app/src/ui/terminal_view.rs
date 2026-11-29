@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use super::terminal_font::FAMILY;
 use super::text_field::{ShiftSubmitted, TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, heading, paragraph};
+use super::widgets::{ButtonKind, button, dialog_title, paragraph};
 use crate::actions::{
     CloseOverlay, CopySelection, PasteClipboard, SearchScrollback, SendBackTab, SendTab,
     ToggleHighlight, ZoomIn, ZoomOut,
@@ -781,7 +781,7 @@ impl TerminalView {
                         .flex()
                         .flex_col()
                         .gap(px(12.))
-                        .child(heading("Paste several lines?").text_size(px(18.)))
+                        .child(dialog_title("Paste several lines?"))
                         .child(paragraph(format!(
                             "The text has {lines} lines. Each line break works like pressing \
                              Enter, so the shell may run every line as a command."

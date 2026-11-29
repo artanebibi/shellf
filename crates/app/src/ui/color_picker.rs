@@ -4,9 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, px,
-};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*};
+
+use super::theme::px;
 use shellf_themes::color::{Hsv, contrast, from_hsv};
 
 use super::theme;

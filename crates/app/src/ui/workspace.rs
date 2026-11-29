@@ -8,10 +8,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Window, div, prelude::*,
 };
+
+use super::theme::px;
 use shellf_core::quick_connect;
+use shellf_core::settings::SIDEBAR_WIDTH_RANGE;
 use shellf_vault::BackupPolicy;
 
 use super::panes::{PaneArea, state_dot};
@@ -22,7 +25,7 @@ use super::sidebar::{SidebarEvent, SidebarView};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::theme_picker::{ThemePicker, ThemePickerClosed, has_theme_files};
-use super::widgets::{ButtonKind, button, error_text, tooltip};
+use super::widgets::{ButtonKind, button, error_text, tooltip, truncated};
 use crate::actions::{
     CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusQuickConnect,
     NewSession, NextTab, OpenThemePicker, PrevTab, SplitDown, SplitRight, ToggleFilePanel,
@@ -42,6 +45,34 @@ use crate::sessions::{AuthChoice, Place, SessionId, Target};
 enum LeftPanel {
     Sessions,
     Browser,
+}
+
+/// Width of the activity bar on the far left (at 100 %).
+const ACTIVITY_BAR_WIDTH: f32 = 44.;
+
+/// What a drag on the left panel's edge carries (decision 153).
+#[derive(Clone, Copy)]
+struct PanelResize;
+
+impl Render for PanelResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Nothing follows the pointer: the edge itself moves.
+        div()
+    }
+}
+
+/// The invisible strip on the left panel's right edge that resizes it.
+fn panel_resize_handle() -> impl IntoElement {
+    div()
+        .id("left-panel-resize")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(-3.))
+        .w(px(6.))
+        .cursor_col_resize()
+        .hover(|s| s.bg(theme::accent_soft()))
+        .on_drag(PanelResize, |drag, _, _, cx| cx.new(|_| *drag))
 }
 
 /// The workspace asks the root view to lock.
@@ -104,7 +135,10 @@ impl WorkspaceView {
             let services = services.clone();
             cx.new(|cx| PaneArea::new(services, MAIN_WINDOW, cx))
         };
-        let quick_connect = cx.new(|cx| TextField::new(cx, "user@host:port", false, 1));
+        let quick_connect = cx.new(|cx| {
+            TextField::new(cx, "Quick connect  user@host:port", false, 1)
+                .compact(Some(super::icon::Icon::Search))
+        });
         let sidebar = {
             let services = services.clone();
             cx.new(|cx| SidebarView::new(services, window, cx))
@@ -627,7 +661,11 @@ impl WorkspaceView {
         }
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The title bar (decision 151): the actions on the left, quick connect in the middle,
+    /// the panel toggles and the window buttons on the right. It replaces the toolbar.
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::icon::Icon;
+        use super::title_bar::{bar_item, bar_separator, bar_toggle, title_bar};
         let (has_pane, multiexec, multiexec_count) = {
             let sessions = self.services.sessions.borrow();
             (
@@ -636,120 +674,146 @@ impl WorkspaceView {
                 sessions.multiexec_count(),
             )
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .h(px(44.))
-            .px(px(10.))
-            .bg(theme::panel())
-            .border_b_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        button(
-                            "tb-new",
-                            "New",
-                            ButtonKind::Normal,
-                            true,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.new_session(&NewSession, window, cx)
-                            }),
-                        )
-                        .tooltip(tooltip("New SSH session (Ctrl+Shift+N)")),
-                    )
-                    .child(
-                        button(
-                            "tb-split",
-                            "Split",
-                            ButtonKind::Normal,
-                            has_pane,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.split(Axis::Horizontal, window, cx)
-                            }),
-                        )
-                        .tooltip(tooltip("Split right (Ctrl+Shift+D) or down (Ctrl+Shift+E)")),
-                    )
-                    .child(
-                        button(
-                            "tb-multiexec",
-                            multiexec_label(multiexec, multiexec_count),
-                            if multiexec {
-                                ButtonKind::Primary
-                            } else {
-                                ButtonKind::Normal
-                            },
-                            true,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_multiexec(&ToggleMultiExec, window, cx)
-                            }),
-                        )
-                        .tooltip(tooltip(
-                            "Type into every highlighted pane at once (Ctrl+Shift+M)",
-                        )),
-                    )
-                    .child(
-                        button(
-                            "tb-tunnels",
-                            "Tunnels",
-                            ButtonKind::Normal,
-                            true,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_tunnels(window, cx)
-                            }),
-                        )
-                        .tooltip(tooltip("Local, remote and SOCKS tunnels")),
-                    )
-                    .child(
-                        button(
-                            "tb-map",
-                            if self.map.is_some() {
-                                "Terminals"
-                            } else {
-                                "Map"
-                            },
-                            ButtonKind::Normal,
-                            true,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_map(&ToggleMap, window, cx)
-                            }),
-                        )
-                        .tooltip(tooltip("Machine map (Ctrl+Shift+G)")),
-                    )
-                    .child(div().w(px(10.)))
-                    .child(
-                        button(
-                            "tb-lock",
-                            "Lock",
-                            ButtonKind::Normal,
-                            true,
-                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LockRequested)),
-                        )
-                        .tooltip(tooltip("Lock now (Ctrl+Shift+L)")),
-                    )
-                    .child(button(
-                        "tb-settings",
-                        "Settings",
-                        ButtonKind::Normal,
-                        true,
-                        cx.listener(Self::open_settings),
-                    )),
+        let left = vec![
+            bar_item(
+                "tb-new",
+                "New",
+                false,
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.new_session(&NewSession, window, cx)
+                }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .when_some(self.quick_error.clone(), |d, e| {
-                        d.child(error_text(e).max_w(px(360.)))
-                    })
-                    .child(div().w(px(260.)).child(self.quick_connect.clone())),
+            .tooltip(tooltip("New SSH session (Ctrl+Shift+N)"))
+            .into_any_element(),
+            bar_item(
+                "tb-split",
+                "Split",
+                false,
+                has_pane,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.split(Axis::Horizontal, window, cx)
+                }),
             )
+            .tooltip(tooltip("Split right (Ctrl+Shift+D) or down (Ctrl+Shift+E)"))
+            .into_any_element(),
+            bar_item(
+                "tb-multiexec",
+                multiexec_label(multiexec, multiexec_count),
+                multiexec,
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_multiexec(&ToggleMultiExec, window, cx)
+                }),
+            )
+            .tooltip(tooltip(
+                "Type into every highlighted pane at once (Ctrl+Shift+M)",
+            ))
+            .into_any_element(),
+            bar_item(
+                "tb-tunnels",
+                "Tunnels",
+                self.tunnels.is_some(),
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| this.open_tunnels(window, cx)),
+            )
+            .tooltip(tooltip("Local, remote and SOCKS tunnels"))
+            .into_any_element(),
+            bar_item(
+                "tb-map",
+                "Map",
+                self.map.is_some(),
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_map(&ToggleMap, window, cx)
+                }),
+            )
+            .tooltip(tooltip(if self.map.is_some() {
+                "Back to the terminals (Ctrl+Shift+G)"
+            } else {
+                "Machine map (Ctrl+Shift+G)"
+            }))
+            .into_any_element(),
+            bar_separator().into_any_element(),
+            bar_item(
+                "tb-lock",
+                "Lock",
+                false,
+                true,
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LockRequested)),
+            )
+            .tooltip(tooltip("Lock now (Ctrl+Shift+L)"))
+            .into_any_element(),
+            bar_item(
+                "tb-settings",
+                "Settings",
+                self.settings.is_some(),
+                true,
+                cx.listener(Self::open_settings),
+            )
+            .into_any_element(),
+        ];
+        let center = div()
+            .id("quick-connect-box")
+            .relative()
+            .w_full()
+            .occlude()
+            .child(self.quick_connect.clone())
+            .when_some(self.quick_error.clone(), |d, e| {
+                // Under the field, over the content, so the bar keeps its height.
+                d.child(
+                    div()
+                        .absolute()
+                        .top(gpui::relative(1.))
+                        .left_0()
+                        .right_0()
+                        .mt(px(theme::space::XS))
+                        .p(px(theme::space::SM))
+                        .rounded(px(theme::radius::MD))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::error())
+                        .child(error_text(e)),
+                )
+            })
+            .into_any_element();
+        let sessions_on = self.show_sidebar && self.left == LeftPanel::Sessions;
+        let browser_on = self.show_sidebar && self.left == LeftPanel::Browser;
+        let right = vec![
+            bar_toggle(
+                "tb-toggle-sidebar",
+                Icon::PanelLeft,
+                sessions_on,
+                "Sessions panel (Ctrl+Shift+S)",
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.show_sidebar && this.left == LeftPanel::Sessions {
+                        this.show_sidebar = false;
+                    } else {
+                        this.show_sidebar = true;
+                        this.left = LeftPanel::Sessions;
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+            bar_toggle(
+                "tb-toggle-browser",
+                Icon::FolderTree,
+                browser_on,
+                "SSH browser (Ctrl+Shift+B)",
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.show_sidebar && this.left == LeftPanel::Browser {
+                        this.show_sidebar = false;
+                    } else {
+                        this.show_sidebar = true;
+                        this.left = LeftPanel::Browser;
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ];
+        title_bar(window, left, Some(center), right)
     }
 
     /// "Save as session…" after a quick connect (spec F1).
@@ -809,17 +873,17 @@ impl WorkspaceView {
         let sessions = self.services.sessions.borrow();
         let layout = sessions.layout();
         let active_tab = layout.active_tab(MAIN_WINDOW).map(|t| t.id);
+        // Decision 151: flat tabs, full height, a hairline between them; the active tab
+        // takes the terminal's background and an accent line on top.
         let mut bar = div()
             .id("tab-bar")
             .flex()
             .flex_none()
-            .items_center()
-            .h(px(34.))
-            .px(px(6.))
-            .gap(px(2.))
+            .items_end()
+            .h(px(theme::height::TAB_BAR))
             .bg(theme::panel())
             .border_b_1()
-            .border_color(theme::border())
+            .border_color(theme::border_subtle())
             .overflow_x_scroll();
         for tab in layout.tabs_in(MAIN_WINDOW) {
             let tab_id = tab.id;
@@ -854,10 +918,10 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.))
-                    .text_size(px(13.))
+                    .rounded(px(theme::radius::SM))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::button()).text_color(theme::text()))
+                    .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
                     .child(label)
             };
             let close = corner("tab-close", "\u{d7}")
@@ -887,12 +951,14 @@ impl WorkspaceView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .px(px(10.))
+                    .gap(px(theme::space::SM))
+                    .h_full()
+                    .max_w(px(280.))
+                    .pl(px(theme::space::LG))
                     .pr(px(48.))
-                    .rounded_t(px(5.))
-                    .text_size(px(13.))
+                    .border_r_1()
+                    .border_color(theme::border_subtle())
+                    .text_size(px(theme::text::MD))
                     .cursor_pointer()
                     .map(|t| {
                         if is_active {
@@ -901,30 +967,35 @@ impl WorkspaceView {
                             t.bg(theme::notice_bg()).text_color(theme::warning())
                         } else {
                             t.text_color(theme::text_muted())
-                                .hover(|s| s.bg(theme::button()))
+                                .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
                         }
                     })
-                    .when_some(tab_color, |t, c| t.border_t_2().border_color(c))
-                    .child(div().size(px(8.)).rounded(px(4.)).bg(dot))
+                    // The top line: the tab's own colour (spec F11), else the accent.
+                    .child(div().absolute().top_0().left_0().right_0().h(px(2.)).map(
+                        |line| match (tab_color, is_active) {
+                            (Some(c), _) => line.bg(c),
+                            (None, true) => line.bg(theme::accent()),
+                            (None, false) => line,
+                        },
+                    ))
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
                     // A per-frame copy for drawing: `user@host` is machine data.
-                    .child(SharedString::from(session.title.clone()))
+                    .child(truncated(SharedString::from(session.title.clone())))
                     .when(count > 1, |t| {
                         t.child(
                             div()
-                                .text_size(px(11.))
+                                .flex_none()
+                                .text_size(px(theme::text::XS))
                                 .text_color(theme::text_muted())
                                 .child(format!("{count} panes")),
                         )
                     })
                     .when_some(subtitle, |t, sub| {
                         t.child(
-                            div()
-                                .max_w(px(160.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(px(11.))
-                                .text_color(theme::text_muted())
-                                .child(SharedString::from(sub)),
+                            truncated(SharedString::from(sub))
+                                .max_w(px(140.))
+                                .text_size(px(theme::text::XS))
+                                .text_color(theme::text_muted()),
                         )
                     })
                     .when(asks, |t| {
@@ -933,8 +1004,8 @@ impl WorkspaceView {
                     .child(
                         div()
                             .absolute()
-                            .top(px(3.))
-                            .right(px(4.))
+                            .top(px(8.))
+                            .right(px(theme::space::SM))
                             .flex()
                             .gap(px(2.))
                             .invisible()
@@ -956,13 +1027,17 @@ impl WorkspaceView {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(26.))
-                .rounded(px(5.))
-                .text_size(px(16.))
-                .text_color(theme::text_muted())
+                .size(px(theme::height::ICON_BUTTON))
+                .m(px(theme::space::XS))
+                .rounded(px(theme::radius::MD))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::button()))
-                .child("+")
+                .hover(|s| s.bg(theme::hover()))
+                .active(|s| s.bg(theme::active()))
+                .child(super::icon::icon(
+                    super::icon::Icon::Plus,
+                    px(theme::height::ICON),
+                    theme::text_muted(),
+                ))
                 .tooltip(tooltip("New SSH session (Ctrl+Shift+N)"))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.new_session(&NewSession, window, cx)
@@ -1023,26 +1098,25 @@ impl WorkspaceView {
                 .items_center()
                 .justify_center()
                 .w_full()
-                .h(px(42.))
+                .h(px(40.))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::button_hover()))
+                .hover(|s| s.bg(theme::hover()))
                 .when(active, |d| {
-                    d.bg(theme::surface()).child(
+                    d.child(
                         div()
                             .absolute()
                             .left_0()
-                            .top(px(8.))
-                            .bottom(px(8.))
-                            .w(px(3.))
-                            .rounded(px(2.))
+                            .top(px(theme::space::MD))
+                            .bottom(px(theme::space::MD))
+                            .w(px(2.))
                             .bg(theme::accent()),
                     )
                 })
                 .child(icon(
                     which,
-                    px(20.),
+                    px(18.),
                     if active {
-                        theme::accent()
+                        theme::text()
                     } else {
                         theme::text_muted()
                     },
@@ -1062,11 +1136,12 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(44.))
+            .w(px(ACTIVITY_BAR_WIDTH))
             .h_full()
-            .bg(theme::panel())
+            .pt(px(theme::space::XS))
+            .bg(theme::titlebar())
             .border_r_1()
-            .border_color(theme::border())
+            .border_color(theme::border_subtle())
             .child(item(
                 "activity-sessions",
                 Icon::Server,
@@ -1107,18 +1182,20 @@ impl WorkspaceView {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(px(26.))
-            .px(px(10.))
-            .bg(theme::panel())
+            .gap(px(theme::space::XL))
+            .h(px(theme::height::STATUS_BAR))
+            .px(px(theme::space::MD + 2.))
+            .bg(theme::titlebar())
             .border_t_1()
-            .border_color(theme::border())
-            .text_size(px(12.))
+            .border_color(theme::border_subtle())
+            .text_size(px(theme::text::SM))
             .text_color(theme::text_muted())
-            .child(SharedString::from(left))
+            .child(truncated(SharedString::from(left)))
             .child(
                 div()
                     .flex()
-                    .gap(px(16.))
+                    .flex_none()
+                    .gap(px(theme::space::XL))
                     .child(count)
                     .when_some(summary, |d, text| d.child(SharedString::from(text)))
                     .child(auto_lock_status(minutes)),
@@ -1133,24 +1210,50 @@ impl Render for WorkspaceView {
             self.notice = self.services.take_highlight_notice().map(Into::into);
         }
         let notice = self.notice.clone();
+        let left_width = self.services.settings.borrow().sidebar.width();
         let main = div()
+            .id("workspace-main")
             .flex()
             .flex_1()
             .min_h(px(0.))
             .child(self.render_activity_bar(cx))
-            .when(self.show_sidebar, |d| match self.left {
-                LeftPanel::Sessions => d.child(self.sidebar.clone()),
-                LeftPanel::Browser => d.child(
+            .when(self.show_sidebar, |d| {
+                let panel = match self.left {
+                    LeftPanel::Sessions => self.sidebar.clone().into_any_element(),
+                    LeftPanel::Browser => self.file_panel.clone().into_any_element(),
+                };
+                d.child(
                     div()
+                        .relative()
+                        .flex()
                         .flex_none()
-                        .w(px(270.))
+                        .w(px(left_width))
                         .h_full()
                         .bg(theme::panel())
                         .border_r_1()
-                        .border_color(theme::border())
-                        .child(self.file_panel.clone()),
-                ),
+                        .border_color(theme::border_subtle())
+                        .child(div().size_full().min_w(px(0.)).child(panel))
+                        .child(panel_resize_handle()),
+                )
             })
+            // Decision 153: dragging the panel's edge sets its width (saved in settings).
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<PanelResize>, window, _cx| {
+                    let scale = theme::scale();
+                    let left = event.bounds.origin.x + px(ACTIVITY_BAR_WIDTH);
+                    let width = f32::from(event.event.position.x - left) / scale;
+                    let (min, max) = SIDEBAR_WIDTH_RANGE;
+                    let width = width.clamp(min, max);
+                    let mut settings = this.services.settings.borrow_mut();
+                    if (settings.sidebar.width - width).abs() >= 0.5 {
+                        settings.sidebar.width = width;
+                        window.refresh();
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|this, _: &PanelResize, _, cx| {
+                this.services.save_settings(cx).detach();
+            }))
             .map(|d| match &self.map {
                 Some((map, _)) => d.child(map.clone()),
                 None => d.child(
@@ -1203,7 +1306,7 @@ impl Render for WorkspaceView {
             .on_drop(cx.listener(Self::drop_files))
             .bg(theme::bg())
             .text_color(theme::text())
-            .child(self.render_toolbar(cx))
+            .child(self.render_title_bar(window, cx))
             .when_some(notice, |d, notice| {
                 d.child(
                     div()
@@ -1228,13 +1331,14 @@ impl Render for WorkspaceView {
                         )),
                 )
             })
-            .child(main)
+            .map(|d| match self.settings.clone() {
+                // Decision 154: Settings is a page in place of the panels and terminals.
+                Some(settings) => d.child(div().flex().flex_1().min_h(px(0.)).child(settings)),
+                None => d.child(main),
+            })
             .child(self.render_status_bar())
             .when_some(self.connect_form.clone(), |d, form| {
                 d.child(overlay("connect-overlay", form.into_any_element()))
-            })
-            .when_some(self.settings.clone(), |d, settings| {
-                d.child(overlay("settings-overlay", settings.into_any_element()))
             })
             .when_some(self.tunnels.clone(), |d, tunnels| {
                 d.child(overlay("tunnels-overlay", tunnels.into_any_element()))

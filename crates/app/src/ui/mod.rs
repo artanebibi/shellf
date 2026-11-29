@@ -26,12 +26,15 @@ pub mod text_field;
 pub mod theme;
 pub mod theme_editor;
 pub mod theme_picker;
+pub mod title_bar;
 pub mod tunnels;
 pub mod unlock;
 pub mod widgets;
 pub mod workspace;
 
-use gpui::{Div, Pixels, div, prelude::*, px};
+use gpui::{Div, Pixels, div, prelude::*, relative};
+
+use theme::px;
 
 /// A card of the given width in the middle of the window, for the lock and setup screens.
 pub fn centered_card(body: Div, width: Pixels) -> Div {
@@ -43,13 +46,13 @@ pub fn centered_card(body: Div, width: Pixels) -> Div {
         .bg(theme::bg())
         .text_color(theme::text())
         .child(
-            div()
+            widgets::card()
+                .id("centered-card")
+                .overflow_y_scroll()
                 .w(width)
-                .p(px(28.))
-                .rounded(px(10.))
-                .bg(theme::surface())
-                .border_1()
-                .border_color(theme::border())
+                .max_w(relative(0.92))
+                .max_h(relative(0.94))
+                .p(px(theme::space::XXL + 4.))
                 .child(body),
         )
 }

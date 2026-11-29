@@ -10,8 +10,10 @@ use std::rc::Rc;
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
+
+use super::theme::px;
 use shellf_themes::format::{ExportFormat, export_file_name};
 use shellf_themes::{Origin, Theme};
 

@@ -6,12 +6,14 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Entity, FocusHandle, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
+
+use super::theme::px;
 
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, checkbox, error_text, heading, paragraph};
+use super::widgets::{ButtonKind, button, checkbox, dialog_title, error_text, paragraph};
 use crate::actions::CloseOverlay;
 use crate::services::Services;
 use crate::sessions::{Answer, DialogId, DialogInfo, SaveOffer, SessionId};
@@ -218,7 +220,7 @@ impl Render for PromptView {
                 other_types_known,
             } => {
                 body = body
-                    .child(heading("Is this the right server?").text_size(px(18.)))
+                    .child(dialog_title("Is this the right server?"))
                     .child(paragraph(format!(
                         "This is the first time shellf connects to {host}:{port}. Check that \
                          the fingerprint below matches the server's key before you trust it."
@@ -275,7 +277,7 @@ impl Render for PromptView {
                     SaveOffer::No => None,
                 };
                 body = body
-                    .child(heading(format!("Password for {user}")).text_size(px(18.)))
+                    .child(dialog_title(format!("Password for {user}")))
                     .when(retry, |b| {
                         b.child(error_text(if save == SaveOffer::Replace {
                             "The saved password was not accepted. Type the right one."
@@ -303,7 +305,7 @@ impl Render for PromptView {
             }
             DialogInfo::KeyPassphrase { key, retry } => {
                 body = body
-                    .child(heading("Key passphrase").text_size(px(18.)))
+                    .child(dialog_title("Key passphrase"))
                     .child(paragraph(format!("Type the passphrase of the key {key}.")))
                     .when(retry, |b| {
                         b.child(error_text("That passphrase is not right. Try again."))
@@ -321,7 +323,7 @@ impl Render for PromptView {
                 } else {
                     name
                 };
-                body = body.child(heading(title).text_size(px(18.)));
+                body = body.child(dialog_title(title));
                 if !instructions.trim().is_empty() {
                     body = body.child(paragraph(instructions));
                 }

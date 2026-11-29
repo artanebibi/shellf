@@ -4,8 +4,9 @@
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*,
-    px,
 };
+
+use super::theme::px;
 use shellf_core::CountryCode;
 
 use super::text_field::{TextField, TextFieldEvent};

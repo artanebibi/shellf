@@ -10,14 +10,16 @@ use std::time::Duration;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, ParentElement,
-    Render, SharedString, Styled, Window, div, prelude::*, px,
+    Render, SharedString, Styled, Window, div, prelude::*,
 };
+
+use super::theme::px;
 use shellf_core::{SessionId, Tunnel, TunnelId, TunnelKind, VaultData};
 use shellf_ssh::TunnelState;
 
 use super::text_field::TextField;
 use super::theme;
-use super::widgets::{ButtonKind, button, checkbox, chip, error_text, heading};
+use super::widgets::{ButtonKind, button, checkbox, chip, dialog_title, error_text};
 use crate::actions::CloseOverlay;
 use crate::logic::tunnels::{TunnelField, TunnelInput, check, is_loopback, summary};
 use crate::services::Services;
@@ -673,7 +675,7 @@ impl Render for TunnelManager {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(heading("Tunnels").text_size(px(18.)))
+                    .child(dialog_title("Tunnels"))
                     .child(
                         div()
                             .flex()
