@@ -2,8 +2,10 @@
 resolver = "3"
 members = [
     "crates/app",
+    "crates/complete",
     "crates/core",
     "crates/geo",
+    "crates/import",
     "crates/sftp",
     "crates/highlight",
     "crates/ssh",
@@ -25,8 +27,10 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Our own crates.
+shellf-complete = { path = "crates/complete" }
 shellf-core = { path = "crates/core" }
 shellf-geo = { path = "crates/geo" }
+shellf-import = { path = "crates/import" }
 shellf-highlight = { path = "crates/highlight" }
 shellf-sftp = { path = "crates/sftp" }
 shellf-ssh = { path = "crates/ssh" }
