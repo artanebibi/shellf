@@ -5,9 +5,11 @@ Kept current by the lead agent. Milestones and acceptance criteria come from
 
 ## Current milestone: M6 (owner's changes first, decision 064)
 
-**Started 28 Nov 2026**, one development agent: left activity bar (Sessions / SSH browser),
-remote monitoring bar, folder icons, app icon, new home screen. Screen-share mode is dropped.
-Then the rest of M6 (macros, import, backup and restore, installer).
+**Part 1 built 29 Nov 2026** (one development agent, decisions 140–143; 512 tests pass here):
+left activity bar (Sessions / SSH browser; the file panel moved left), SSH browser styled after
+the owner's screenshot (Lucide icons, ISC), remote monitoring bar under every pane, folder icons,
+app icon, new home screen. Screen-share mode is dropped. Next: the rest of M6 (macros, import,
+backup and restore, installer).
 
 ## Built, waiting for the owner's test: M5 Map and status
 
