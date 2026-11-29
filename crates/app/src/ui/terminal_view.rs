@@ -497,7 +497,7 @@ impl TerminalView {
                 .right(px(16.))
                 .w(px(320.))
                 .p(px(8.))
-                .rounded(px(6.))
+                .rounded(px(theme::radius::LG))
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
@@ -508,14 +508,14 @@ impl TerminalView {
                 .child(field)
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::SM))
                         .text_color(theme::text_muted())
                         .child("Enter: older match \u{b7} Shift+Enter: newer \u{b7} Esc: close"),
                 )
                 .when_some(self.search_message.clone(), |d, m| {
                     d.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::warning())
                             .child(m),
                     )
@@ -774,7 +774,7 @@ impl TerminalView {
                     div()
                         .w(px(420.))
                         .p(px(20.))
-                        .rounded(px(8.))
+                        .rounded(px(theme::radius::LG))
                         .bg(theme::surface())
                         .border_1()
                         .border_color(theme::border())

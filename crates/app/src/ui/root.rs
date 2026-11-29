@@ -390,10 +390,10 @@ impl Root {
             .child(
                 div()
                     .p(px(10.))
-                    .rounded(px(6.))
+                    .rounded(px(theme::radius::LG))
                     .bg(theme::field_bg())
                     .font_family(theme::MONO_FONT)
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .child(self.services.data_dir.path().display().to_string()),
             )
             .child(paragraph(

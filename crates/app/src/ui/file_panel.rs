@@ -605,10 +605,10 @@ impl FilePanel {
                 .h(px(22.))
                 .px(px(6.))
                 .items_center()
-                .rounded(px(3.))
-                .text_size(px(12.))
+                .rounded(px(theme::radius::SM))
+                .text_size(px(theme::text::SM))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::button_hover()))
+                .hover(|s| s.bg(theme::hover()))
         };
         let mut rows = Vec::new();
         for i in range {
@@ -651,7 +651,7 @@ impl FilePanel {
             };
             rows.push(
                 row(i)
-                    .when(selected, |d| d.bg(theme::selection()))
+                    .when(selected, |d| d.bg(theme::accent_soft()))
                     .child(icon(which, px(15.), color))
                     .child(
                         div()
@@ -697,7 +697,7 @@ impl FilePanel {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Transfers")
                     .child(button(
@@ -732,7 +732,7 @@ impl FilePanel {
                 div()
                     .flex()
                     .flex_col()
-                    .text_size(px(11.))
+                    .text_size(px(theme::text::XS))
                     .child(
                         div()
                             .flex()
@@ -795,7 +795,7 @@ fn tool(
         .items_center()
         .justify_center()
         .size(px(24.))
-        .rounded(px(4.))
+        .rounded(px(theme::radius::MD))
         .child(icon(
             which,
             px(16.),
@@ -807,7 +807,7 @@ fn tool(
         ))
         .tooltip(tooltip(tip))
         .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::button_hover()))
+            d.cursor_pointer().hover(|s| s.bg(theme::hover()))
         })
 }
 
@@ -844,9 +844,9 @@ impl FilePanel {
             .justify_center()
             .gap(px(8.))
             .h(px(30.))
-            .rounded(px(5.))
+            .rounded(px(theme::radius::MD))
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .border_1()
             .border_color(if on { theme::accent() } else { theme::border() })
             .text_color(if on {
@@ -854,7 +854,7 @@ impl FilePanel {
             } else {
                 theme::text_muted()
             })
-            .hover(|s| s.bg(theme::button_hover()))
+            .hover(|s| s.bg(theme::hover()))
             .child(icon(
                 Icon::Monitor,
                 px(16.),
@@ -881,11 +881,11 @@ impl FilePanel {
             .flex()
             .flex_col()
             .p(px(4.))
-            .rounded(px(4.))
+            .rounded(px(theme::radius::MD))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())
-            .text_size(px(12.))
+            .text_size(px(theme::text::SM))
             .child(
                 div()
                     .px(px(4.))
@@ -903,9 +903,9 @@ impl FilePanel {
                     .gap(px(6.))
                     .px(px(4.))
                     .h(px(22.))
-                    .rounded(px(3.))
+                    .rounded(px(theme::radius::SM))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::button_hover()))
+                    .hover(|s| s.bg(theme::hover()))
                     .child(icon(Icon::History, px(13.), theme::text_muted()))
                     .child(
                         div()
@@ -932,7 +932,7 @@ impl Render for FilePanel {
         let message = |text: &str| {
             div()
                 .px(px(4.))
-                .text_size(px(12.))
+                .text_size(px(theme::text::SM))
                 .text_color(theme::text_muted())
                 .child(SharedString::from(text.to_owned()))
         };
@@ -1158,7 +1158,7 @@ impl Render for FilePanel {
             .px(px(6.))
             .border_b_1()
             .border_color(theme::border())
-            .text_size(px(12.))
+            .text_size(px(theme::text::SM))
             .text_color(theme::text_muted())
             .cursor_pointer()
             .hover(|s| s.text_color(theme::text()))
@@ -1214,7 +1214,7 @@ impl Render for FilePanel {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .child(SharedString::from(format!(
                         "Delete \u{201c}{name}\u{201d}? This cannot be undone. Folders must be empty."
                     )))
@@ -1254,7 +1254,7 @@ impl Render for FilePanel {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .child(label)
                     .child(self.field.clone())
                     .when_some(self.edit_error.clone(), |d, e| d.child(error_text(e)))

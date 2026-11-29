@@ -212,7 +212,7 @@ impl Render for PlacePicker {
                 div()
                     .px(px(8.))
                     .py(px(4.))
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
                     .child(text),
             );
@@ -224,10 +224,10 @@ impl Render for PlacePicker {
                     .id(("place", i))
                     .px(px(8.))
                     .py(px(4.))
-                    .rounded(px(4.))
-                    .text_size(px(13.))
+                    .rounded(px(theme::radius::MD))
+                    .text_size(px(theme::text::MD))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::button_hover()))
+                    .hover(|s| s.bg(theme::hover()))
                     .child(SharedString::from(place.label.clone()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.choose(chosen.clone(), cx)
@@ -244,7 +244,7 @@ impl Render for PlacePicker {
                 |d| {
                     d.child(
                         list.p(px(4.))
-                            .rounded(px(5.))
+                            .rounded(px(theme::radius::MD))
                             .border_1()
                             .border_color(theme::border())
                             .bg(theme::field_bg()),

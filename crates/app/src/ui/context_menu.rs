@@ -68,12 +68,12 @@ pub fn context_menu(
         .flex()
         .flex_col()
         .p(px(4.))
-        .rounded(px(6.))
+        .rounded(px(theme::radius::LG))
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
         .shadow_md()
-        .text_size(px(13.))
+        .text_size(px(theme::text::MD))
         .occlude()
         .on_mouse_down_out(move |_, window, cx| dismiss(window, cx));
     for (i, item) in items.into_iter().enumerate() {
@@ -81,7 +81,7 @@ pub fn context_menu(
             .id(("menu-item", i))
             .px(px(10.))
             .py(px(5.))
-            .rounded(px(4.))
+            .rounded(px(theme::radius::MD))
             .child(item.label);
         let row = if item.enabled {
             let handler = item.on_click;
@@ -91,7 +91,7 @@ pub fn context_menu(
                 } else {
                     theme::text()
                 })
-                .hover(|s| s.bg(theme::button_hover()))
+                .hover(|s| s.bg(theme::hover()))
                 .when_some(handler, |r, h| r.on_click(h))
         } else {
             row.text_color(theme::text_disabled())
@@ -123,8 +123,9 @@ pub fn modal(window: &Window, card: Div) -> AnyElement {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(
                     card.w(px(420.))
+                        .max_w(gpui::relative(0.94))
                         .p(px(20.))
-                        .rounded(px(8.))
+                        .rounded(px(theme::radius::LG))
                         .bg(theme::surface())
                         .border_1()
                         .border_color(theme::border())

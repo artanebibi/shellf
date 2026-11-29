@@ -339,7 +339,7 @@ impl TunnelManager {
         if self.loaded && self.rows.is_empty() {
             list = list.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
                     .child("No tunnels yet. A tunnel runs on the connection of a saved session."),
             );
@@ -354,7 +354,7 @@ impl TunnelManager {
                     .flex_col()
                     .gap(px(4.))
                     .p(px(8.))
-                    .rounded(px(5.))
+                    .rounded(px(theme::radius::MD))
                     .border_1()
                     .border_color(theme::border())
                     .child(
@@ -364,7 +364,7 @@ impl TunnelManager {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(px(theme::text::MD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from(row.name.clone())),
                             )
@@ -426,7 +426,7 @@ impl TunnelManager {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::text_muted())
                             .child(SharedString::from(format!(
                                 "{} \u{b7} via {}{}",
@@ -440,13 +440,13 @@ impl TunnelManager {
                             ))),
                     )
                     .when(row.open_to_network, |d| {
-                        d.child(div().text_size(px(12.)).text_color(theme::warning()).child(
+                        d.child(div().text_size(px(theme::text::SM)).text_color(theme::warning()).child(
                             "Listens beyond this computer: others on your network can use it.",
                         ))
                     })
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(if status.starts_with("Failed") {
                                 theme::error()
                             } else {
@@ -477,7 +477,7 @@ impl TunnelManager {
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(theme::text::MD))
                         .text_color(theme::text_muted())
                         .child(label),
                 )
@@ -485,7 +485,7 @@ impl TunnelManager {
                 .when_some(help, |d, h| {
                     d.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::text_disabled())
                             .child(h),
                     )
@@ -561,13 +561,13 @@ impl TunnelManager {
             .child(kind_row)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .text_color(theme::text_disabled())
                     .child(kind_help),
             )
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
                     .child("Session"),
             )
@@ -662,10 +662,11 @@ impl Render for TunnelManager {
             .flex_col()
             .gap(px(12.))
             .w(px(560.))
-            .max_h(px(620.))
+            .max_w(gpui::relative(0.94))
+            .max_h(gpui::relative(0.92))
             .overflow_y_scroll()
             .p(px(20.))
-            .rounded(px(8.))
+            .rounded(px(theme::radius::LG))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())

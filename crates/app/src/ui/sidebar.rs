@@ -69,11 +69,11 @@ impl Render for DragItem {
         div()
             .px(px(10.))
             .py(px(4.))
-            .rounded(px(5.))
+            .rounded(px(theme::radius::MD))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border_focus())
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::text())
             .child(self.label.clone())
     }
@@ -799,8 +799,8 @@ impl SidebarView {
                 .gap(px(6.))
                 .pl(px(6. + row.depth as f32 * 14.))
                 .pr(px(6.))
-                .rounded(px(4.))
-                .text_size(px(13.))
+                .rounded(px(theme::radius::MD))
+                .text_size(px(theme::text::MD))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
@@ -808,9 +808,9 @@ impl SidebarView {
                 .border_color(gpui::transparent_black())
                 .map(|d| {
                     if selected {
-                        d.bg(theme::selection())
+                        d.bg(theme::accent_soft())
                     } else {
-                        d.hover(|s| s.bg(theme::button()))
+                        d.hover(|s| s.bg(theme::hover()))
                     }
                 })
                 .map(|d| match hint {
@@ -1029,7 +1029,7 @@ impl SidebarView {
                     } else {
                         "New folder"
                     })
-                    .text_size(px(18.)),
+                    .text_size(px(theme::text::XL)),
                 )
                 .child(field.clone())
                 .child(buttons(
@@ -1047,7 +1047,7 @@ impl SidebarView {
             Dialog::OpenMany { ids, tiled: true } => card
                 .child(
                     heading(format!("Open {} sessions as tiled panes?", ids.len()))
-                        .text_size(px(18.)),
+                        .text_size(px(theme::text::XL)),
                 )
                 .child(paragraph(
                     "Every session in this folder and its subfolders opens as a pane, up to \
@@ -1126,7 +1126,7 @@ impl SidebarView {
                         div()
                             .id(SharedString::from(format!("folder-color-{name}")))
                             .size(px(22.))
-                            .rounded(px(11.))
+                            .rounded(px(theme::radius::LG))
                             .border_2()
                             .border_color(if selected {
                                 theme::text()
@@ -1152,21 +1152,21 @@ impl SidebarView {
                     ))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(theme::text::MD))
                             .text_color(theme::text_muted())
                             .child("Theme"),
                     )
                     .child(themes)
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(theme::text::MD))
                             .text_color(theme::text_muted())
                             .child("Tab colour"),
                     )
                     .child(colors)
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(theme::text::MD))
                             .text_color(theme::text_muted())
                             .child("Highlight rule sets"),
                     )
@@ -1207,7 +1207,7 @@ impl SidebarView {
             .items_center()
             .justify_center()
             .gap(px(10.))
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::text_muted())
             .map(|d| {
                 if !self.loaded {
@@ -1276,7 +1276,12 @@ impl Render for SidebarView {
             .bg(theme::panel())
             .child(self.search.clone())
             .when_some(self.error.clone(), |d, e| {
-                d.child(div().text_size(px(12.)).text_color(theme::error()).child(e))
+                d.child(
+                    div()
+                        .text_size(px(theme::text::SM))
+                        .text_color(theme::error())
+                        .child(e),
+                )
             })
             .child(
                 div()

@@ -402,15 +402,30 @@ impl Render for UnlockView {
             "Unlock"
         };
 
-        let mut body = div().flex().flex_col().gap(px(14.)).child(
+        let mut body = div().flex().flex_col().gap(px(theme::space::LG)).child(
             div()
                 .flex()
-                .justify_center()
-                .pb(px(10.))
-                .text_size(px(34.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text())
-                .child(shellf_core::APP_NAME),
+                .flex_col()
+                .items_center()
+                .gap(px(theme::space::SM))
+                .pb(px(theme::space::MD))
+                .child(super::icon::app_mark(px(52.)))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(shellf_core::APP_NAME),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::text::SM))
+                        .text_color(theme::text_muted())
+                        .child(match self.mode {
+                            Mode::Password => "Enter your master password to unlock.",
+                            Mode::Recovery => "Unlock with your recovery key.",
+                        }),
+                ),
         );
 
         body = match self.mode {
@@ -457,7 +472,7 @@ impl Render for UnlockView {
                             this.set_mode(other_mode, window, cx)
                         }),
                     )
-                    .text_size(px(13.)),
+                    .text_size(px(theme::text::MD)),
                 ),
             );
 

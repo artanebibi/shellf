@@ -394,10 +394,10 @@ impl SetupView {
             .child(
                 div()
                     .p(px(12.))
-                    .rounded(px(6.))
+                    .rounded(px(theme::radius::LG))
                     .bg(theme::notice_bg())
                     .text_color(theme::warning())
-                    .text_size(px(14.))
+                    .text_size(px(theme::text::MD))
                     .child(
                         "If you forget your master password and lose your recovery key, \
                          nobody can get your data back.",
@@ -456,20 +456,20 @@ impl SetupView {
                         .gap(px(8.))
                         .px(px(12.))
                         .py(px(10.))
-                        .rounded(px(6.))
+                        .rounded(px(theme::radius::LG))
                         .bg(theme::field_bg())
                         .border_1()
                         .border_color(theme::border())
                         .child(
                             div()
                                 .w(px(24.))
-                                .text_size(px(14.))
+                                .text_size(px(theme::text::MD))
                                 .text_color(theme::text_muted())
                                 .child(format!("{number}.")),
                         )
                         .child(
                             div()
-                                .text_size(px(20.))
+                                .text_size(px(theme::text::XL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .font_family(theme::MONO_FONT)
                                 .text_color(theme::text())
@@ -528,7 +528,7 @@ impl SetupView {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(theme::text::MD))
                             .text_color(theme::text_muted())
                             .child(format!("Word #{}", positions[i])),
                     )

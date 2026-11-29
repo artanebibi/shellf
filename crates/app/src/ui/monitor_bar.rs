@@ -24,7 +24,7 @@ pub fn render(m: &TabMonitor) -> Option<Div> {
             .bg(theme::panel())
             .border_t_1()
             .border_color(theme::border())
-            .text_size(px(12.))
+            .text_size(px(theme::text::SM))
             .text_color(theme::text())
     };
     let sentence = |text: &str| {
@@ -112,7 +112,7 @@ fn graph(values: impl ExactSizeIterator<Item = f32>) -> Div {
         .w(px(w * HISTORY as f32 + 2.))
         .h(px(h + 2.))
         .p(px(1.))
-        .rounded(px(2.))
+        .rounded(px(theme::radius::SM))
         .bg(theme::field_bg())
         .child(div().w(px(w * missing as f32)))
         .children(values.map(move |v| {

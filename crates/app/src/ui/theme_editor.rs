@@ -169,14 +169,14 @@ impl ThemeEditor {
                     .gap(px(8.))
                     .px(px(6.))
                     .py(px(2.))
-                    .rounded(px(4.))
+                    .rounded(px(theme::radius::MD))
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .map(|d| {
                         if selected {
-                            d.bg(theme::selection())
+                            d.bg(theme::accent_soft())
                         } else {
-                            d.hover(|s| s.bg(theme::button()))
+                            d.hover(|s| s.bg(theme::hover()))
                         }
                     })
                     .child(swatch(color, 14.))
@@ -213,13 +213,13 @@ impl ThemeEditor {
             .flex_col()
             .gap(px(2.))
             .p(px(8.))
-            .rounded(px(6.))
+            .rounded(px(theme::radius::LG))
             .border_1()
             .border_color(theme::border())
             .bg(c(t.background))
             .text_color(c(t.foreground))
             .font_family(theme::MONO_FONT)
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .child(
                 div()
                     .flex()
@@ -255,7 +255,11 @@ impl Render for ThemeEditor {
             this.set_hsv(hsv, cx)
         });
         let warnings = shellf_themes::contrast::warnings(&self.state.theme);
-        let mut warning_list = div().flex().flex_col().gap(px(2.)).text_size(px(12.));
+        let mut warning_list = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(px(theme::text::SM));
         if warnings.is_empty() {
             warning_list = warning_list.child(
                 div()
@@ -287,7 +291,7 @@ impl Render for ThemeEditor {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(theme::text::MD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.state.slot().label()),
                     )
@@ -309,7 +313,7 @@ impl Render for ThemeEditor {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().text_size(px(13.)).child("Name"))
+                    .child(div().text_size(px(theme::text::MD)).child("Name"))
                     .child(div().flex_1().child(self.name.clone())),
             )
             .child(

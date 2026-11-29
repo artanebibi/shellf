@@ -577,7 +577,7 @@ impl MapView {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.))
+            .text_size(px(theme::text::XS))
             .text_color(theme::bg())
             .cursor_pointer()
             .when(count > 1, |p| {
@@ -620,13 +620,13 @@ impl MapView {
                             .child(div().size(px(8.)).rounded_full().bg(theme::status(&state)))
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(px(theme::text::MD))
                                     .child(SharedString::from(m.name.clone())),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::text_muted())
                             .child(SharedString::from(format!(
                                 "{}@{} \u{b7} {} \u{b7} {}",
@@ -683,7 +683,7 @@ impl MapView {
         if members.len() > 30 {
             list = list.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .text_color(theme::text_muted())
                     .child(SharedString::from(format!(
                         "and {} more: see the list on the right",
@@ -701,7 +701,7 @@ impl MapView {
                 .max_h(px(420.))
                 .overflow_y_scroll()
                 .p(px(12.))
-                .rounded(px(8.))
+                .rounded(px(theme::radius::LG))
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
@@ -729,12 +729,12 @@ impl MapView {
                 .items_center()
                 .gap(px(6.))
                 .px(px(8.))
-                .rounded(px(4.))
-                .text_size(px(13.))
+                .rounded(px(theme::radius::MD))
+                .text_size(px(theme::text::MD))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::button()));
+                .hover(|s| s.bg(theme::hover()));
             let element = match row {
                 InventoryRow::Country { code, count } => {
                     let name = shellf_geo::country(code)
@@ -773,7 +773,7 @@ impl MapView {
                     let id = m.id;
                     let selected = self.selected == Some(id);
                     base.pl(px(36.))
-                        .when(selected, |d| d.bg(theme::selection()))
+                        .when(selected, |d| d.bg(theme::accent_soft()))
                         .child(
                             div()
                                 .flex_none()
@@ -897,7 +897,7 @@ impl Render for MapView {
                 div()
                     .px(px(10.))
                     .py(px(6.))
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .text_color(theme::text_muted())
                     .child(SharedString::from(summary)),
             )

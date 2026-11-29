@@ -180,7 +180,7 @@ impl HomeView {
                     .rounded(px(theme::radius::LG))
                     .bg(Rgba { a: 0.16, ..color })
                     .text_color(color)
-                    .text_size(px(16.))
+                    .text_size(px(theme::text::LG))
                     .child(glyph(card.icon.as_deref())),
             )
             .child(
@@ -195,7 +195,13 @@ impl HomeView {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(div().flex_none().size(px(8.)).rounded(px(4.)).bg(dot))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(8.))
+                                    .rounded(px(theme::radius::MD))
+                                    .bg(dot),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -203,7 +209,7 @@ impl HomeView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .text_size(px(13.))
+                                    .text_size(px(theme::text::MD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from(card.name.clone())),
                             ),
@@ -213,13 +219,13 @@ impl HomeView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(11.))
+                            .text_size(px(theme::text::XS))
                             .text_color(theme::text_muted())
                             .child(SharedString::from(card.detail.clone())),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(theme::text::XS))
                             .text_color(theme::text_disabled())
                             .child(SharedString::from(when)),
                     ),
@@ -237,7 +243,7 @@ fn shortcut(keys: &'static str, what: &'static str) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(6.))
-        .text_size(px(12.))
+        .text_size(px(theme::text::SM))
         .text_color(theme::text_muted())
         .child(kbd(keys))
         .child(what)
@@ -249,7 +255,7 @@ fn count(n: usize, label: &'static str, color: Rgba) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(6.))
-        .child(div().size(px(8.)).rounded(px(4.)).bg(color))
+        .child(div().size(px(8.)).rounded(px(theme::radius::MD)).bg(color))
         .child(SharedString::from(format!("{n} {label}")))
 }
 
@@ -273,7 +279,7 @@ impl Render for HomeView {
                 )
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(px(theme::text::MD))
                         .text_color(theme::text_muted())
                         .child("Your machines, one calm place. Everything stays encrypted."),
                 ),
@@ -324,7 +330,7 @@ impl Render for HomeView {
             .flex_wrap()
             .items_center()
             .gap(px(18.))
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::text())
             .child(
                 div()
@@ -356,7 +362,7 @@ impl Render for HomeView {
             .collect();
         let recent = if cards.is_empty() {
             div()
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .text_color(theme::text_muted())
                 .child("No saved sessions yet. Press Ctrl+Shift+N to add your first machine.")
         } else {

@@ -163,10 +163,10 @@ impl PromptView {
     fn mono(text: impl Into<SharedString>) -> gpui::Div {
         div()
             .p(px(8.))
-            .rounded(px(5.))
+            .rounded(px(theme::radius::MD))
             .bg(theme::field_bg())
             .font_family(super::terminal_font::FAMILY)
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::text())
             .child(text.into())
     }
@@ -199,7 +199,7 @@ impl PromptView {
 
     fn label(text: impl Into<SharedString>) -> gpui::Div {
         div()
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::text_muted())
             .child(text.into())
     }
@@ -245,14 +245,14 @@ impl Render for PromptView {
                 body = body
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(px(theme::text::XL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::error())
                             .child("Warning: the server's key has changed"),
                     )
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(theme::text::MD))
                             .text_color(theme::error())
                             .child(format!(
                                 "The {key_type} key that {host}:{port} offered is not the one you \
@@ -341,8 +341,9 @@ impl Render for PromptView {
             .on_action(cx.listener(Self::close_action))
             .when(self.fields.is_empty(), |d| d.track_focus(&self.main_focus))
             .w(px(480.))
+            .max_w(gpui::relative(0.94))
             .p(px(20.))
-            .rounded(px(8.))
+            .rounded(px(theme::radius::LG))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())

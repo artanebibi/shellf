@@ -138,7 +138,11 @@ impl PasswordForm {
             Some(r) => (strength_fraction(r.score), theme::strength(r.score)),
             None => (0.0, theme::border()),
         };
-        let mut details = div().flex().flex_col().gap(px(2.)).text_size(px(13.));
+        let mut details = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(px(theme::text::MD));
         if let Some(report) = &self.report {
             details = details.child(
                 div()
@@ -169,20 +173,20 @@ impl PasswordForm {
                 div()
                     .w_full()
                     .h(px(6.))
-                    .rounded(px(3.))
+                    .rounded(px(theme::radius::SM))
                     .bg(theme::border())
                     .child(
                         div()
                             .h_full()
                             .w(relative(fraction))
-                            .rounded(px(3.))
+                            .rounded(px(theme::radius::SM))
                             .bg(colour),
                     ),
             )
             .child(details)
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
                     .child(REQUIREMENT),
             )
@@ -195,7 +199,7 @@ impl Render for PasswordForm {
         let mismatch = !self.confirm.read(cx).is_empty() && !self.matches(cx);
         let label = |text: &'static str| {
             div()
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .text_color(theme::text_muted())
                 .child(text)
         };

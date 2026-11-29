@@ -268,14 +268,14 @@ impl PaneArea {
                 div()
                     .id(("pane-multiexec", id as usize))
                     .px(px(6.))
-                    .rounded(px(4.))
+                    .rounded(px(theme::radius::MD))
                     .cursor_pointer()
                     .text_color(if info.multiexec {
                         theme::accent()
                     } else {
                         theme::text_muted()
                     })
-                    .hover(|s| s.bg(theme::button()))
+                    .hover(|s| s.bg(theme::hover()))
                     .child(label)
                     .tooltip(tooltip(
                         "Send typed input to this pane while MultiExec is on",
@@ -297,7 +297,7 @@ impl PaneArea {
                 .gap(px(6.))
                 .h(px(22.))
                 .px(px(6.))
-                .text_size(px(12.))
+                .text_size(px(theme::text::SM))
                 .bg(if is_focused {
                     theme::surface()
                 } else {
@@ -308,7 +308,12 @@ impl PaneArea {
                 } else {
                     theme::text_muted()
                 })
-                .child(div().size(px(7.)).rounded(px(4.)).bg(info.dot))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded(px(theme::radius::MD))
+                        .bg(info.dot),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -325,9 +330,9 @@ impl PaneArea {
                     div()
                         .id(("pane-close", id as usize))
                         .px(px(4.))
-                        .rounded(px(4.))
+                        .rounded(px(theme::radius::MD))
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::button()).text_color(theme::text()))
+                        .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
                         .child("\u{d7}")
                         .tooltip(tooltip("Close this pane (Ctrl+Shift+W)"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -351,7 +356,7 @@ impl PaneArea {
                 .px(px(12.))
                 .py(px(8.))
                 .bg(theme::surface())
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .text_color(theme::text_muted())
                 .child(
                     div()
@@ -375,7 +380,7 @@ impl PaneArea {
                 .px(px(12.))
                 .py(px(6.))
                 .bg(theme::notice_bg())
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .text_color(theme::warning())
                 .child(text)
         });

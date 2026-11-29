@@ -425,7 +425,9 @@ impl WorkspaceView {
     }
 
     fn open_settings(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The title bar item toggles the settings page.
         if self.settings.is_some() {
+            self.close_settings(window, cx);
             return;
         }
         let services = self.services.clone();
@@ -829,7 +831,7 @@ impl WorkspaceView {
                 .px(px(12.))
                 .py(px(6.))
                 .bg(theme::surface())
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .text_color(theme::text_muted())
                 .child("Keep this connection for next time?")
                 .child(
@@ -1316,7 +1318,7 @@ impl Render for WorkspaceView {
                         .px(px(12.))
                         .py(px(8.))
                         .bg(theme::notice_bg())
-                        .text_size(px(13.))
+                        .text_size(px(theme::text::MD))
                         .text_color(theme::warning())
                         .child(notice)
                         .child(button(

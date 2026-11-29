@@ -557,7 +557,7 @@ impl SettingsView {
                             .w(px(60.))
                             .flex()
                             .justify_center()
-                            .text_size(px(14.))
+                            .text_size(px(theme::text::MD))
                             .child(format!("{size:.0} pt")),
                     )
                     .child(size_button("font-larger", "+", 1.0))
@@ -732,7 +732,7 @@ impl SettingsView {
                             .justify_between()
                             .gap(px(10.))
                             .p(px(10.))
-                            .rounded(px(6.))
+                            .rounded(px(theme::radius::LG))
                             .bg(theme::field_bg())
                             .child(
                                 div()
@@ -747,7 +747,7 @@ impl SettingsView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(px(theme::text::SM))
                                             .text_color(theme::text_muted())
                                             .child(SharedString::from(format!(
                                                 "{} \u{b7} added {}",
@@ -945,7 +945,7 @@ impl SettingsView {
                             .gap(px(6.))
                             .px(px(10.))
                             .py(px(8.))
-                            .rounded(px(6.))
+                            .rounded(px(theme::radius::LG))
                             .bg(theme::field_bg())
                             .child(
                                 div()
@@ -955,7 +955,7 @@ impl SettingsView {
                             .child(
                                 div()
                                     .font_family(theme::MONO_FONT)
-                                    .text_size(px(17.))
+                                    .text_size(px(theme::text::LG))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from(word.as_str().to_string())),
                             ),
@@ -1093,7 +1093,7 @@ impl SettingsView {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .text_size(px(14.))
+                    .text_size(px(theme::text::MD))
                     .child(
                         div()
                             .w(relative(0.4))
@@ -1175,7 +1175,7 @@ fn save_failed(err: &str) -> Outcome {
 fn outcome_line(outcome: Outcome) -> gpui::Div {
     if outcome.ok {
         div()
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::success())
             .child(outcome.text)
     } else {
