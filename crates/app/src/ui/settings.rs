@@ -40,10 +40,13 @@ pub enum SettingsEvent {
     Changed,
     /// Close the panel and open the theme picker.
     OpenThemePicker,
+    /// Close the panel and open "Import sessions" (spec F10).
+    Import,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
+    Sessions,
     Security,
     Terminal,
     Appearance,
@@ -64,6 +67,7 @@ const NAV: [NavGroup; 3] = [
             (Section::Appearance, "Appearance", Icon::Palette),
             (Section::Terminal, "Terminal", Icon::Terminal),
             (Section::Highlighting, "Highlighting", Icon::Highlighter),
+            (Section::Sessions, "Sessions", Icon::Server),
             (Section::Security, "Security", Icon::Shield),
         ],
     ),
@@ -280,6 +284,7 @@ impl SettingsView {
                 window.focus(&self.focus_handle);
             }
             Section::Security
+            | Section::Sessions
             | Section::Terminal
             | Section::Appearance
             | Section::Highlighting
@@ -363,6 +368,27 @@ impl SettingsView {
                     this.change_settings(cx, |s| s.disconnect_on_lock = !s.disconnect_on_lock);
                 }),
             ))
+    }
+
+    /// Settings → Sessions: import from MobaXterm, OpenSSH and PuTTY (spec F10).
+    fn render_sessions(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::space::LG))
+            .child(subheading("Import"))
+            .child(paragraph(
+                "Bring your sessions over from MobaXterm (an exported .mxtsessions file), \
+                 your OpenSSH config or PuTTY. You check the list and choose a country \
+                 before anything is saved; the sessions go into a new folder.",
+            ))
+            .child(div().flex().child(button(
+                "settings-import",
+                "Import sessions\u{2026}",
+                ButtonKind::Normal,
+                true,
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::Import)),
+            )))
     }
 
     /// Changes settings, saves them in the background and refreshes what depends on them.
@@ -1363,6 +1389,7 @@ impl Render for SettingsView {
         use theme::{space, text};
         let content = match self.section {
             Section::Security => self.render_security(cx),
+            Section::Sessions => self.render_sessions(cx),
             Section::Terminal => self.render_terminal(cx),
             Section::Appearance => self.render_appearance(cx),
             Section::Highlighting => {

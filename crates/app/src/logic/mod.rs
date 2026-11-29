@@ -11,6 +11,7 @@ pub mod gate;
 pub mod highlight_editor;
 pub mod home;
 pub mod icons;
+pub mod import_plan;
 pub mod keymap;
 pub mod known_hosts;
 pub mod logfile;

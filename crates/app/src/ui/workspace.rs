@@ -130,6 +130,8 @@ pub struct WorkspaceView {
     tab_menu: Option<TabMenu>,
     /// The tab being renamed and its inline field (memory only).
     renaming: Option<(TabId, Entity<TextField>, Subscription)>,
+    /// "Import sessions" (spec F10), while open.
+    import: Option<(Entity<super::import::ImportView>, Subscription)>,
 }
 
 impl EventEmitter<LockRequested> for WorkspaceView {}
@@ -181,6 +183,7 @@ impl WorkspaceView {
                         }
                         HomeAction::OpenMap => this.toggle_map(&ToggleMap, window, cx),
                         HomeAction::Themes => this.open_theme_picker(window, cx),
+                        HomeAction::Import => this.open_import(window, cx),
                     }
                 },
             ),
@@ -277,6 +280,7 @@ impl WorkspaceView {
             home_active: true,
             tab_menu: None,
             renaming: None,
+            import: None,
         };
         if from_backup {
             this.notice = Some(
@@ -362,7 +366,8 @@ impl WorkspaceView {
             || self.connect_form.is_some()
             || self.prompt.is_some()
             || self.theme_picker.is_some()
-            || self.tunnels.is_some();
+            || self.tunnels.is_some()
+            || self.import.is_some();
         if !overlay {
             self.initial_focus(window, cx);
         }
@@ -467,6 +472,10 @@ impl WorkspaceView {
                 SettingsEvent::OpenThemePicker => {
                     this.close_settings(window, cx);
                     this.open_theme_picker(window, cx);
+                }
+                SettingsEvent::Import => {
+                    this.close_settings(window, cx);
+                    this.open_import(window, cx);
                 }
             },
         ));
@@ -1208,6 +1217,27 @@ impl WorkspaceView {
         )
     }
 
+    /// Opens "Import sessions" (spec F10) over the workspace.
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.import.is_some() || !self.services.is_unlocked() {
+            return;
+        }
+        let services = self.services.clone();
+        let view = cx.new(|cx| super::import::ImportView::new(services, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &super::import::ImportClosed, window, cx| {
+                this.import = None;
+                this.initial_focus(window, cx);
+                cx.notify();
+            },
+        );
+        view.read(cx).focus(window);
+        self.import = Some((view, subscription));
+        cx.notify();
+    }
+
     /// The home screen is on screen: its tab is selected, or no session is open.
     fn home_shown(&self) -> bool {
         (self.home_open && self.home_active) || self.services.sessions.borrow().active().is_none()
@@ -1642,6 +1672,9 @@ impl Render for WorkspaceView {
             })
             .when_some(self.tunnels.clone(), |d, tunnels| {
                 d.child(overlay("tunnels-overlay", tunnels.into_any_element()))
+            })
+            .when_some(self.import.as_ref().map(|(v, _)| v.clone()), |d, view| {
+                d.child(overlay("import-overlay", view.into_any_element()))
             })
             .when_some(self.theme_picker.clone(), |d, picker| {
                 // No scrim: the live preview must stay visible.
