@@ -12,6 +12,7 @@
 
 pub mod clock;
 pub mod dialog;
+pub mod dpapi;
 mod error;
 pub mod events;
 pub mod folders;
@@ -19,5 +20,6 @@ pub mod idle;
 pub mod memory;
 pub mod metrics;
 pub mod ping;
+pub mod registry;
 
 pub use error::WinError;
