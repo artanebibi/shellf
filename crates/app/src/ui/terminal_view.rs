@@ -32,6 +32,7 @@ use crate::actions::{
     CloseOverlay, CopySelection, PasteClipboard, SearchScrollback, SendBackTab, SendTab,
     ToggleHighlight, ZoomIn, ZoomOut,
 };
+use crate::logic::command_line::KeyEffect;
 use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
 use crate::logic::paste::{PendingPaste, drop_if_gone};
 use crate::logic::tabs::TabState;
@@ -50,6 +51,8 @@ struct GridLayout {
     cell_h: Pixels,
     cols: u16,
     rows: u16,
+    /// The cursor cell (column, row) when it is on screen.
+    cursor: Option<(u16, u16)>,
 }
 
 /// What the mouse is doing locally.
@@ -76,6 +79,11 @@ pub struct TerminalView {
     search_message: Option<SharedString>,
     _search_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
+    /// Autocomplete (decision 161): the best suggestion, drawn dim after the cursor.
+    /// Machine data (typed commands, history): wiped on drop, never logged.
+    ghost: Option<Zeroizing<String>>,
+    /// The Ctrl+Space suggestion list while open: suggestions and the selected row.
+    suggestions: Option<(Vec<shellf_complete::Suggestion>, usize)>,
 }
 
 fn to_key(key: TermKey) -> Key {
@@ -147,7 +155,226 @@ impl TerminalView {
             search_message: None,
             _search_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
+            ghost: None,
+            suggestions: None,
         }
+    }
+
+    // ----- Command autocomplete (decision 161) -----
+
+    /// Autocomplete follows this tab's input: switched on, and not on the alternate screen
+    /// (a full-screen program such as vim owns the keys there).
+    fn follows_input(&self, terminal: &Terminal) -> bool {
+        self.services.settings.borrow().terminal.autocomplete && !terminal.modes().alt_screen
+    }
+
+    /// Follows sent input in the typed-line trackers, records a line that ran, and works
+    /// out the ghost text again.
+    fn track(
+        &mut self,
+        id: SessionId,
+        terminal: &Terminal,
+        cx: &mut Context<Self>,
+        track: impl FnMut(&mut crate::logic::command_line::LineTracker) -> KeyEffect,
+    ) {
+        let follow = self.follows_input(terminal);
+        let ran = self
+            .services
+            .sessions
+            .borrow_mut()
+            .track_input(id, follow, track);
+        if let Some(line) = ran {
+            let saved = self
+                .services
+                .sessions
+                .borrow()
+                .get(id)
+                .and_then(|s| s.saved_id());
+            // Quick connect tabs keep their lines in memory only.
+            if let Some(saved) = saved {
+                self.services.record_command(saved, line, cx);
+            }
+        }
+        self.refresh_suggestions();
+    }
+
+    /// The ghost text (and the open list) for the line typed so far. Nothing under
+    /// MultiExec, on the alternate screen or with autocomplete off.
+    fn refresh_suggestions(&mut self) {
+        self.ghost = None;
+        let sessions = self.services.sessions.borrow();
+        let Some(s) = sessions.get(self.session) else {
+            self.suggestions = None;
+            return;
+        };
+        if !self.follows_input(&s.terminal) || sessions.multiexec().is_on() {
+            self.suggestions = None;
+            return;
+        }
+        if self.suggestions.is_some() {
+            let list = s.complete.complete(crate::completion::LIST_LEN).suggestions;
+            self.suggestions = (!list.is_empty()).then_some((list, 0));
+        }
+        self.ghost = s.complete.complete(1).ghost.map(Zeroizing::new);
+    }
+
+    /// Sends a suggestion's remaining characters as if typed.
+    fn accept_suggestion(
+        &mut self,
+        id: SessionId,
+        terminal: &Terminal,
+        append: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if append.is_empty() {
+            return;
+        }
+        self.send_typed(id, |_| Some(append.as_bytes().to_vec()));
+        self.track(id, terminal, cx, |t| {
+            t.accept(append);
+            KeyEffect::None
+        });
+    }
+
+    /// Keys for autocomplete, before the shell sees them: the open list's ↑/↓/Enter/Esc,
+    /// Ctrl+Space, and → or End to take the ghost text. True if the key was used.
+    fn autocomplete_key(
+        &mut self,
+        ks: &gpui::Keystroke,
+        id: SessionId,
+        terminal: &Terminal,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = &ks.modifiers;
+        let plain = !(m.control || m.alt || m.shift || m.platform || m.function);
+        if let Some((list, selected)) = &mut self.suggestions {
+            match ks.key.as_str() {
+                "up" if plain => {
+                    *selected = selected.checked_sub(1).unwrap_or(list.len() - 1);
+                    return true;
+                }
+                "down" if plain => {
+                    *selected = (*selected + 1) % list.len();
+                    return true;
+                }
+                "enter" if plain => {
+                    let append = Zeroizing::new(list[*selected].append.clone());
+                    self.suggestions = None;
+                    self.accept_suggestion(id, terminal, &append, cx);
+                    return true;
+                }
+                "escape" if plain => {
+                    self.suggestions = None;
+                    return true;
+                }
+                _ => self.suggestions = None,
+            }
+        }
+        if ks.key == "space" && m.control && !(m.alt || m.shift || m.platform) {
+            let multiexec = self.services.sessions.borrow().multiexec().is_on();
+            if !self.follows_input(terminal) || multiexec {
+                return false;
+            }
+            let list = self
+                .services
+                .sessions
+                .borrow()
+                .get(id)
+                .map(|s| s.complete.complete(crate::completion::LIST_LEN).suggestions)
+                .unwrap_or_default();
+            self.suggestions = (!list.is_empty()).then_some((list, 0));
+            return true;
+        }
+        if plain && (ks.key == "right" || ks.key == "end") {
+            self.refresh_suggestions();
+            if let Some(ghost) = self.ghost.take() {
+                self.accept_suggestion(id, terminal, &ghost, cx);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The Ctrl+Space list, under the cursor.
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (list, selected) = self.suggestions.as_ref()?;
+        let layout = self.layout?;
+        let (col, row) = layout.cursor?;
+        let at = point(
+            layout.origin.x + layout.cell_w * f32::from(col),
+            layout.origin.y + layout.cell_h * f32::from(row + 1),
+        );
+        let mut card = div()
+            .id("suggestions")
+            .min_w(theme::px(220.))
+            .max_w(theme::px(480.))
+            .p(theme::px(theme::space::XS))
+            .rounded(theme::px(theme::radius::LG))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .text_size(theme::px(theme::text::MD));
+        for (i, s) in list.iter().enumerate() {
+            let chosen = i == *selected;
+            card = card.child(
+                div()
+                    .id(("suggestion", i))
+                    .flex()
+                    .items_center()
+                    .gap(theme::px(theme::space::LG))
+                    .px(theme::px(theme::space::MD))
+                    .h(theme::px(theme::height::ROW))
+                    .rounded(theme::px(theme::radius::MD))
+                    .when(chosen, |d| d.bg(theme::accent_soft()))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::hover()))
+                    // A per-frame copy for drawing (machine data).
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(theme::px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_family(FAMILY)
+                            .text_color(theme::text())
+                            .child(SharedString::from(s.text.clone())),
+                    )
+                    .when_some(s.description, |d, text| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(theme::px(220.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme::px(theme::text::SM))
+                                .text_color(theme::text_muted())
+                                .child(text),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let Some((list, _)) = this.suggestions.take() else {
+                            return;
+                        };
+                        let Some((id, terminal, _)) = this.active() else {
+                            return;
+                        };
+                        if let Some(s) = list.get(i) {
+                            let append = Zeroizing::new(s.append.clone());
+                            this.accept_suggestion(id, &terminal, &append, cx);
+                        }
+                        this.focus(window);
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            gpui::deferred(gpui::anchored().position(at).snap_to_window().child(card))
+                .with_priority(1)
+                .into_any_element(),
+        )
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -235,7 +462,7 @@ impl TerminalView {
             cx.stop_propagation();
             match ks.key.as_str() {
                 "enter" => {
-                    self.confirm_pending_paste();
+                    self.confirm_pending_paste(cx);
                     cx.notify();
                 }
                 "escape" => {
@@ -250,6 +477,11 @@ impl TerminalView {
             return;
         };
         let plain = !(m.control || m.alt || m.shift || m.platform || m.function);
+        if !state.can_reconnect() && self.autocomplete_key(ks, id, &terminal, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if state.can_reconnect() {
             // "Press R to reconnect" (spec F4); Esc stops a waiting auto-reconnect.
             if plain && ks.key == "r" {
@@ -272,12 +504,14 @@ impl TerminalView {
             m.alt,
             m.platform,
         ) {
-            KeyDecision::Encode(key, mods) => {
-                let (key, mods, backspace) = (to_key(key), to_mods(mods), self.backspace_mode());
+            KeyDecision::Encode(term_key, term_mods) => {
+                let (key, mods, backspace) =
+                    (to_key(term_key), to_mods(term_mods), self.backspace_mode());
                 // Decide on this pane's own modes whether the key is for the shell at all.
                 if input::encode_key(key, mods, &terminal.modes(), backspace).is_some() {
                     cx.stop_propagation();
                     self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace));
+                    self.track(id, &terminal, cx, |t| t.key(term_key, term_mods));
                     cx.notify();
                 }
             }
@@ -285,26 +519,33 @@ impl TerminalView {
         }
     }
 
-    fn send_key(&mut self, key: Key, mods: Mods) {
-        if let Some((id, _, state)) = self.active()
+    fn send_key(&mut self, key: Key, mods: Mods, cx: &mut Context<Self>) {
+        if let Some((id, terminal, state)) = self.active()
             && !state.can_reconnect()
         {
             let backspace = self.backspace_mode();
             self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace));
+            // Tab is the shell's own completion: the line can no longer be followed.
+            self.suggestions = None;
+            self.track(id, &terminal, cx, |t| {
+                t.lose_track();
+                KeyEffect::None
+            });
         }
     }
 
-    fn send_tab(&mut self, _: &SendTab, _: &mut Window, _: &mut Context<Self>) {
-        self.send_key(Key::Tab, Mods::default());
+    fn send_tab(&mut self, _: &SendTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.send_key(Key::Tab, Mods::default(), cx);
     }
 
-    fn send_back_tab(&mut self, _: &SendBackTab, _: &mut Window, _: &mut Context<Self>) {
+    fn send_back_tab(&mut self, _: &SendBackTab, _: &mut Window, cx: &mut Context<Self>) {
         self.send_key(
             Key::Tab,
             Mods {
                 shift: true,
                 ..Mods::default()
             },
+            cx,
         );
     }
 
@@ -354,14 +595,20 @@ impl TerminalView {
             return;
         }
         if let Some((id, _, _)) = self.active() {
-            self.paste_into(id, &text);
+            self.paste_into(id, &text, cx);
         }
     }
 
     /// Pastes into session `id` (and with MultiExec every pane that takes part), if it
     /// still exists and is connected.
-    fn paste_into(&self, id: SessionId, text: &str) {
+    fn paste_into(&mut self, id: SessionId, text: &str, cx: &mut Context<Self>) {
         self.send_typed(id, |t| Some(input::encode_paste(text, &t.modes())));
+        if let Some((_, terminal, _)) = self.active() {
+            self.track(id, &terminal, cx, |t| {
+                t.text(text);
+                KeyEffect::None
+            });
+        }
     }
 
     /// Drops a pending paste whose tab was closed.
@@ -380,15 +627,15 @@ impl TerminalView {
             .is_some_and(|p| p.shown_on(Some(self.session)))
     }
 
-    fn confirm_pending_paste(&mut self) {
+    fn confirm_pending_paste(&mut self, cx: &mut Context<Self>) {
         if let Some(pending) = self.pending_paste.take() {
             let (id, text) = pending.confirm();
-            self.paste_into(id, &text);
+            self.paste_into(id, &text, cx);
         }
     }
 
     fn confirm_paste(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_pending_paste();
+        self.confirm_pending_paste(cx);
         self.focus(window);
         cx.notify();
     }
@@ -429,7 +676,9 @@ impl TerminalView {
             field.read(cx).focus(window);
             return;
         }
-        let field = cx.new(|cx| TextField::new(cx, "Search", false, 1));
+        let field = cx.new(|cx| {
+            TextField::new(cx, "Search", false, 1).compact(Some(super::icon::Icon::Search))
+        });
         self._search_subscriptions = vec![
             cx.subscribe_in(&field, window, |this, _, event: &TextFieldEvent, _, cx| {
                 match event {
@@ -493,29 +742,29 @@ impl TerminalView {
                 .key_context("Overlay")
                 .on_action(cx.listener(Self::close_search))
                 .absolute()
-                .top(px(6.))
-                .right(px(16.))
-                .w(px(320.))
-                .p(px(8.))
-                .rounded(px(theme::radius::LG))
+                .top(theme::px(theme::space::SM))
+                .right(theme::px(theme::space::XL))
+                .w(theme::px(320.))
+                .p(theme::px(theme::space::MD))
+                .rounded(theme::px(theme::radius::LG))
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
                 .occlude()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(theme::px(theme::space::XS))
                 .child(field)
                 .child(
                     div()
-                        .text_size(px(theme::text::SM))
+                        .text_size(theme::px(theme::text::SM))
                         .text_color(theme::text_muted())
                         .child("Enter: older match \u{b7} Shift+Enter: newer \u{b7} Esc: close"),
                 )
                 .when_some(self.search_message.clone(), |d, m| {
                     d.child(
                         div()
-                            .text_size(px(theme::text::SM))
+                            .text_size(theme::px(theme::text::SM))
                             .text_color(theme::warning())
                             .child(m),
                     )
@@ -772,15 +1021,15 @@ impl TerminalView {
                 .occlude()
                 .child(
                     div()
-                        .w(px(420.))
-                        .p(px(20.))
-                        .rounded(px(theme::radius::LG))
+                        .w(theme::px(420.))
+                        .p(theme::px(theme::space::XL))
+                        .rounded(theme::px(theme::radius::LG))
                         .bg(theme::surface())
                         .border_1()
                         .border_color(theme::border())
                         .flex()
                         .flex_col()
-                        .gap(px(12.))
+                        .gap(theme::px(theme::space::LG))
                         .child(dialog_title("Paste several lines?"))
                         .child(paragraph(format!(
                             "The text has {lines} lines. Each line break works like pressing \
@@ -791,7 +1040,7 @@ impl TerminalView {
                             div()
                                 .flex()
                                 .justify_end()
-                                .gap(px(10.))
+                                .gap(theme::px(theme::space::MD))
                                 .child(button(
                                     "paste-cancel",
                                     "Cancel",
@@ -863,10 +1112,14 @@ impl EntityInputHandler for TerminalView {
         if text.is_empty() || self.paste_shown() {
             return;
         }
-        if let Some((id, _, state)) = self.active()
+        if let Some((id, terminal, state)) = self.active()
             && !state.can_reconnect()
         {
             self.send_typed(id, |_| Some(text.as_bytes().to_vec()));
+            self.track(id, &terminal, cx, |t| {
+                t.text(text);
+                KeyEffect::None
+            });
             cx.notify();
         }
     }
@@ -941,6 +1194,7 @@ impl Render for TerminalView {
             .child(TerminalElement { view: cx.entity() })
             .children(self.render_search(cx))
             .children(self.render_paste_confirm(cx))
+            .children(self.render_suggestions(cx))
     }
 }
 
@@ -1141,6 +1395,7 @@ impl Element for TerminalElement {
         let services = view.services.clone();
         let focused = view.focus_handle.is_focused(window);
         let session = view.session;
+        let ghost = view.ghost.clone();
         let font_size = px(services.font_size_of(session));
 
         let mut base = gpui::font(FAMILY);
@@ -1238,7 +1493,39 @@ impl Element for TerminalElement {
             }
             None => (None, None),
         };
-        let lines = shape_frame(&frame, &base, font_size, origin, cell_w, cell_h, window);
+        let mut lines = shape_frame(&frame, &base, font_size, origin, cell_w, cell_h, window);
+        // Autocomplete's ghost text (decision 161): dim, from the cursor to the line's end.
+        let cursor_cell = frame.cursor.as_ref().map(|c| (c.col, c.row));
+        if let (Some(ghost), Some((col, row))) = (ghost.as_ref(), cursor_cell)
+            && !frame.alt_screen
+            && frame.display_offset == 0
+        {
+            let room = usize::from(frame.cols.saturating_sub(col));
+            let text: String = ghost.chars().take(room).collect();
+            if !text.is_empty() {
+                let run = TextRun {
+                    len: text.len(),
+                    font: base.clone(),
+                    color: colour(frame.default_fg).opacity(0.45),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(text),
+                    font_size,
+                    &[run],
+                    Some(cell_w),
+                );
+                lines.push((
+                    point(
+                        origin.x + cell_w * f32::from(col),
+                        origin.y + cell_h * f32::from(row),
+                    ),
+                    shaped,
+                ));
+            }
+        }
         Some(Painted {
             layout: GridLayout {
                 session: id,
@@ -1247,6 +1534,7 @@ impl Element for TerminalElement {
                 cell_h,
                 cols: frame.cols,
                 rows: frame.rows,
+                cursor: cursor_cell,
             },
             background,
             quads,

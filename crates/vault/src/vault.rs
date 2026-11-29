@@ -179,13 +179,39 @@ impl UnlockedVault {
             .map_err(OpenError::Vault)?
             .ok_or(OpenError::WrongSecret)?;
         let plaintext = file.decrypt_body(&data_key).ok_or(OpenError::BodyDamaged)?;
+        Self::from_plaintext(file, data_key, &plaintext, source)
+    }
+
+    /// Opens a parsed file with its data key (decision 144: the key DPAPI kept for this
+    /// Windows account). A key that does not decrypt the body is [`OpenError::WrongSecret`]:
+    /// after a password change the old key no longer fits.
+    pub(crate) fn open_with_data_key(
+        file: &VaultFile,
+        key: &[u8],
+        source: VaultSource,
+    ) -> Result<Self, OpenError> {
+        if key.len() != crate::key::KEY_LEN {
+            return Err(OpenError::WrongSecret);
+        }
+        let mut data_key = SecretKey::zeroed();
+        data_key.as_mut_bytes().copy_from_slice(key);
+        let plaintext = file.decrypt_body(&data_key).ok_or(OpenError::WrongSecret)?;
+        Self::from_plaintext(file, data_key, &plaintext, source)
+    }
+
+    fn from_plaintext(
+        file: &VaultFile,
+        data_key: SecretKey,
+        plaintext: &[u8],
+        source: VaultSource,
+    ) -> Result<Self, OpenError> {
         let version: BodyVersion =
-            rmp_serde::from_slice(&plaintext).map_err(|_| OpenError::BodyDamaged)?;
+            rmp_serde::from_slice(plaintext).map_err(|_| OpenError::BodyDamaged)?;
         if version.schema_version > SCHEMA_VERSION {
             return Err(OpenError::Vault(VaultError::TooNew));
         }
         let body: BodyOwned =
-            rmp_serde::from_slice(&plaintext).map_err(|_| OpenError::BodyDamaged)?;
+            rmp_serde::from_slice(plaintext).map_err(|_| OpenError::BodyDamaged)?;
         let phrase = RecoveryPhrase::parse(body.recovery_phrase.expose())
             .map_err(|_| OpenError::BodyDamaged)?;
         Ok(Self {
@@ -217,6 +243,14 @@ impl UnlockedVault {
     /// password again ([`Self::verify_password`]).
     pub fn recovery_phrase(&self) -> &RecoveryPhrase {
         &self.phrase
+    }
+
+    /// The data key, for the opt-in "open shellf without the master password on this
+    /// Windows account" (decision 144) only: the app protects it with DPAPI at once and
+    /// keeps no other copy. Every password change replaces it (decision 037), so the app
+    /// must protect the new one again or remove the old blob.
+    pub fn device_unlock_key(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.data_key.as_bytes().to_vec())
     }
 
     /// The Argon2id settings currently used for the password.
@@ -504,6 +538,7 @@ pub(crate) mod tests {
                 session: shellf_core::SessionId::new(),
                 at: 1_795_780_000,
             }],
+            command_history: Vec::new(),
         }
     }
 

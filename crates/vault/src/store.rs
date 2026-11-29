@@ -314,6 +314,34 @@ impl LockedVault {
         self.unlock(SlotKind::Recovery, phrase.canonical().as_bytes())
     }
 
+    /// Unlocks with the data key kept by Windows for this account (decision 144). A key
+    /// that does not fit `vault.bin` (it is from before a password change, or the body is
+    /// damaged: AEAD cannot tell which) is [`UnlockError::WrongPassword`], and the backup is
+    /// then *not* tried, so an old key can never open an older file in its place; the app
+    /// asks for the master password, which tells the cases apart. Only a missing or
+    /// unparseable `vault.bin` falls back to the backup. Fast (no Argon2id), but it reads
+    /// and decrypts: background thread.
+    pub fn unlock_with_device_key(&self, key: &[u8]) -> Result<UnlockedVault, UnlockError> {
+        let open = |file: &VaultFile, source| UnlockedVault::open_with_data_key(file, key, source);
+        if let Ok(file) = &self.primary {
+            return match open(file, self.source) {
+                Ok(vault) => Ok(self.opened(file, vault)),
+                Err(OpenError::Vault(err)) => Err(UnlockError::Vault(err)),
+                Err(OpenError::WrongSecret | OpenError::BodyDamaged) => {
+                    Err(UnlockError::WrongPassword)
+                }
+            };
+        }
+        match &self.backup {
+            Some(backup) => match open(backup, VaultSource::Backup) {
+                Ok(vault) => Ok(self.opened(backup, vault)),
+                Err(OpenError::Vault(err)) => Err(UnlockError::Vault(err)),
+                Err(_) => Err(UnlockError::WrongPassword),
+            },
+            None => Err(UnlockError::WrongPassword),
+        }
+    }
+
     /// True if `vault.bin` is missing or could not be parsed, so unlocking will use the
     /// backup. (Damage inside the encrypted body is only found while unlocking.)
     pub fn primary_damaged(&self) -> bool {
@@ -402,6 +430,49 @@ mod tests {
         fs::create_dir_all(f.data_dir.path()).expect("mkdir");
         fs::write(f.data_dir.vault_backup_file(), b"x").expect("write");
         assert_eq!(f.store.state(), StoreState::Present);
+    }
+
+    #[test]
+    fn device_key_unlocks_until_the_password_changes() {
+        let f = fixture();
+        let vault = new_vault("pw one");
+        let key = vault.device_unlock_key();
+        assert_eq!(key.len(), 32);
+        f.store
+            .save(&vault.seal().expect("seal"), BackupPolicy::KeepPrevious)
+            .expect("save");
+        let locked = f.store.load().expect("load");
+        let opened = locked.unlock_with_device_key(&key).expect("device unlock");
+        assert_eq!(opened.data(), vault.data());
+        assert!(matches!(
+            locked.unlock_with_device_key(&[7u8; 32]),
+            Err(UnlockError::WrongPassword)
+        ));
+        assert!(matches!(
+            locked.unlock_with_device_key(&key[..31]),
+            Err(UnlockError::WrongPassword)
+        ));
+        // A password change replaces the data key (decision 037): the old key no longer
+        // opens the new file, and the backup is not tried in its place.
+        let next = vault
+            .with_new_password(&pw("pw two"), vault.kdf_params())
+            .expect("change");
+        f.store
+            .save(&next.seal().expect("seal"), BackupPolicy::KeepPrevious)
+            .expect("save");
+        let locked = f.store.load().expect("load");
+        assert!(matches!(
+            locked.unlock_with_device_key(&key),
+            Err(UnlockError::WrongPassword)
+        ));
+        let fresh = next.device_unlock_key();
+        assert_ne!(*fresh, *key);
+        locked.unlock_with_device_key(&fresh).expect("new key");
+        // A missing primary falls back to the backup, as with the password.
+        fs::remove_file(f.data_dir.vault_file()).expect("remove");
+        let locked = f.store.load().expect("load");
+        let from_backup = locked.unlock_with_device_key(&key).expect("backup");
+        assert_eq!(from_backup.source(), VaultSource::Backup);
     }
 
     #[test]

@@ -30,6 +30,39 @@ pub enum Direction {
     Down,
 }
 
+/// Which edge of a pane a dragged tab is dropped on (owner feedback item 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    fn axis(self) -> Axis {
+        match self {
+            Side::Left | Side::Right => Axis::Horizontal,
+            Side::Top | Side::Bottom => Axis::Vertical,
+        }
+    }
+
+    /// The new part goes first (left or top).
+    fn first(self) -> bool {
+        matches!(self, Side::Left | Side::Top)
+    }
+}
+
+/// A tab's own name, set with Rename (memory only). Machine data: redacting `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TabName(pub String);
+
+impl std::fmt::Debug for TabName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TabName(<redacted>)")
+    }
+}
+
 /// A pane's place in its tab, as fractions of the tab's area (0..1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -121,6 +154,28 @@ impl<T: Copy + Eq> Node<T> {
             Node::Pane(_) => false,
             Node::Split { first, second, .. } => {
                 first.split_pane(at, new, axis) || second.split_pane(at, new, axis)
+            }
+        }
+    }
+
+    /// Replaces pane `at` with a split of `at` and `part`, `part` on `side`.
+    fn insert_at(&mut self, at: T, part: &mut Option<Node<T>>, side: Side) -> bool {
+        match self {
+            Node::Pane(p) if *p == at => {
+                let Some(new) = part.take() else {
+                    return false;
+                };
+                let old = Node::Pane(at);
+                *self = if side.first() {
+                    Node::split_of(side.axis(), new, old)
+                } else {
+                    Node::split_of(side.axis(), old, new)
+                };
+                true
+            }
+            Node::Pane(_) => false,
+            Node::Split { first, second, .. } => {
+                first.insert_at(at, part, side) || second.insert_at(at, part, side)
             }
         }
     }
@@ -278,6 +333,10 @@ pub struct Tab<T> {
     pub root: Node<T>,
     pub focused: T,
     pub window: WindowKey,
+    /// Its own name (Rename), shown instead of the session's.
+    pub name: Option<TabName>,
+    /// Its colour (index into the tab colour list), a thin bar on the tab.
+    pub color: Option<usize>,
 }
 
 /// Why a split did not happen.
@@ -379,6 +438,8 @@ impl<T: Copy + Eq> Layout<T> {
             root,
             focused,
             window,
+            name: None,
+            color: None,
         });
         self.set_active(window, Some(id));
         id
@@ -540,6 +601,80 @@ impl<T: Copy + Eq> Layout<T> {
         }
         self.set_active(window, Some(id));
         true
+    }
+
+    /// Gives tab `id` its own name; an empty or blank name clears it.
+    pub fn rename_tab(&mut self, id: TabId, name: Option<String>) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        tab.name = name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .map(TabName);
+        true
+    }
+
+    /// Sets (or clears) the colour of tab `id`.
+    pub fn set_tab_color(&mut self, id: TabId, color: Option<usize>) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        tab.color = color;
+        true
+    }
+
+    /// Drag to reorder: tab `id` takes the place of tab `to` in the same window (moving
+    /// right it lands after `to`, moving left before it).
+    pub fn reorder_tab(&mut self, id: TabId, to: TabId) -> bool {
+        if id == to {
+            return false;
+        }
+        let (Some(from), Some(target)) = (
+            self.tabs.iter().position(|t| t.id == id),
+            self.tabs.iter().position(|t| t.id == to),
+        ) else {
+            return false;
+        };
+        if self.tabs[from].window != self.tabs[target].window {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        // After the removal, `target` is the index of `to` when moving left and one past
+        // it when moving right: both are where the tab goes.
+        self.tabs.insert(target, tab);
+        true
+    }
+
+    /// Drag a tab onto a pane's edge: every pane of tab `id` moves into the tab holding
+    /// `at`, on `side` of it, and tab `id` closes. Fails when the result would pass
+    /// [`MAX_PANES`] or `at` is in tab `id` itself.
+    pub fn merge_tab(&mut self, id: TabId, at: T, side: Side) -> Result<(), SplitError> {
+        let source = self.tab(id).ok_or(SplitError::NoSuchPane)?;
+        let target = self.tab_of(at).ok_or(SplitError::NoSuchPane)?;
+        if source.id == target.id {
+            return Err(SplitError::NoSuchPane);
+        }
+        if source.root.count() + target.root.count() > MAX_PANES {
+            return Err(SplitError::Full);
+        }
+        let (source_window, focused, target_id) = (source.window, source.focused, target.id);
+        if self.active_tab(source_window).is_some_and(|a| a.id == id) {
+            let next = self.active_after_leaving(source_window, id);
+            self.set_active(source_window, next);
+        }
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return Err(SplitError::NoSuchPane);
+        };
+        let mut part = Some(self.tabs.remove(index).root);
+        let Some(tab) = self.tab_mut(target_id) else {
+            return Err(SplitError::NoSuchPane);
+        };
+        tab.root.insert_at(at, &mut part, side);
+        tab.focused = focused;
+        let window = tab.window;
+        self.set_active(window, Some(target_id));
+        Ok(())
     }
 
     /// Every tab of `window` goes back to the main window (its window closed, or the app
@@ -785,5 +920,73 @@ mod tests {
         l.return_to_main(6);
         assert_eq!(l.focused(MAIN_WINDOW), Some(1));
         assert!(!l.move_tab(99, 6));
+    }
+
+    #[test]
+    fn rename_colour_and_reorder() {
+        let mut l: Layout<u32> = Layout::new();
+        let a = l.open_tab(1, MAIN_WINDOW);
+        let b = l.open_tab(2, MAIN_WINDOW);
+        let c = l.open_tab(3, MAIN_WINDOW);
+        assert!(l.rename_tab(a, Some("  web  ".into())));
+        assert_eq!(l.tab(a).unwrap().name, Some(TabName("web".into())));
+        assert_eq!(
+            format!("{:?}", l.tab(a).unwrap().name),
+            "Some(TabName(<redacted>))"
+        );
+        l.rename_tab(a, Some("   ".into()));
+        assert_eq!(l.tab(a).unwrap().name, None);
+        assert!(l.set_tab_color(b, Some(2)));
+        assert_eq!(l.tab(b).unwrap().color, Some(2));
+        let order = |l: &Layout<u32>| l.tabs_in(MAIN_WINDOW).map(|t| t.id).collect::<Vec<_>>();
+        // Moving right lands after the target, moving left before it.
+        assert!(l.reorder_tab(a, c));
+        assert_eq!(order(&l), vec![b, c, a]);
+        assert!(l.reorder_tab(a, b));
+        assert_eq!(order(&l), vec![a, b, c]);
+        assert!(!l.reorder_tab(a, a));
+        l.move_tab(c, 4);
+        assert!(!l.reorder_tab(a, c));
+    }
+
+    #[test]
+    fn drop_tab_on_pane_edge() {
+        let mut l: Layout<u32> = Layout::new();
+        let a = l.open_tab(1, MAIN_WINDOW);
+        let b = l.open_tab(2, MAIN_WINDOW);
+        assert_eq!(l.merge_tab(b, 1, Side::Left), Ok(()));
+        assert!(l.tab(b).is_none());
+        let tab = l.tab(a).unwrap();
+        assert_eq!(tab.root.panes(), vec![2, 1]);
+        assert_eq!(tab.focused, 2);
+        assert_eq!(l.active_tab(MAIN_WINDOW).unwrap().id, a);
+        // Bottom of pane 1: stacked under it.
+        let c = l.open_tab(3, MAIN_WINDOW);
+        l.merge_tab(c, 1, Side::Bottom).unwrap();
+        let mut rects = Vec::new();
+        l.tab(a).unwrap().root.rects(Rect::FULL, &mut rects);
+        assert_eq!(
+            rects[2],
+            (
+                3,
+                Rect {
+                    x: 0.5,
+                    y: 0.5,
+                    w: 0.5,
+                    h: 0.5
+                }
+            )
+        );
+        // A two-pane tab does not fit beside three panes; the source tab stays.
+        let d = l.open_tab(4, MAIN_WINDOW);
+        l.split(4, 5, Axis::Horizontal).unwrap();
+        assert_eq!(l.merge_tab(d, 1, Side::Right), Err(SplitError::Full));
+        assert!(l.tab(d).is_some());
+        // Not onto its own pane.
+        assert_eq!(l.merge_tab(d, 4, Side::Top), Err(SplitError::NoSuchPane));
+        // The fourth pane fits.
+        l.remove(5);
+        l.merge_tab(d, 3, Side::Top).unwrap();
+        assert_eq!(l.tab(a).unwrap().root.count(), MAX_PANES);
     }
 }

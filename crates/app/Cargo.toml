@@ -17,7 +17,9 @@ embed-resource.workspace = true
 [dependencies]
 shellf-core.workspace = true
 # Pure crates (no UI, no network): `src/logic` uses them in tests on Linux too.
+shellf-complete.workspace = true
 shellf-geo.workspace = true
+shellf-import.workspace = true
 shellf-highlight.workspace = true
 shellf-status.workspace = true
 shellf-themes.workspace = true

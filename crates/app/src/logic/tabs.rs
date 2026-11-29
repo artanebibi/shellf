@@ -42,6 +42,19 @@ pub fn tab_label(user: &str, host: &str, port: u16) -> String {
     }
 }
 
+/// What a tab shows (owner feedback item 6): its own name, else the saved session's name,
+/// else the host or IP address. Never the remote window title (it can hold the name of
+/// the PC the user works on).
+pub fn tab_title(own: Option<&str>, saved_name: Option<&str>, host: &str) -> String {
+    [own, saved_name]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .unwrap_or(host)
+        .to_string()
+}
+
 /// Status bar text for the active tab: `user@host · Connected · 120×32`.
 pub fn status_line(label: &str, state: &TabState, cols: u16, rows: u16) -> String {
     match state {
@@ -89,6 +102,14 @@ mod tests {
             "root@[2001:db8::1]:2222"
         );
         assert_eq!(tab_label("root", "2001:db8::1", 22), "root@2001:db8::1");
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(tab_title(Some("prod"), Some("web"), "10.0.0.1"), "prod");
+        assert_eq!(tab_title(Some("  "), Some("web"), "10.0.0.1"), "web");
+        assert_eq!(tab_title(None, None, "10.0.0.1"), "10.0.0.1");
+        assert_eq!(tab_title(None, Some(""), "h"), "h");
     }
 
     #[test]

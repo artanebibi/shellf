@@ -30,6 +30,8 @@ pub enum HomeAction {
     QuickConnect,
     OpenMap,
     Themes,
+    /// Import sessions from MobaXterm, OpenSSH or PuTTY (spec F10).
+    Import,
 }
 
 pub struct HomeView {
@@ -131,7 +133,15 @@ impl HomeView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(div().flex().child(kbd(keys)))
+            .child(div().flex().map(|d| {
+                if keys.starts_with("Ctrl") {
+                    d.child(kbd(keys))
+                } else {
+                    d.text_size(px(theme::text::SM))
+                        .text_color(theme::text_muted())
+                        .child(keys)
+                }
+            }))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(action)))
     }
 
@@ -322,6 +332,15 @@ impl Render for HomeView {
                 "Themes",
                 "Ctrl+Shift+T",
                 HomeAction::Themes,
+                cx,
+            ))
+            .child(Self::render_action(
+                "home-import",
+                Icon::Download,
+                hue(Hue::Cyan),
+                "Import sessions",
+                "MobaXterm, OpenSSH, PuTTY",
+                HomeAction::Import,
                 cx,
             ));
         let checked = counts.online + counts.ping_only + counts.offline + counts.unknown;

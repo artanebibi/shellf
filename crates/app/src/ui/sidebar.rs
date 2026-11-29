@@ -505,7 +505,10 @@ impl SidebarView {
         };
         match dialog {
             Dialog::DeleteSession(id, _) => self.edit(
-                move |data| data.sessions.retain(|s| s.id != id),
+                move |data| {
+                    data.sessions.retain(|s| s.id != id);
+                    data.command_history.retain(|h| h.session != id);
+                },
                 |_, _, _| log::info!("a saved session was deleted"),
                 cx,
             ),

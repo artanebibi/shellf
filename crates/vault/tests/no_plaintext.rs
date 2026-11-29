@@ -62,7 +62,7 @@ fn data() -> VaultData {
         },
     );
     first.folder = Some(folder.id);
-    VaultData {
+    let mut data = VaultData {
         folders: vec![folder],
         sessions: vec![
             first,
@@ -122,7 +122,12 @@ fn data() -> VaultData {
             session: shellf_core::SessionId::new(),
             at: 1_795_780_000,
         }],
-    }
+        command_history: Vec::new(),
+    };
+    // Autocomplete history (decision 161) is machine data too.
+    let first = data.sessions[0].id;
+    assert!(data.record_command(first, "systemctl restart capybara-daemon"));
+    data
 }
 
 /// Strings that must never be readable in the files.
@@ -148,6 +153,7 @@ fn needles() -> Vec<String> {
         "zanzibar-tag",
         "kestrel deploy key",
         "quokka",
+        "capybara-daemon",
         "KnownHostKeyZebu",
         PASSWORD,
         "BEGIN OPENSSH PRIVATE KEY",

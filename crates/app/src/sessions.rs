@@ -25,6 +25,7 @@ use shellf_ssh::{
 };
 use shellf_term::{TermConfig, TermHost, TermSize, Terminal};
 
+use crate::logic::command_line::KeyEffect;
 use crate::logic::multiexec::MultiExec;
 use crate::logic::panes::{Axis, Layout, MAIN_WINDOW, Removed, TabId, WindowKey};
 use crate::logic::reconnect::{Reached, should_retry};
@@ -406,6 +407,8 @@ pub enum UiMsg {
     Cwd(SessionId, shellf_sftp::CwdReport),
     /// Remote monitoring (decision 141): a report for one start of a tab's monitor.
     Monitor(SessionId, u64, crate::monitoring::MonitorMsg),
+    /// The server's command names for autocomplete (decision 161).
+    Commands(SessionId, Vec<String>),
 }
 
 /// The terminal's host: forwards everything to the UI channel or to the session.
@@ -549,6 +552,8 @@ pub struct Session {
     pub files: crate::files::TabFiles,
     /// Remote monitoring of this tab's connection (decision 141).
     pub monitor: crate::monitoring::TabMonitor,
+    /// Command autocomplete (decision 161): typed line, history, server commands.
+    pub complete: crate::completion::TabComplete,
     /// Tunnels running on this tab's connection (spec F7).
     pub tunnels: Vec<(shellf_core::TunnelId, shellf_ssh::TunnelHandle)>,
     /// Tunnels the user started while this tab was connecting: started once it is up.
@@ -639,6 +644,20 @@ impl Session {
     }
 
     /// The saved session this tab was opened from.
+    /// The name tabs and pane headers show: the saved session's name, else the host or
+    /// IP address (never the remote window title). Machine data: on screen only.
+    pub fn display_name(&self) -> String {
+        self.tab_title(None)
+    }
+
+    /// The tab's title with its own name (Rename) first.
+    pub fn tab_title(&self, own: Option<&str>) -> String {
+        match &self.target {
+            Some(t) => crate::logic::tabs::tab_title(own, t.name.as_deref(), &t.host),
+            None => crate::logic::tabs::tab_title(own, None, &self.title),
+        }
+    }
+
     pub fn saved_id(&self) -> Option<shellf_core::SessionId> {
         self.target.as_ref().and_then(|t| t.saved).map(|s| s.id)
     }
@@ -870,6 +889,36 @@ impl SessionManager {
         moved
     }
 
+    /// Rename a tab (memory only); `None` or a blank name goes back to the session's.
+    pub fn rename_tab(&mut self, tab: TabId, name: Option<String>) -> bool {
+        self.layout.rename_tab(tab, name)
+    }
+
+    /// A tab's colour (index into `ui::theme::TAB_COLORS`), or none.
+    pub fn set_tab_color(&mut self, tab: TabId, color: Option<usize>) -> bool {
+        self.layout.set_tab_color(tab, color)
+    }
+
+    /// Drag to reorder tabs.
+    pub fn reorder_tab(&mut self, tab: TabId, to: TabId) -> bool {
+        self.layout.reorder_tab(tab, to)
+    }
+
+    /// Drag a tab onto a pane's edge: its panes join that pane's tab on `side`.
+    pub fn merge_tab(
+        &mut self,
+        tab: TabId,
+        at: SessionId,
+        side: crate::logic::panes::Side,
+    ) -> Result<(), crate::logic::panes::SplitError> {
+        self.layout.merge_tab(tab, at, side)?;
+        if let Some(id) = self.layout.tab_of(at).map(|t| t.focused) {
+            self.set_active(id);
+        }
+        log::info!("tab t{tab} moved into a split");
+        Ok(())
+    }
+
     /// A detached window closed: its tabs go back to the main window.
     pub fn return_to_main(&mut self, window: WindowKey) {
         self.layout.return_to_main(window);
@@ -929,6 +978,40 @@ impl SessionManager {
         sent
     }
 
+    /// Follows input sent with [`Self::send_each`] in each receiving tab's typed-line
+    /// tracker (autocomplete, decision 161). Returns the line `origin` ran, if any, and only
+    /// when the input went to `origin` alone (MultiExec lines are not recorded).
+    /// `follow` is false on the alternate screen: the keys are for a full-screen program.
+    pub fn track_input(
+        &mut self,
+        origin: SessionId,
+        follow: bool,
+        mut track: impl FnMut(&mut crate::logic::command_line::LineTracker) -> KeyEffect,
+    ) -> Option<zeroize::Zeroizing<String>> {
+        if !follow {
+            return None;
+        }
+        let broadcast = self.multiexec.is_target(origin);
+        let mut ran = None;
+        for session in &mut self.sessions {
+            let wanted = if broadcast {
+                self.multiexec.includes(session.id)
+            } else {
+                session.id == origin
+            };
+            if !wanted || session.state.can_reconnect() {
+                continue;
+            }
+            if let KeyEffect::Ran(line) = track(&mut session.complete.tracker)
+                && !broadcast
+            {
+                session.complete.history.record(&line);
+                ran = Some(line);
+            }
+        }
+        ran
+    }
+
     /// Ctrl+= / Ctrl+- for a session with its own font size (P-009): changes its zoom so
     /// the size stays in `range`. False if the session follows the Settings font size.
     pub fn zoom(&mut self, id: SessionId, step: f32, range: (f32, f32)) -> bool {
@@ -984,6 +1067,7 @@ impl SessionManager {
             hop: None,
             files: Default::default(),
             monitor: Default::default(),
+            complete: Default::default(),
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
@@ -1123,6 +1207,7 @@ impl SessionManager {
             hop: None,
             files: Default::default(),
             monitor: Default::default(),
+            complete: Default::default(),
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
@@ -1381,6 +1466,12 @@ impl SessionManager {
             UiMsg::Monitor(id, generation, msg) => {
                 if let Some(s) = self.get_mut(id) {
                     s.monitor.apply(generation, msg);
+                }
+                None
+            }
+            UiMsg::Commands(id, names) => {
+                if let Some(s) = self.get_mut(id) {
+                    s.complete.set_commands(names);
                 }
                 None
             }

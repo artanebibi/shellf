@@ -18,7 +18,7 @@ use super::prompt::PromptView;
 use super::terminal_view::TerminalView;
 use super::theme;
 use super::widgets::{ButtonKind, button, tooltip};
-use crate::logic::panes::{Axis, Node, TabId, WindowKey};
+use crate::logic::panes::{Axis, MAX_PANES, Node, Side, TabId, WindowKey};
 use crate::logic::tabs::TabState;
 use crate::services::Services;
 use crate::sessions::SessionId;
@@ -36,6 +36,42 @@ impl Render for DividerDrag {
         div()
     }
 }
+
+/// What dragging a tab carries (owner feedback item 6): dropped on another tab it
+/// reorders, dropped on a pane's edge its panes join that pane's tab.
+#[derive(Clone)]
+pub struct DraggedTab {
+    pub tab: TabId,
+    /// How many panes the tab holds (a tab with four cannot join another).
+    pub panes: usize,
+    /// Drawn under the pointer while dragging (a per-frame copy of the tab's title).
+    pub title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(theme::space::LG))
+            .py(px(theme::space::XS))
+            .rounded(px(theme::radius::MD))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::accent())
+            .shadow_md()
+            .text_size(px(theme::text::MD))
+            .text_color(theme::text())
+            .child(self.title.clone())
+    }
+}
+
+/// The four edge zones a dragged tab can be dropped on, as (side, left, top, width,
+/// height) fractions of the pane.
+const DROP_ZONES: [(Side, f32, f32, f32, f32); 4] = [
+    (Side::Left, 0., 0., 0.25, 1.),
+    (Side::Right, 0.75, 0., 0.25, 1.),
+    (Side::Top, 0.25, 0., 0.5, 0.3),
+    (Side::Bottom, 0.25, 0.7, 0.5, 0.3),
+];
 
 /// What one pane shows besides its terminal, read once per frame.
 struct PaneInfo {
@@ -134,7 +170,7 @@ impl PaneArea {
         };
         Some(PaneInfo {
             // A per-frame copy for drawing: `user@host` is machine data.
-            title: SharedString::from(s.title.clone()),
+            title: SharedString::from(s.display_name()),
             dot: state_dot(&s.state),
             asks: s.has_dialog(),
             banner: s.banner.clone().map(SharedString::from),
@@ -241,9 +277,13 @@ impl PaneArea {
         };
         let view = self.view_for(id, window, cx);
         let monitor_bar = {
-            let enabled = self.services.settings.borrow().remote_monitoring;
+            let (enabled, autocomplete) = {
+                let settings = self.services.settings.borrow();
+                (settings.remote_monitoring, settings.terminal.autocomplete)
+            };
             let mut sessions = self.services.sessions.borrow_mut();
             crate::monitoring::sync(&mut sessions, id, enabled);
+            crate::completion::sync(&mut sessions, id, autocomplete);
             sessions
                 .get(id)
                 .filter(|s| enabled && s.state == TabState::Connected)
@@ -384,7 +424,13 @@ impl PaneArea {
                 .text_color(theme::warning())
                 .child(text)
         });
+        let zones = if cx.has_active_drag() {
+            self.drop_zones(id, cx)
+        } else {
+            Vec::new()
+        };
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -397,7 +443,58 @@ impl PaneArea {
             .children(notice)
             .child(div().flex_1().min_h(px(0.)).child(view))
             .children(monitor_bar)
+            .children(zones)
             .into_any_element()
+    }
+
+    /// While a tab is dragged: the pane's four edges, each lighting up under the pointer
+    /// when the tab can join this pane's tab there.
+    fn drop_zones(&self, id: SessionId, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some((this_tab, count)) = self
+            .services
+            .sessions
+            .borrow()
+            .layout()
+            .tab_of(id)
+            .map(|t| (t.id, t.root.count()))
+        else {
+            return Vec::new();
+        };
+        DROP_ZONES
+            .iter()
+            .enumerate()
+            .map(|(i, &(side, x, y, w, h))| {
+                div()
+                    .id(("pane-drop", id as usize * 4 + i))
+                    .absolute()
+                    .left(relative(x))
+                    .top(relative(y))
+                    .w(relative(w))
+                    .h(relative(h))
+                    .can_drop(move |value, _, _| {
+                        value
+                            .downcast_ref::<DraggedTab>()
+                            .is_some_and(|d| d.tab != this_tab && d.panes + count <= MAX_PANES)
+                    })
+                    .drag_over::<DraggedTab>(|s, _, _, _| {
+                        s.bg(theme::accent_soft())
+                            .border_2()
+                            .border_color(theme::accent())
+                    })
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, window, cx| {
+                        let merged = this
+                            .services
+                            .sessions
+                            .borrow_mut()
+                            .merge_tab(d.tab, id, side);
+                        if merged.is_ok() {
+                            this.services.notify_sessions(cx);
+                            this.focus_current(window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 }
 

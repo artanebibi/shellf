@@ -75,6 +75,9 @@ pub struct Services {
     pub highlight: RefCell<crate::highlighting::HighlightState>,
     /// The generation of the unlocked vault while unlocked, for saving known hosts.
     unlocked: Cell<Option<Generation>>,
+    /// The vault was opened at least once since the app started: after a lock, the
+    /// Windows account unlock (decision 144) waits for a click instead of running by itself.
+    pub unlocked_once: Cell<bool>,
     /// A master password change is running. Shared with the background tasks: every vault
     /// edit checks it while it holds the vault, so no edit of the old vault is saved after
     /// the new one (decision 057). Trusted host keys wait in `pending_known_hosts` meanwhile.
@@ -136,6 +139,7 @@ impl Services {
             themes: RefCell::new(shellf_themes::ThemeRegistry::builtin()),
             highlight: RefCell::new(Default::default()),
             unlocked: Cell::new(None),
+            unlocked_once: Cell::new(false),
             vault_busy: Arc::new(AtomicBool::new(false)),
             pending_known_hosts: RefCell::new(Vec::new()),
             pending_logins: RefCell::new(Vec::new()),
@@ -227,6 +231,7 @@ impl Services {
     /// The vault was unlocked (generation `generation`): sessions take input again.
     pub fn on_unlock(self: &Rc<Self>, generation: Generation, cx: &mut App) {
         self.unlocked.set(Some(generation));
+        self.unlocked_once.set(true);
         self.sessions.borrow_mut().unlock();
         self.load_highlight_sets(cx);
         self.notify_vault(cx);
@@ -384,6 +389,23 @@ impl Services {
             }
             Some(None) => log::warn!("a saved session could not be opened: it no longer exists"),
             None => log::info!("a saved session was not opened: the vault is locked"),
+        })
+        .detach();
+    }
+
+    /// Records a command run in saved session `saved` in the vault's history for
+    /// autocomplete (decision 161). The line moves into the edit and is wiped after it.
+    pub fn record_command(
+        self: &Rc<Self>,
+        saved: shellf_core::SessionId,
+        line: zeroize::Zeroizing<String>,
+        cx: &mut App,
+    ) {
+        let edit = self.edit_vault(move |data| data.record_command(saved, &line), cx);
+        cx.spawn(async move |_| {
+            if edit.await.is_err() {
+                log::info!("a command line was not added to the vault history (locked or busy)");
+            }
         })
         .detach();
     }
@@ -585,13 +607,15 @@ impl Services {
         let snapshot = self.read_vault(
             move |data| {
                 let fresh = saved.map(|saved| Target::from_vault(data, saved));
-                (data.known_hosts.clone(), fresh)
+                // The saved session's command history, for autocomplete (decision 161).
+                let history = saved.and_then(|saved| data.command_history(saved).cloned());
+                (data.known_hosts.clone(), fresh, history)
             },
             cx,
         );
         let services = self.clone();
         cx.spawn(async move |cx| {
-            let Some((known_hosts, fresh)) = snapshot.await else {
+            let Some((known_hosts, fresh, history)) = snapshot.await else {
                 log::warn!("session s{id}: not started, the vault is locked");
                 let _ = cx.update(|cx| {
                     services
@@ -622,8 +646,9 @@ impl Services {
                         // palette, cursor, scrollback and font size follow it.
                         let config = services.term_config_for(Some(&fresh.0.look));
                         let mut sessions = services.sessions.borrow_mut();
-                        if let Some(session) = sessions.get(id) {
+                        if let Some(session) = sessions.get_mut(id) {
                             session.terminal.set_config(config);
+                            session.complete.history = history.unwrap_or_default();
                         }
                         sessions.start(id, known_hosts, Some(fresh));
                     }
@@ -1088,10 +1113,82 @@ impl Services {
             .await;
         if swapped {
             log::info!("master password changed and saved");
+            // Decision 037 replaced the data key: the Windows account copy follows it.
+            self.refresh_device_unlock(generation, cx).await;
             PasswordChange::Changed
         } else {
             PasswordChange::Locked
         }
+    }
+}
+
+// ----- Open without the master password on this Windows account (decision 144) -----
+
+impl Services {
+    /// "Open shellf without the master password on this Windows account" is on.
+    pub fn device_unlock_on(&self) -> bool {
+        crate::device::is_on(&self.data_dir.device_unlock_file())
+    }
+
+    /// Switches it on after checking the master password: the data key is protected with
+    /// DPAPI and written to the data folder. `Ok(false)`: the password is wrong. *Slow*
+    /// (Argon2id), on a background thread.
+    pub fn enable_device_unlock(
+        &self,
+        generation: Generation,
+        password: shellf_core::SecretString,
+        cx: &App,
+    ) -> Task<Result<bool, &'static str>> {
+        let slot = self.vault.clone();
+        let path = self.data_dir.device_unlock_file();
+        cx.background_spawn(async move {
+            let key = slot
+                .with(generation, |v| {
+                    v.verify_password(&password).then(|| v.device_unlock_key())
+                })
+                .ok_or("shellf is locked.")?;
+            let Some(key) = key else {
+                return Ok(false);
+            };
+            crate::device::write_key(&path, &key)?;
+            log::info!("open without the master password: switched on");
+            Ok(true)
+        })
+    }
+
+    /// Switches it off: the file is removed. True if it is gone.
+    pub fn disable_device_unlock(&self, cx: &App) -> Task<bool> {
+        let path = self.data_dir.device_unlock_file();
+        cx.background_spawn(async move {
+            let gone = crate::device::remove(&path);
+            log::info!("open without the master password: switched off (removed: {gone})");
+            gone
+        })
+    }
+
+    /// After a password change: protects the new data key again, or removes the file if
+    /// that fails (an old key opens nothing, so the password screen would show anyway).
+    async fn refresh_device_unlock(&self, generation: Generation, cx: &gpui::AsyncApp) {
+        let slot = self.vault.clone();
+        let path = self.data_dir.device_unlock_file();
+        cx.background_spawn(async move {
+            if !crate::device::is_on(&path) {
+                return;
+            }
+            let written = slot
+                .with(generation, |v| v.device_unlock_key())
+                .map(|key| crate::device::write_key(&path, &key));
+            if !matches!(written, Some(Ok(()))) {
+                let removed = crate::device::remove(&path);
+                log::warn!(
+                    "the Windows account key could not be renewed after a password change; \
+                     removed: {removed}"
+                );
+            } else {
+                log::info!("the Windows account key was renewed after a password change");
+            }
+        })
+        .await;
     }
 }
 

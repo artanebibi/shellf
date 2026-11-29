@@ -1,0 +1,5 @@
+# 172: The import dialog (spec F10 on screen)
+
+- **Context:** decision 160 parses MobaXterm, ssh_config and PuTTY but leaves the country (and sometimes the user) to the UI.
+- **Decision:** "Import sessions" opens from Settings → Sessions and from a home tab action. The user picks a source (MobaXterm: a file prompt; OpenSSH: `%USERPROFILE%\.ssh\config`; PuTTY: `shellf_win::registry`), which is read and parsed on a background thread. The preview lists every session; one "country for all" picker plus a per-row "Change" (a row's own choice survives later "for all" changes); one user field for sessions without a user. Import is disabled with a plain reason until every row has a country. Everything goes into one new folder ("Imported from …"; the source's folders under it) in a single `Services::edit_vault`. There is no per-row untick, so jump-host links inside the batch never dangle.
+- **Why:** the country is required for the map (spec F1); a single folder makes an import easy to review and delete. Read buffers and parsed sessions are zeroized when the dialog closes; errors and logs carry no paths or names.
