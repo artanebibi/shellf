@@ -164,6 +164,13 @@ pub struct SettingsView {
     /// Keyword highlighting editor, made when its section is shown (holds machine data:
     /// dropped by `wipe`).
     highlight_editor: Option<Entity<HighlightEditor>>,
+    // Open without the master password on this Windows account (decision 144)
+    device_on: bool,
+    /// Switching it on: asking for the master password.
+    device_asking: bool,
+    device_password: Entity<TextField>,
+    device_busy: bool,
+    device_outcome: Option<Outcome>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,7 +186,17 @@ impl SettingsView {
         let current_password = cx.new(|cx| TextField::new(cx, "Current master password", true, 1));
         let new_password = cx.new(|cx| PasswordForm::new(cx, "Change password", 2));
         let recovery_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
+        let device_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &device_password,
+                window,
+                |this, _, event: &TextFieldEvent, _, cx| {
+                    if *event == TextFieldEvent::Submitted {
+                        this.enable_device_unlock(cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &new_password,
                 window,
@@ -223,8 +240,14 @@ impl SettingsView {
             ticking: false,
             test_sessions_note: None,
             highlight_editor: None,
+            device_on: false,
+            device_asking: false,
+            device_password,
+            device_busy: false,
+            device_outcome: None,
             _subscriptions: subscriptions,
         };
+        this.device_on = this.services.device_unlock_on();
         if this.services.guard_ready() {
             this.sync_wait(cx);
         } else {
@@ -254,6 +277,8 @@ impl SettingsView {
         self.current_password.update(cx, |f, cx| f.clear(cx));
         self.new_password.update(cx, |f, cx| f.clear(cx));
         self.recovery_password.update(cx, |f, cx| f.clear(cx));
+        self.device_password.update(cx, |f, cx| f.clear(cx));
+        self.device_asking = false;
         self.recovery_words.clear();
         // The list shows hosts (machine data); reload it when the section opens again.
         self.known_hosts = None;
@@ -357,6 +382,64 @@ impl SettingsView {
                 "shellf also locks when Windows locks or the PC goes to sleep.",
             ))
             .child(divider())
+            .child(subheading("Opening shellf"))
+            .child(switch_row(
+                "device-unlock",
+                self.device_on || self.device_asking,
+                "Open shellf without the master password on this Windows account",
+                "Windows keeps the vault key for your account. The master password and the \
+                 recovery key still work, and are still needed on another PC.",
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_device_unlock(window, cx)
+                }),
+            ))
+            .when(self.device_asking, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::space::MD))
+                        .p(px(theme::space::LG))
+                        .rounded(px(theme::radius::MD))
+                        .bg(theme::notice_bg())
+                        .child(paragraph(crate::logic::device_unlock::WARNING))
+                        .child(paragraph("Type your master password to switch this on."))
+                        .child(self.device_password.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(theme::space::MD))
+                                .child(button(
+                                    "device-cancel",
+                                    "Cancel",
+                                    ButtonKind::Normal,
+                                    !self.device_busy,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.device_asking = false;
+                                        this.device_outcome = None;
+                                        this.device_password.update(cx, |f, cx| f.clear(cx));
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(button(
+                                    "device-on",
+                                    if self.device_busy {
+                                        "Checking\u{2026}"
+                                    } else {
+                                        "Switch on"
+                                    },
+                                    ButtonKind::Primary,
+                                    !self.device_busy && self.can_check_password(),
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.enable_device_unlock(cx)
+                                    }),
+                                )),
+                        ),
+                )
+            })
+            .when_some(self.device_outcome.clone(), |d, o| d.child(outcome_line(o)))
+            .child(divider())
             .child(subheading("SSH sessions while locked"))
             .child(switch_row(
                 "disconnect-on-lock",
@@ -368,6 +451,92 @@ impl SettingsView {
                     this.change_settings(cx, |s| s.disconnect_on_lock = !s.disconnect_on_lock);
                 }),
             ))
+    }
+
+    /// The "open without the master password" switch: off → ask for the password; on →
+    /// remove the key file at once.
+    fn toggle_device_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.device_busy {
+            return;
+        }
+        self.device_outcome = None;
+        if self.device_asking {
+            self.device_asking = false;
+            self.device_password.update(cx, |f, cx| f.clear(cx));
+        } else if self.device_on {
+            self.device_busy = true;
+            let task = self.services.disable_device_unlock(cx);
+            cx.spawn(async move |this, cx| {
+                let gone = task.await;
+                this.update(cx, |this, cx| {
+                    this.device_busy = false;
+                    this.device_on = !gone;
+                    this.device_outcome = (!gone).then(|| Outcome {
+                        ok: false,
+                        text: "The key file could not be removed. Try again.".into(),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.device_asking = true;
+            self.device_password.read(cx).focus(window);
+        }
+        cx.notify();
+    }
+
+    fn enable_device_unlock(&mut self, cx: &mut Context<Self>) {
+        if self.device_busy
+            || self.device_password.read(cx).is_empty()
+            || !self.can_check_password()
+        {
+            return;
+        }
+        let password = self.device_password.update(cx, |f, cx| f.take_secret(cx));
+        self.device_busy = true;
+        self.device_outcome = None;
+        cx.notify();
+        let task = self
+            .services
+            .enable_device_unlock(self.generation, password, cx);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.device_busy = false;
+                match result {
+                    Ok(true) => {
+                        this.services.record_success(cx);
+                        this.device_on = true;
+                        this.device_asking = false;
+                        this.device_outcome = Some(Outcome {
+                            ok: true,
+                            text: "On. shellf opens without the master password on this \
+                                   Windows account."
+                                .into(),
+                        });
+                    }
+                    Ok(false) => {
+                        this.services.record_failure(cx);
+                        this.device_outcome = Some(Outcome {
+                            ok: false,
+                            text: "That password is not correct. Try again.".into(),
+                        });
+                    }
+                    Err(message) => {
+                        this.device_outcome = Some(Outcome {
+                            ok: false,
+                            text: message.into(),
+                        });
+                    }
+                }
+                this.sync_wait(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Settings → Sessions: import from MobaXterm, OpenSSH and PuTTY (spec F10).

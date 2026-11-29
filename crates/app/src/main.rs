@@ -13,6 +13,8 @@ mod appearance;
 #[cfg(windows)]
 mod completion;
 #[cfg(windows)]
+mod device;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 mod highlighting;

@@ -5,6 +5,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod command_line;
+pub mod device_unlock;
 pub mod file_kinds;
 pub mod format;
 pub mod gate;

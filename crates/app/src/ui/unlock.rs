@@ -120,6 +120,11 @@ pub struct UnlockView {
     busy: bool,
     ticking: bool,
     message: Option<SharedString>,
+    /// "Open shellf without the master password on this Windows account" is on (decision
+    /// 144): the screen offers a one-click unlock.
+    device_on: bool,
+    /// The attempt in flight uses the Windows account key, not a typed password.
+    device_attempt: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,6 +168,7 @@ impl UnlockView {
             .detach();
         }
 
+        let device_on = services.device_unlock_on();
         let mut this = Self {
             services,
             mode: Mode::Password,
@@ -171,10 +177,35 @@ impl UnlockView {
             busy: false,
             ticking: false,
             message: None,
+            device_on,
+            device_attempt: false,
             _subscriptions: subscriptions,
         };
         this.ensure_ticking(cx);
+        // Decision 144: at app start, open without the password screen when Windows can
+        // give the key back. After a lock it waits for a click.
+        if device_on && !this.services.unlocked_once.get() {
+            this.submit_device(window, cx);
+        }
         this
+    }
+
+    /// Unlocks with the key Windows keeps for this account (decision 144). If it does not
+    /// work, the normal password screen stays.
+    fn submit_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let store = self.services.store.clone();
+        let slot = self.services.vault.clone();
+        let path = self.services.data_dir.device_unlock_file();
+        self.device_attempt = true;
+        self.run_attempt(Mode::Password, window, cx, move || {
+            let Some(key) = crate::device::read_key(&path) else {
+                return Attempt::Wrong;
+            };
+            attempt(&store, &slot, |locked| locked.unlock_with_device_key(&key))
+        });
     }
 
     /// Focuses the field of the current mode.
@@ -319,6 +350,7 @@ impl UnlockView {
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
+        let device = std::mem::take(&mut self.device_attempt);
         self.set_fields_enabled(true, cx);
         if verdict == Verdict::Discard {
             // The app locked during the attempt (F1): count the result, open nothing.
@@ -330,8 +362,8 @@ impl UnlockView {
                         .detach();
                     log::info!("unlock attempt finished after a lock; result discarded");
                 }
-                Attempt::Wrong => self.services.record_failure(cx),
-                Attempt::Problem(_) => {}
+                Attempt::Wrong if !device => self.services.record_failure(cx),
+                Attempt::Wrong | Attempt::Problem(_) => {}
             }
             self.wipe(cx);
             self.ensure_ticking(cx);
@@ -346,7 +378,9 @@ impl UnlockView {
                 self.services.record_success(cx);
                 log::info!(
                     "vault unlocked with the {}{}",
-                    if mode == Mode::Password {
+                    if device {
+                        "Windows account key"
+                    } else if mode == Mode::Password {
                         "master password"
                     } else {
                         "recovery key"
@@ -368,6 +402,13 @@ impl UnlockView {
                         from_backup,
                     },
                 });
+            }
+            Attempt::Wrong if device => {
+                // Not a guess at the password: no failure is counted.
+                self.message = Some(
+                    "Windows could not open shellf this time. Enter your master password.".into(),
+                );
+                self.focus(window, cx);
             }
             Attempt::Wrong => {
                 self.services.record_failure(cx);
@@ -461,6 +502,20 @@ impl Render for UnlockView {
                 )
                 .w_full(),
             )
+            .when(self.device_on && self.mode == Mode::Password, |d| {
+                d.child(
+                    button(
+                        "unlock-device",
+                        "Open with this Windows account",
+                        ButtonKind::Normal,
+                        !self.busy,
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.submit_device(window, cx)
+                        }),
+                    )
+                    .w_full(),
+                )
+            })
             .child(
                 div().flex().justify_center().child(
                     button(

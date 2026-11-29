@@ -83,6 +83,12 @@ impl DataDir {
         self.path.join(UNLOCK_GUARD_FILE)
     }
 
+    /// The vault key protected by Windows DPAPI for the current Windows account, present only
+    /// while "open shellf without the master password" is on (decision 144).
+    pub fn device_unlock_file(&self) -> PathBuf {
+        self.path.join("device-unlock.bin")
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.path.join(LOGS_DIR)
     }
