@@ -10,8 +10,10 @@ use std::rc::Rc;
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, PathPromptOptions, ScrollHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
+
+use super::theme::px;
 use shellf_themes::format::{ExportFormat, export_file_name};
 use shellf_themes::{Origin, Theme};
 
@@ -301,7 +303,7 @@ impl ThemePicker {
             .track_scroll(&self.scroll)
             .border_1()
             .border_color(theme::border())
-            .rounded(px(6.))
+            .rounded(px(theme::radius::LG))
             .bg(theme::field_bg());
         for (i, name) in self.state.names().iter().enumerate() {
             let selected = i == self.state.selected();
@@ -320,12 +322,12 @@ impl ThemePicker {
                 .px(px(8.))
                 .py(px(4.))
                 .cursor_pointer()
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .map(|d| {
                     if selected {
-                        d.bg(theme::selection())
+                        d.bg(theme::accent_soft())
                     } else {
-                        d.hover(|s| s.bg(theme::button()))
+                        d.hover(|s| s.bg(theme::hover()))
                     }
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -339,7 +341,7 @@ impl ThemePicker {
                     .flex_none()
                     .gap(px(1.))
                     .p(px(2.))
-                    .rounded(px(3.))
+                    .rounded(px(theme::radius::SM))
                     .bg(theme::rgba(bg));
                 strip = strip.child(swatch(fg, 9.));
                 for c in &ansi[1..7] {
@@ -352,7 +354,7 @@ impl ThemePicker {
                 .when(own, |d| {
                     d.child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(theme::text::XS))
                             .text_color(theme::text_muted())
                             .child("yours"),
                     )
@@ -426,7 +428,7 @@ impl ThemePicker {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(div().text_size(px(13.)).child("Save as:"));
+            .child(div().text_size(px(theme::text::MD)).child("Save as:"));
         for (i, format) in ExportFormat::ALL.into_iter().enumerate() {
             row = row.child(button(
                 ("export-format", i),
@@ -457,7 +459,7 @@ impl Render for ThemePicker {
             .flex_col()
             .gap(px(10.))
             .p(px(16.))
-            .rounded(px(10.))
+            .rounded(px(theme::radius::LG))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())
@@ -468,7 +470,7 @@ impl Render for ThemePicker {
                 .w(px(720.))
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(px(theme::text::LG))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Edit theme"),
                 )
@@ -488,13 +490,13 @@ impl Render for ThemePicker {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(px(theme::text::LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Themes"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::text_muted())
                             .child("\u{2191} \u{2193} preview \u{b7} Enter apply \u{b7} Esc back"),
                     ),
@@ -502,7 +504,7 @@ impl Render for ThemePicker {
             .when_some(own_theme, |d, own| {
                 d.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(theme::text::SM))
                         .text_color(theme::text_muted())
                         .child(format!(
                             "This tab uses its own theme (\u{201c}{own}\u{201d}, from the session \
@@ -515,7 +517,7 @@ impl Render for ThemePicker {
                 let mut lines = div()
                     .flex()
                     .flex_col()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .text_color(theme::warning());
                 for w in warnings.iter().take(2) {
                     lines = lines.child(w.message.clone());
@@ -537,7 +539,7 @@ impl Render for ThemePicker {
                 if ok {
                     d.child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(theme::text::MD))
                             .text_color(theme::success())
                             .child(text),
                     )

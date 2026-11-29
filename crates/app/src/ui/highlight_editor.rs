@@ -9,8 +9,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
+
+use super::theme::px;
 use shellf_core::{HighlightChoice, HighlightColor, HighlightRule, HighlightStyle, RgbColor};
 
 use super::text_field::{TextField, TextFieldEvent};
@@ -246,10 +248,10 @@ impl HighlightEditor {
                     .gap(px(8.))
                     .px(px(6.))
                     .py(px(3.))
-                    .rounded(px(4.))
+                    .rounded(px(theme::radius::MD))
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(theme::selection()))
-                    .hover(|s| s.bg(theme::button()))
+                    .when(selected, |d| d.bg(theme::accent_soft()))
+                    .hover(|s| s.bg(theme::hover()))
                     .child(
                         div()
                             .w(px(20.))
@@ -259,7 +261,7 @@ impl HighlightEditor {
                     .child(styled_text(text, &rule.style, &ansi).font_family(theme::MONO_FONT))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::text_muted())
                             .child(describe(rule)),
                     )
@@ -326,7 +328,7 @@ impl HighlightEditor {
                 div()
                     .id((id, i))
                     .size(px(20.))
-                    .rounded(px(4.))
+                    .rounded(px(theme::radius::MD))
                     .border_2()
                     .border_color(if selected {
                         theme::accent()
@@ -345,7 +347,7 @@ impl HighlightEditor {
             row = row.child(
                 div()
                     .size(px(20.))
-                    .rounded(px(4.))
+                    .rounded(px(theme::radius::MD))
                     .border_2()
                     .border_color(theme::accent())
                     .bg(theme::rgba(c)),
@@ -455,14 +457,14 @@ impl HighlightEditor {
             .child(flags)
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
                     .child("Text colour"),
             )
             .child(self.colour_row("hl-fg", self.state.draft.style.fg, |s, c| s.fg = c, cx))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::text_muted())
                     .child("Background"),
             )
@@ -478,11 +480,11 @@ impl HighlightEditor {
             .flex()
             .flex_wrap()
             .p(px(8.))
-            .rounded(px(4.))
+            .rounded(px(theme::radius::MD))
             .bg(theme::rgba(rgb(palette.background)))
             .text_color(theme::rgba(rgb(palette.foreground)))
             .font_family(theme::MONO_FONT)
-            .text_size(px(13.));
+            .text_size(px(theme::text::MD));
         for piece in self.state.preview(&text) {
             line = line.child(match piece.style {
                 Some(style) => styled_text(piece.text, &style, &ansi),
@@ -642,7 +644,7 @@ pub fn highlight_choice<V: 'static>(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_size(px(13.))
+                .text_size(px(theme::text::MD))
                 .child(name.clone()),
         );
         for (k, (value, label)) in [(None, "Inherit"), (Some(true), "On"), (Some(false), "Off")]

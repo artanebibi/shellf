@@ -147,7 +147,7 @@ impl Services {
         });
         crate::status::StatusService::attach(&services, cx);
         services.clone().start_pump(ui_rx, cx);
-        crate::ui::theme::set(&services.window_theme());
+        services.apply_window_style();
         services.load_user_themes(cx);
         services.warm_highlight(cx);
         Ok(services)

@@ -11,8 +11,10 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FontWeight, PathPromptOptions, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    Subscription, Window, div, prelude::*, relative,
 };
+
+use super::theme::px;
 use shellf_core::{
     Auth, ConnectionOptions, CursorStyle, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, Look,
     OnLogin, RgbColor, SecretString, Session, SessionId, StoredKey, VaultData,
@@ -22,7 +24,9 @@ use zeroize::Zeroizing;
 use super::place_picker::{PlaceChanged, PlaceKind, PlacePicker};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, checkbox, chip, error_text, heading, paragraph, tooltip};
+use super::widgets::{
+    ButtonKind, button, checkbox, chip, dialog_title, error_text, paragraph, tooltip,
+};
 use crate::actions::CloseOverlay;
 use crate::logic::icons::{COLORS, ICONS};
 use crate::logic::session_form::{
@@ -1068,14 +1072,14 @@ impl SessionForm {
 
     fn label(text: impl Into<SharedString>) -> gpui::Div {
         div()
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::text_muted())
             .child(text.into())
     }
 
     fn help(text: &'static str) -> gpui::Div {
         div()
-            .text_size(px(12.))
+            .text_size(px(theme::text::SM))
             .text_color(theme::text_disabled())
             .child(text)
     }
@@ -1100,7 +1104,7 @@ impl SessionForm {
     fn section(title: &'static str) -> gpui::Div {
         div()
             .pt(px(6.))
-            .text_size(px(14.))
+            .text_size(px(theme::text::MD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::text())
             .child(title)
@@ -1126,11 +1130,11 @@ impl SessionForm {
                 .justify_between()
                 .h(px(32.))
                 .px(px(8.))
-                .rounded(px(5.))
+                .rounded(px(theme::radius::MD))
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::field_bg())
-                .text_size(px(14.))
+                .text_size(px(theme::text::MD))
                 .cursor_pointer()
                 .child(SharedString::from(self.folder_label()))
                 .child(div().text_color(theme::text_muted()).child("\u{25BE}"))
@@ -1147,7 +1151,7 @@ impl SessionForm {
                 .max_h(px(200.))
                 .overflow_y_scroll()
                 .p(px(4.))
-                .rounded(px(5.))
+                .rounded(px(theme::radius::MD))
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::field_bg());
@@ -1163,11 +1167,11 @@ impl SessionForm {
                         .id(("folder-choice", i))
                         .px(px(8.))
                         .py(px(4.))
-                        .rounded(px(4.))
-                        .text_size(px(13.))
+                        .rounded(px(theme::radius::MD))
+                        .text_size(px(theme::text::MD))
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(theme::selection()))
-                        .hover(|s| s.bg(theme::button_hover()))
+                        .when(selected, |d| d.bg(theme::accent_soft()))
+                        .hover(|s| s.bg(theme::hover()))
                         .child(SharedString::from(path))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.folder = id;
@@ -1195,7 +1199,7 @@ impl SessionForm {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(13.))
+                    .text_size(px(theme::text::MD))
                     .child(SharedString::from(format!("{}. {}", i + 1, name_of(id))))
                     .child(chip(
                         ("jump-remove", i),
@@ -1227,7 +1231,7 @@ impl SessionForm {
                 .max_h(px(200.))
                 .overflow_y_scroll()
                 .p(px(4.))
-                .rounded(px(5.))
+                .rounded(px(theme::radius::MD))
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::field_bg());
@@ -1246,10 +1250,10 @@ impl SessionForm {
                         .id(("jump-choice", i))
                         .px(px(8.))
                         .py(px(4.))
-                        .rounded(px(4.))
-                        .text_size(px(13.))
+                        .rounded(px(theme::radius::MD))
+                        .text_size(px(theme::text::MD))
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::button_hover()))
+                        .hover(|s| s.bg(theme::hover()))
                         .child(SharedString::from(name))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.jumps.push(id);
@@ -1391,7 +1395,7 @@ impl SessionForm {
                                     }),
                                 ))
                                 .when_some(current, |d, c| {
-                                    d.child(div().text_size(px(13.)).child(c))
+                                    d.child(div().text_size(px(theme::text::MD)).child(c))
                                 }),
                             key_error,
                         ));
@@ -1483,7 +1487,7 @@ impl SessionForm {
                 div()
                     .id(SharedString::from(format!("{id}-{name}")))
                     .size(px(22.))
-                    .rounded(px(11.))
+                    .rounded(px(theme::radius::LG))
                     .border_2()
                     .border_color(if selected {
                         theme::text()
@@ -1513,14 +1517,14 @@ impl SessionForm {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(px(theme::radius::LG))
                     .border_1()
                     .border_color(if selected {
                         theme::accent()
                     } else {
                         theme::border()
                     })
-                    .text_size(px(15.))
+                    .text_size(px(theme::text::LG))
                     .when_some(self.color, |d, c| d.text_color(gpui::rgb(c.to_u32())))
                     .cursor_pointer()
                     .child(glyph)
@@ -1616,10 +1620,15 @@ impl SessionForm {
                 cx,
             ))
             .when(self.allow_legacy, |d| {
-                d.child(div().text_size(px(13.)).text_color(theme::warning()).child(
-                    "Old algorithms (SHA-1, CBC ciphers) are weaker. Use this only for old \
+                d.child(
+                    div()
+                        .text_size(px(theme::text::MD))
+                        .text_color(theme::warning())
+                        .child(
+                            "Old algorithms (SHA-1, CBC ciphers) are weaker. Use this only for old \
                      devices that cannot do better.",
-                ))
+                        ),
+                )
             })
             .child(Self::label("Jump hosts"))
             .child(self.render_jumps(cx))
@@ -1883,7 +1892,7 @@ impl Render for SessionForm {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(heading(title).text_size(px(18.)))
+            .child(dialog_title(title))
             .when(!self.loaded, |d| d.child(paragraph("Loading\u{2026}")))
             .child(Self::row("Name", None, self.name.clone(), None))
             .child(
@@ -1952,7 +1961,7 @@ impl Render for SessionForm {
                     .items_center()
                     .gap(px(6.))
                     .cursor_pointer()
-                    .text_size(px(14.))
+                    .text_size(px(theme::text::MD))
                     .text_color(theme::border_focus())
                     .child(if self.advanced {
                         "\u{25BE} Advanced"
@@ -1975,10 +1984,11 @@ impl Render for SessionForm {
             .key_context("Overlay")
             .on_action(cx.listener(Self::close_action))
             .w(px(620.))
+            .max_w(gpui::relative(0.94))
             .max_h(relative(0.92))
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(px(theme::radius::LG))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())

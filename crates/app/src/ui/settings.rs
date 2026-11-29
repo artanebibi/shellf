@@ -6,8 +6,10 @@ use std::rc::Rc;
 
 use gpui::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Subscription,
-    Window, div, prelude::*, px, relative,
+    Window, div, prelude::*, relative,
 };
+
+use super::theme::px;
 use shellf_core::KnownHost;
 use shellf_core::settings::{AUTO_LOCK_CHOICES, DEFAULT_FONT_SIZE, FONT_SIZE_RANGE};
 use shellf_core::{APP_NAME, APP_VERSION};
@@ -16,11 +18,13 @@ use shellf_win::metrics::{GpuMemoryUsage, MemoryUsage};
 use zeroize::Zeroizing;
 
 use super::highlight_editor::HighlightEditor;
+use super::icon::{Icon, app_mark, icon};
 use super::password_form::{PasswordForm, PasswordSubmitted};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{
-    ButtonKind, button, checkbox, chip, error_text, heading, paragraph, subheading,
+    ButtonKind, button, checkbox, chip, divider, error_text, heading, icon_button, paragraph,
+    section_label, subheading, switch_row, tooltip, truncated,
 };
 use crate::actions::CloseSettings;
 use crate::logic::format::{date_from_unix_ms, format_bytes, wait_message};
@@ -51,17 +55,42 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str); 9] = [
-    (Section::Security, "Security"),
-    (Section::Terminal, "Terminal"),
-    (Section::Appearance, "Appearance"),
-    (Section::Highlighting, "Highlighting"),
-    (Section::KnownHosts, "Known hosts"),
-    (Section::Password, "Master password"),
-    (Section::Recovery, "Recovery key"),
-    (Section::Diagnostics, "Diagnostics"),
-    (Section::About, "About"),
+/// The navigation: groups of (section, label, icon). About sits in the bottom corner.
+type NavGroup = (&'static str, &'static [(Section, &'static str, Icon)]);
+const NAV: [NavGroup; 3] = [
+    (
+        "Preferences",
+        &[
+            (Section::Appearance, "Appearance", Icon::Palette),
+            (Section::Terminal, "Terminal", Icon::Terminal),
+            (Section::Highlighting, "Highlighting", Icon::Highlighter),
+            (Section::Security, "Security", Icon::Shield),
+        ],
+    ),
+    (
+        "Vault",
+        &[
+            (Section::KnownHosts, "Known hosts", Icon::Fingerprint),
+            (Section::Password, "Master password", Icon::Lock),
+            (Section::Recovery, "Recovery key", Icon::Key),
+        ],
+    ),
+    (
+        "App",
+        &[
+            (Section::Diagnostics, "Diagnostics", Icon::Activity),
+            (Section::About, "About", Icon::Info),
+        ],
+    ),
 ];
+
+/// The title of a section, shown above its content.
+fn section_title(section: Section) -> &'static str {
+    NAV.iter()
+        .flat_map(|(_, items)| items.iter())
+        .find(|(s, _, _)| *s == section)
+        .map_or("Settings", |(_, label, _)| label)
+}
 
 /// Scrollback lengths offered in Settings → Terminal.
 const SCROLLBACK_CHOICES: [u32; 5] = [1_000, 5_000, 10_000, 50_000, 100_000];
@@ -175,7 +204,7 @@ impl SettingsView {
             services,
             generation,
             focus_handle: cx.focus_handle(),
-            section: Section::Security,
+            section: Section::Appearance,
             snapshot: None,
             current_password,
             new_password,
@@ -322,18 +351,17 @@ impl SettingsView {
             .child(paragraph(
                 "shellf also locks when Windows locks or the PC goes to sleep.",
             ))
+            .child(divider())
             .child(subheading("SSH sessions while locked"))
-            .child(checkbox(
+            .child(switch_row(
                 "disconnect-on-lock",
                 self.services.settings.borrow().disconnect_on_lock,
                 "Disconnect SSH sessions when shellf locks",
+                "When this is off, open sessions keep running while shellf is locked, but \
+                 nothing you type reaches them until you unlock.",
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.change_settings(cx, |s| s.disconnect_on_lock = !s.disconnect_on_lock);
                 }),
-            ))
-            .child(paragraph(
-                "When this is off, open sessions keep running while shellf is locked, but \
-                 nothing you type reaches them until you unlock.",
             ))
     }
 
@@ -354,6 +382,10 @@ impl SettingsView {
     // ----- Appearance (spec F11) -----
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use shellf_core::settings::{
+            FOLLOW_TERMINAL_THEME, INTERFACE_SIZE_CHOICES, WARM_LIGHT_WINDOW_THEME,
+            WARM_WINDOW_THEME,
+        };
         let appearance = self.services.settings.borrow().appearance.clone();
         let names: Vec<String> = self
             .services
@@ -363,15 +395,35 @@ impl SettingsView {
             .map(String::from)
             .collect();
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        let mut terminal = div().flex().flex_wrap().gap(px(6.));
-        let mut window_row = div().flex().flex_wrap().gap(px(6.)).child(chip(
-            "app-theme-follow",
-            "Follow the terminal theme",
-            appearance.app_theme.is_none(),
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.change_settings(cx, |s| s.appearance.app_theme = None);
-            }),
-        ));
+        let row = || div().flex().flex_wrap().gap(px(theme::space::SM));
+        let window_chip = |id: &'static str, label: &'static str, value: &'static str| {
+            chip(
+                id,
+                label,
+                same(&appearance.app_theme, value),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| s.appearance.app_theme = value.to_string());
+                }),
+            )
+        };
+        let window_row = row()
+            .child(window_chip(
+                "app-theme-warm",
+                WARM_WINDOW_THEME,
+                WARM_WINDOW_THEME,
+            ))
+            .child(window_chip(
+                "app-theme-warm-light",
+                WARM_LIGHT_WINDOW_THEME,
+                WARM_LIGHT_WINDOW_THEME,
+            ))
+            .child(window_chip(
+                "app-theme-follow",
+                "Follow the terminal theme",
+                FOLLOW_TERMINAL_THEME,
+            ));
+        let mut more_windows = row();
+        let mut terminal = row();
         for (i, name) in names.iter().enumerate() {
             let pick = name.clone();
             terminal = terminal.child(chip(
@@ -384,37 +436,63 @@ impl SettingsView {
                 }),
             ));
             let pick = name.clone();
-            window_row = window_row.child(chip(
+            more_windows = more_windows.child(chip(
                 ("app-theme", i),
                 name.clone(),
-                appearance
-                    .app_theme
-                    .as_deref()
-                    .is_some_and(|a| same(a, name)),
+                same(&appearance.app_theme, name),
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let pick = pick.clone();
-                    this.change_settings(cx, |s| s.appearance.app_theme = Some(pick));
+                    this.change_settings(cx, |s| s.appearance.app_theme = pick);
+                }),
+            ));
+        }
+        let mut sizes = row();
+        for percent in INTERFACE_SIZE_CHOICES {
+            sizes = sizes.child(chip(
+                ("interface-size", usize::from(percent)),
+                format!("{percent} %"),
+                appearance.interface_size == percent,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| s.appearance.interface_size = percent);
                 }),
             ));
         }
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(theme::space::LG))
+            .child(subheading("Window theme"))
+            .child(paragraph(
+                "The colours of the window around the terminals: bars, panels and dialogs.",
+            ))
+            .child(window_row)
+            .child(section_label("Or the colours of a terminal theme"))
+            .child(more_windows)
+            .child(subheading("Interface size"))
+            .child(paragraph(
+                "Makes buttons, tabs, panels and their text smaller or larger. The terminal \
+                 font size is set under Terminal.",
+            ))
+            .child(sizes)
             .child(subheading("Terminal theme"))
             .child(paragraph(
                 "Used by every tab whose session and folders have no theme of their own.",
             ))
             .child(terminal)
-            .child(subheading("Window theme"))
-            .child(window_row)
-            .child(div().flex().child(button(
-                "open-theme-picker",
-                "Theme picker with preview, import and editor\u{2026} (Ctrl+Shift+T)",
-                ButtonKind::Normal,
-                true,
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::OpenThemePicker)),
-            )))
+            .child(
+                div().flex().child(
+                    button(
+                        "open-theme-picker",
+                        "Theme picker with preview, import and editor\u{2026}",
+                        ButtonKind::Normal,
+                        true,
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            cx.emit(SettingsEvent::OpenThemePicker)
+                        }),
+                    )
+                    .tooltip(tooltip("Ctrl+Shift+T")),
+                ),
+            )
     }
 
     // ----- Terminal -----
@@ -479,7 +557,7 @@ impl SettingsView {
                             .w(px(60.))
                             .flex()
                             .justify_center()
-                            .text_size(px(14.))
+                            .text_size(px(theme::text::MD))
                             .child(format!("{size:.0} pt")),
                     )
                     .child(size_button("font-larger", "+", 1.0))
@@ -654,7 +732,7 @@ impl SettingsView {
                             .justify_between()
                             .gap(px(10.))
                             .p(px(10.))
-                            .rounded(px(6.))
+                            .rounded(px(theme::radius::LG))
                             .bg(theme::field_bg())
                             .child(
                                 div()
@@ -663,14 +741,13 @@ impl SettingsView {
                                     .gap(px(3.))
                                     .min_w(px(0.))
                                     .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(SharedString::from(address)),
+                                        truncated(SharedString::from(address))
+                                            .text_size(px(theme::text::MD))
+                                            .font_weight(FontWeight::SEMIBOLD),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(px(theme::text::SM))
                                             .text_color(theme::text_muted())
                                             .child(SharedString::from(format!(
                                                 "{} \u{b7} added {}",
@@ -678,16 +755,15 @@ impl SettingsView {
                                             ))),
                                     )
                                     .child(
-                                        div()
+                                        truncated(SharedString::from(row.fingerprint.clone()))
                                             .font_family(theme::MONO_FONT)
-                                            .text_size(px(12.))
-                                            .child(SharedString::from(row.fingerprint.clone())),
+                                            .text_size(px(theme::text::SM)),
                                     ),
                             )
                             .child(button(
                                 ("known-host-remove", i),
                                 "Remove",
-                                ButtonKind::Normal,
+                                ButtonKind::Danger,
                                 true,
                                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.remove_known_host(remove_row.clone(), cx)
@@ -869,7 +945,7 @@ impl SettingsView {
                             .gap(px(6.))
                             .px(px(10.))
                             .py(px(8.))
-                            .rounded(px(6.))
+                            .rounded(px(theme::radius::LG))
                             .bg(theme::field_bg())
                             .child(
                                 div()
@@ -879,7 +955,7 @@ impl SettingsView {
                             .child(
                                 div()
                                     .font_family(theme::MONO_FONT)
-                                    .text_size(px(17.))
+                                    .text_size(px(theme::text::LG))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from(word.as_str().to_string())),
                             ),
@@ -1017,15 +1093,22 @@ impl SettingsView {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .text_size(px(14.))
+                    .text_size(px(theme::text::MD))
                     .child(
                         div()
-                            .w(px(260.))
+                            .w(relative(0.4))
                             .flex_none()
+                            .min_w(px(0.))
                             .text_color(theme::text_muted())
                             .child(label),
                     )
-                    .child(div().text_color(theme::text()).child(value)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(theme::text())
+                            .child(value),
+                    ),
             );
         }
         div()
@@ -1092,7 +1175,7 @@ fn save_failed(err: &str) -> Outcome {
 fn outcome_line(outcome: Outcome) -> gpui::Div {
     if outcome.ok {
         div()
-            .text_size(px(13.))
+            .text_size(px(theme::text::MD))
             .text_color(theme::success())
             .child(outcome.text)
     } else {
@@ -1100,41 +1183,172 @@ fn outcome_line(outcome: Outcome) -> gpui::Div {
     }
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = div()
+impl SettingsView {
+    /// The left navigation (decision 154): the app mark and name, grouped items with
+    /// icons, the selected one on a soft card with a thin accent bar; a light/dark switch
+    /// and About in the bottom corner.
+    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use theme::{height, radius, space, text};
+        let item = |section: Section, label: &'static str, which: Icon| {
+            let selected = section == self.section;
+            div()
+                .id(label)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(space::MD + 2.))
+                .h(px(height::ROW + 4.))
+                .px(px(space::MD + 2.))
+                .rounded(px(radius::LG))
+                .border_1()
+                .text_size(px(text::MD))
+                .cursor_pointer()
+                .map(|d| {
+                    if selected {
+                        d.bg(theme::surface())
+                            .border_color(theme::border_subtle())
+                            .text_color(theme::text())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(-space::XS))
+                                    .top(px(space::SM))
+                                    .bottom(px(space::SM))
+                                    .w(px(3.))
+                                    .rounded(px(radius::SM))
+                                    .bg(theme::accent()),
+                            )
+                    } else {
+                        d.border_color(gpui::transparent_black())
+                            .text_color(theme::text_muted())
+                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                    }
+                })
+                .child(icon(
+                    which,
+                    px(height::ICON),
+                    if selected {
+                        theme::accent()
+                    } else {
+                        theme::text_muted()
+                    },
+                ))
+                .child(truncated(label).flex_1())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select(section, window, cx)
+                }))
+        };
+        let mut groups = div().flex().flex_col().gap(px(space::XL));
+        for (group, items) in NAV {
+            let mut list = div().flex().flex_col().gap(px(space::XXS)).child(
+                section_label(group)
+                    .px(px(space::MD + 2.))
+                    .pb(px(space::XS)),
+            );
+            for &(section, label, which) in items {
+                if section != Section::About {
+                    list = list.child(item(section, label, which));
+                }
+            }
+            groups = groups.child(list);
+        }
+        let dark = theme::is_dark();
+        div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(170.))
-            .gap(px(2.))
-            .p(px(10.))
+            .w(px(220.))
+            .h_full()
+            .bg(theme::panel())
             .border_r_1()
-            .border_color(theme::border());
-        for (section, label) in SECTIONS {
-            let selected = section == self.section;
-            nav = nav.child(
+            .border_color(theme::border_subtle())
+            .child(
                 div()
-                    .id(label)
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(5.))
-                    .text_size(px(14.))
-                    .cursor_pointer()
-                    .map(|d| {
-                        if selected {
-                            d.bg(theme::button()).text_color(theme::text())
+                    .flex()
+                    .items_center()
+                    .gap(px(space::MD + 2.))
+                    .px(px(space::XL + 2.))
+                    .pt(px(space::XL + 2.))
+                    .pb(px(space::XL))
+                    .child(app_mark(px(32.)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.))
+                            .child(
+                                truncated(APP_NAME)
+                                    .text_size(px(text::LG))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme::text()),
+                            )
+                            .child(
+                                truncated("Settings")
+                                    .text_size(px(text::SM))
+                                    .text_color(theme::text_muted()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-nav")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(space::MD))
+                    .child(groups),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::XS))
+                    .px(px(space::LG))
+                    .py(px(space::LG))
+                    .child(
+                        icon_button(
+                            "settings-light-dark",
+                            if dark { Icon::Sun } else { Icon::Moon },
+                            false,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                use shellf_core::settings::{
+                                    WARM_LIGHT_WINDOW_THEME, WARM_WINDOW_THEME,
+                                };
+                                this.change_settings(cx, |s| {
+                                    s.appearance.app_theme = if dark {
+                                        WARM_LIGHT_WINDOW_THEME
+                                    } else {
+                                        WARM_WINDOW_THEME
+                                    }
+                                    .to_string();
+                                });
+                            }),
+                        )
+                        .tooltip(tooltip(if dark {
+                            "Light window theme"
                         } else {
-                            d.text_color(theme::text_muted())
-                                .hover(|s| s.bg(theme::button()))
-                        }
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select(section, window, cx)
-                    })),
-            );
-        }
+                            "Dark window theme"
+                        })),
+                    )
+                    .child(
+                        icon_button(
+                            "settings-about",
+                            Icon::Info,
+                            self.section == Section::About,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.select(Section::About, window, cx)
+                            }),
+                        )
+                        .tooltip(tooltip("About shellf")),
+                    ),
+            )
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use theme::{space, text};
         let content = match self.section {
             Section::Security => self.render_security(cx),
             Section::Terminal => self.render_terminal(cx),
@@ -1153,47 +1367,65 @@ impl Render for SettingsView {
             Section::Diagnostics => self.render_diagnostics(cx),
             Section::About => self.render_about(),
         };
+        // Decision 154: a page in the window (not a fixed-size dialog), so nothing can run
+        // out of it: the content scrolls, paragraphs wrap, long values end in an ellipsis.
         div()
             .id("settings-panel")
             .key_context("Settings")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
             .flex()
-            .flex_col()
-            .w(px(760.))
-            .h(px(560.))
-            .rounded(px(10.))
-            .bg(theme::surface())
-            .border_1()
-            .border_color(theme::border())
+            .size_full()
+            .bg(theme::bg())
             .text_color(theme::text())
+            .text_size(px(text::MD))
+            .child(self.render_nav(cx))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(heading("Settings").text_size(px(18.)))
-                    .child(button(
-                        "settings-close",
-                        "Close",
-                        ButtonKind::Normal,
-                        true,
-                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::Close)),
-                    )),
-            )
-            .child(
-                div().flex().flex_1().min_h(px(0.)).child(nav).child(
-                    div()
-                        .id("settings-content")
-                        .flex_1()
-                        .p(px(20.))
-                        .overflow_y_scroll()
-                        .child(content),
-                ),
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(space::LG))
+                            .px(px(space::XXL))
+                            .pt(px(space::XL + 2.))
+                            .pb(px(space::LG))
+                            .child(
+                                heading(section_title(self.section))
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap(),
+                            )
+                            .child(
+                                icon_button(
+                                    "settings-close",
+                                    Icon::Close,
+                                    false,
+                                    cx.listener(|_, _: &ClickEvent, _, cx| {
+                                        cx.emit(SettingsEvent::Close)
+                                    }),
+                                )
+                                .tooltip(tooltip("Close settings (Esc)")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-content")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .px(px(space::XXL))
+                            .pb(px(space::XXXL))
+                            .child(div().max_w(px(780.)).min_w(px(0.)).child(content)),
+                    ),
             )
     }
 }

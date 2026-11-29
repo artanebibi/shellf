@@ -71,25 +71,87 @@ pub const DEFAULT_THEME: &str = "Campbell";
 pub struct AppearanceSettings {
     /// Terminal theme for sessions whose session and folders set none.
     pub terminal_theme: String,
-    /// Window theme; `None` follows the terminal theme (spec F11 "App and terminal").
-    pub app_theme: Option<String>,
+    /// Window theme (decision 150): [`WARM_WINDOW_THEME`], [`WARM_LIGHT_WINDOW_THEME`],
+    /// [`FOLLOW_TERMINAL_THEME`] (spec F11 "App and terminal") or a terminal theme's name.
+    pub app_theme: String,
+    /// Interface size in percent (decision 152): every size of the window chrome is
+    /// multiplied by it. The terminal font size is separate.
+    pub interface_size: u16,
 }
+
+/// The built-in dark window theme, the default (decision 150).
+pub const WARM_WINDOW_THEME: &str = "shellf Warm";
+/// The built-in light window theme (decision 150).
+pub const WARM_LIGHT_WINDOW_THEME: &str = "shellf Warm Light";
+/// `app_theme` value meaning "derive the window colours from the terminal theme".
+pub const FOLLOW_TERMINAL_THEME: &str = "follow-terminal";
+
+/// Interface sizes offered in Settings → Appearance, in percent (decision 152).
+pub const INTERFACE_SIZE_CHOICES: [u16; 5] = [85, 90, 100, 110, 125];
+/// Interface size used when the user has not chosen one.
+pub const DEFAULT_INTERFACE_SIZE: u16 = 90;
+const INTERFACE_SIZE_RANGE: (u16, u16) = (75, 150);
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             terminal_theme: DEFAULT_THEME.to_string(),
-            app_theme: None,
+            app_theme: WARM_WINDOW_THEME.to_string(),
+            interface_size: DEFAULT_INTERFACE_SIZE,
         }
     }
 }
 
+impl AppearanceSettings {
+    /// True when the window colours follow the terminal theme.
+    pub fn follows_terminal(&self) -> bool {
+        self.app_theme == FOLLOW_TERMINAL_THEME || self.app_theme.trim().is_empty()
+    }
+
+    /// The interface size as a factor (0.75 to 1.5), whatever the file says.
+    pub fn interface_scale(&self) -> f32 {
+        let percent = self
+            .interface_size
+            .clamp(INTERFACE_SIZE_RANGE.0, INTERFACE_SIZE_RANGE.1);
+        f32::from(percent) / 100.0
+    }
+}
+
 /// The sessions sidebar. No machine data (folder open/closed state lives in the vault).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarSettings {
     /// Open a saved session with one click instead of a double-click (decision 062).
     pub open_on_single_click: bool,
+    /// Width of the left panel (sessions or SSH browser) in logical pixels at 100 %
+    /// interface size; dragging its edge changes it (decision 153).
+    pub width: f32,
+}
+
+/// Left panel width used when the user has not dragged it.
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 250.0;
+/// Narrowest and widest left panel.
+pub const SIDEBAR_WIDTH_RANGE: (f32, f32) = (180.0, 520.0);
+
+impl Default for SidebarSettings {
+    fn default() -> Self {
+        Self {
+            open_on_single_click: false,
+            width: DEFAULT_SIDEBAR_WIDTH,
+        }
+    }
+}
+
+impl SidebarSettings {
+    /// The left panel width, kept within [`SIDEBAR_WIDTH_RANGE`] whatever the file says.
+    pub fn width(&self) -> f32 {
+        if self.width.is_finite() {
+            self.width
+                .clamp(SIDEBAR_WIDTH_RANGE.0, SIDEBAR_WIDTH_RANGE.1)
+        } else {
+            DEFAULT_SIDEBAR_WIDTH
+        }
+    }
 }
 
 impl Default for Settings {
@@ -231,6 +293,29 @@ mod tests {
     }
 
     #[test]
+    fn appearance_and_panel_limits() {
+        let mut a = AppearanceSettings::default();
+        assert!(!a.follows_terminal());
+        assert!(INTERFACE_SIZE_CHOICES.contains(&a.interface_size));
+        assert!((a.interface_scale() - 0.9).abs() < 1e-6);
+        a.interface_size = 1;
+        assert!((a.interface_scale() - 0.75).abs() < 1e-6);
+        a.app_theme = FOLLOW_TERMINAL_THEME.into();
+        assert!(a.follows_terminal());
+        let mut s = SidebarSettings {
+            width: f32::NAN,
+            ..SidebarSettings::default()
+        };
+        assert_eq!(s.width(), DEFAULT_SIDEBAR_WIDTH);
+        s.width = 5000.0;
+        assert_eq!(s.width(), SIDEBAR_WIDTH_RANGE.1);
+        // A file from before decision 150 (no window theme: it followed the terminal)
+        // gets the new warm default.
+        let old = Settings::from_toml("[appearance]\nterminal_theme = \"Nord\"\n").expect("parse");
+        assert_eq!(old.appearance.app_theme, WARM_WINDOW_THEME);
+    }
+
+    #[test]
     fn auto_lock_is_clamped() {
         let zero = Settings {
             auto_lock_minutes: 0,
@@ -264,10 +349,12 @@ mod tests {
             disconnect_on_lock: true,
             appearance: AppearanceSettings {
                 terminal_theme: "Nord".into(),
-                app_theme: Some("Solarized Light".into()),
+                app_theme: "Solarized Light".into(),
+                interface_size: 110,
             },
             sidebar: SidebarSettings {
                 open_on_single_click: true,
+                width: 300.0,
             },
             highlight: HighlightSettings {
                 enabled: false,

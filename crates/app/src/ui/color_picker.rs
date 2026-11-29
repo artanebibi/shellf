@@ -4,9 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, px,
-};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*};
+
+use super::theme::px;
 use shellf_themes::color::{Hsv, contrast, from_hsv};
 
 use super::theme;
@@ -95,7 +95,7 @@ pub fn color_picker<V: 'static>(
         .child(
             div()
                 .mt(px(4.))
-                .text_size(px(12.))
+                .text_size(px(theme::text::SM))
                 .text_color(theme::text_muted())
                 .child("Click or drag to pick a colour; the strip picks the hue."),
         )
@@ -128,7 +128,7 @@ pub fn swatch(color: shellf_core::RgbColor, size: f32) -> Div {
     div()
         .size(px(size))
         .flex_none()
-        .rounded(px(3.))
+        .rounded(px(theme::radius::SM))
         .border_1()
         .border_color(theme::border())
         .bg(theme::rgba(color))

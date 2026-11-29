@@ -11,7 +11,7 @@ use shellf_core::settings::{FONT_SIZE_RANGE, MAX_SCROLLBACK_LINES};
 use shellf_term::{CursorShape, TermConfig};
 use shellf_themes::format::{self, ExportFormat, ImportError};
 use shellf_themes::store::ThemeStore;
-use shellf_themes::{Origin, Theme};
+use shellf_themes::{Origin, Theme, UiColors};
 
 use crate::services::Services;
 use crate::ui::theme;
@@ -40,15 +40,26 @@ impl Services {
         self.themes.borrow().get_or_default(Some(name)).clone()
     }
 
-    /// The window theme: Settings → Appearance, else the terminal theme.
-    pub fn window_theme(&self) -> Theme {
+    /// The window colours (decision 150): a built-in window theme, the colours derived
+    /// from a chosen terminal theme, or from the terminal theme in Settings.
+    pub fn window_colors(&self) -> UiColors {
         let settings = self.settings.borrow();
-        let name = settings
-            .appearance
-            .app_theme
-            .as_deref()
-            .unwrap_or(&settings.appearance.terminal_theme);
-        self.themes.borrow().get_or_default(Some(name)).clone()
+        let appearance = &settings.appearance;
+        if let Some(colors) = UiColors::builtin_window(&appearance.app_theme) {
+            return colors;
+        }
+        let name = if appearance.follows_terminal() {
+            &appearance.terminal_theme
+        } else {
+            &appearance.app_theme
+        };
+        UiColors::from_theme(self.themes.borrow().get_or_default(Some(name)))
+    }
+
+    /// Applies the window colours and the interface size from Settings.
+    pub fn apply_window_style(&self) {
+        theme::set_colors(self.window_colors());
+        theme::set_scale(self.settings.borrow().appearance.interface_scale());
     }
 
     /// Terminal options for a tab with this look (`None` for a demo tab).
@@ -111,7 +122,7 @@ impl Services {
     /// Applies the current settings and themes everywhere: window colours and every tab's
     /// colours, cursor and scrollback. Also undoes a preview.
     pub fn apply_appearance(&self, cx: &mut App) {
-        theme::set(&self.window_theme());
+        self.apply_window_style();
         for session in self.sessions.borrow().sessions() {
             let look = session.target.as_ref().map(|t| &t.look);
             session.terminal.set_config(self.term_config_for(look));
@@ -130,7 +141,7 @@ impl Services {
 
     /// Like [`Self::preview_theme`], for a theme being edited.
     pub fn preview_theme_value(&self, preview: &Theme, cx: &mut App) {
-        if self.settings.borrow().appearance.app_theme.is_none() {
+        if self.settings.borrow().appearance.follows_terminal() {
             theme::set(preview);
         }
         if let Some(session) = self.sessions.borrow().active() {

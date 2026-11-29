@@ -13,8 +13,10 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, size,
+    point, prelude::*, relative, size,
 };
+
+use super::theme::px;
 use shellf_core::SecretString;
 use zeroize::Zeroizing;
 
@@ -87,6 +89,8 @@ pub struct TextField {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Drawn small, with an optional icon in front (the title bar's quick connect).
+    compact: Option<Option<super::icon::Icon>>,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -114,7 +118,14 @@ impl TextField {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            compact: None,
         }
+    }
+
+    /// Draws the field small, like a search box, with `icon` in front (decision 151).
+    pub fn compact(mut self, icon: Option<super::icon::Icon>) -> Self {
+        self.compact = Some(icon);
+        self
     }
 
     /// The content. Keep the borrow short; never log it or store it in a `SharedString`.
@@ -529,26 +540,54 @@ impl Render for TextField {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .text_size(px(16.))
-            .line_height(px(24.))
-            .child(
-                div()
-                    .w_full()
-                    .h(px(36.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(theme::field_bg())
-                    .text_color(if self.enabled {
-                        theme::text()
-                    } else {
-                        theme::text_disabled()
-                    })
-                    .overflow_hidden()
-                    .child(TextElement { field: cx.entity() }),
-            )
+            .map(|d| {
+                use super::theme::{height, radius, space, text};
+                let compact = self.compact.is_some();
+                let (size, line, h, pad_x) = if compact {
+                    (text::SM, 16., height::CONTROL_SM, space::SM)
+                } else {
+                    (text::MD + 0.5, 18., height::CONTROL + 2., space::MD)
+                };
+                let leading = self.compact.flatten().map(|which| {
+                    super::icon::icon(which, px(height::ICON_SM), theme::text_muted())
+                });
+                d.text_size(px(size)).line_height(px(line)).child(
+                    div()
+                        .w_full()
+                        .h(px(h))
+                        .flex()
+                        .items_center()
+                        .gap(px(space::SM))
+                        .px(px(pad_x))
+                        .rounded(px(radius::MD))
+                        .border_1()
+                        .border_color(if compact && !focused && !self.invalid {
+                            theme::border_subtle()
+                        } else {
+                            border
+                        })
+                        .bg(if compact {
+                            theme::bg()
+                        } else {
+                            theme::field_bg()
+                        })
+                        .when(compact, |d| d.hover(|s| s.border_color(theme::border())))
+                        .text_color(if self.enabled {
+                            theme::text()
+                        } else {
+                            theme::text_disabled()
+                        })
+                        .overflow_hidden()
+                        .children(leading)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .child(TextElement { field: cx.entity() }),
+                        ),
+                )
+            })
     }
 }
 

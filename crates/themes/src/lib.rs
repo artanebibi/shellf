@@ -18,7 +18,7 @@ use shellf_core::RgbColor;
 pub use shellf_core::settings::DEFAULT_THEME;
 
 pub use format::{ExportFormat, ImportError};
-pub use ui::UiColors;
+pub use ui::{UiColors, WARM_DARK, WARM_LIGHT};
 
 /// Credit lines for the About screen (hard rule 9; details in `assets/themes/LICENSES.md`).
 pub const CREDIT: &str = "Themes: Campbell (Microsoft, MIT); One Half (Son A. Pham, MIT); \

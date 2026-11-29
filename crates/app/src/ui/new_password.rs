@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*};
+
+use super::theme::px;
 
 use super::password_form::{PasswordForm, PasswordSubmitted};
 use super::widgets::{error_text, heading, paragraph};

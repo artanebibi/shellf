@@ -15,8 +15,10 @@ use gpui::{
     Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels, Point, Render, ScrollWheelEvent,
     SharedString, Subscription, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
-    px, uniform_list,
+    uniform_list,
 };
+
+use super::theme::px;
 use shellf_core::{CountryCode, FolderId, SessionId};
 use shellf_status::State;
 use zeroize::Zeroize;
@@ -561,8 +563,8 @@ impl MapView {
         div()
             .id(("map-pin", ci))
             .absolute()
-            .left(px(x - d / 2.0))
-            .top(px(y - d / 2.0))
+            .left(gpui::px(x) - px(d / 2.0))
+            .top(gpui::px(y) - px(d / 2.0))
             .size(px(d))
             .rounded_full()
             .border_2()
@@ -575,7 +577,7 @@ impl MapView {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.))
+            .text_size(px(theme::text::XS))
             .text_color(theme::bg())
             .cursor_pointer()
             .when(count > 1, |p| {
@@ -618,13 +620,13 @@ impl MapView {
                             .child(div().size(px(8.)).rounded_full().bg(theme::status(&state)))
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(px(theme::text::MD))
                                     .child(SharedString::from(m.name.clone())),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(theme::text::SM))
                             .text_color(theme::text_muted())
                             .child(SharedString::from(format!(
                                 "{}@{} \u{b7} {} \u{b7} {}",
@@ -681,7 +683,7 @@ impl MapView {
         if members.len() > 30 {
             list = list.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .text_color(theme::text_muted())
                     .child(SharedString::from(format!(
                         "and {} more: see the list on the right",
@@ -699,7 +701,7 @@ impl MapView {
                 .max_h(px(420.))
                 .overflow_y_scroll()
                 .p(px(12.))
-                .rounded(px(8.))
+                .rounded(px(theme::radius::LG))
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::border())
@@ -727,12 +729,12 @@ impl MapView {
                 .items_center()
                 .gap(px(6.))
                 .px(px(8.))
-                .rounded(px(4.))
-                .text_size(px(13.))
+                .rounded(px(theme::radius::MD))
+                .text_size(px(theme::text::MD))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::button()));
+                .hover(|s| s.bg(theme::hover()));
             let element = match row {
                 InventoryRow::Country { code, count } => {
                     let name = shellf_geo::country(code)
@@ -771,7 +773,7 @@ impl MapView {
                     let id = m.id;
                     let selected = self.selected == Some(id);
                     base.pl(px(36.))
-                        .when(selected, |d| d.bg(theme::selection()))
+                        .when(selected, |d| d.bg(theme::accent_soft()))
                         .child(
                             div()
                                 .flex_none()
@@ -816,7 +818,7 @@ fn paint_countries(
     let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let to_px = |p: [f32; 2]| {
         let [x, y] = view.to_screen(p);
-        point(px(ox + x), px(oy + y))
+        point(gpui::px(ox + x), gpui::px(oy + y))
     };
     let mut plain: Option<Path<Pixels>> = None;
     let mut marked: Option<Path<Pixels>> = None;
@@ -856,8 +858,8 @@ fn paint_countries(
                     continue;
                 }
                 let n = point(
-                    px(-dy / len * BORDER_HALF_WIDTH),
-                    px(dx / len * BORDER_HALF_WIDTH),
+                    gpui::px(-dy / len * BORDER_HALF_WIDTH),
+                    gpui::px(dx / len * BORDER_HALF_WIDTH),
                 );
                 let (a1, a2, b1, b2) = (*a + n, *a - n, b + n, b - n);
                 lines.push_triangle((a1, a2, b1), solid);
@@ -895,7 +897,7 @@ impl Render for MapView {
                 div()
                     .px(px(10.))
                     .py(px(6.))
-                    .text_size(px(12.))
+                    .text_size(px(theme::text::SM))
                     .text_color(theme::text_muted())
                     .child(SharedString::from(summary)),
             )
