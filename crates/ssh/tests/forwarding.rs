@@ -447,3 +447,24 @@ async fn probe_port_through_the_session() {
     assert_eq!(refused, Some(Err(())));
     close(handle, log).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_channel_streams_command_output() {
+    let Some(s) = server("exec_channel_streams_command_output") else {
+        return;
+    };
+    let (handle, mut log) = open(&s, params(&s)).await;
+    connected(&mut log).await;
+    let mut stream = handle
+        .open_exec("echo one; sleep 1; echo two".to_owned())
+        .await
+        .expect("exec");
+    let mut out = String::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_string(&mut out))
+        .await
+        .expect("output in time")
+        .expect("read");
+    assert_eq!(out, "one\ntwo\n");
+    drop(stream);
+    close(handle, log).await;
+}

@@ -377,12 +377,24 @@ impl Services {
         let services = self.clone();
         cx.spawn(async move |cx| match read.await {
             Some(Some(target)) => {
-                let _ = cx.update(|cx| services.connect_at(target, place, cx));
+                let _ = cx.update(|cx| {
+                    services.connect_at(target, place, cx);
+                    services.note_opened(saved, cx);
+                });
             }
             Some(None) => log::warn!("a saved session could not be opened: it no longer exists"),
             None => log::info!("a saved session was not opened: the vault is locked"),
         })
         .detach();
+    }
+
+    /// Remembers in the vault that `saved` was opened (home screen's recent sessions).
+    fn note_opened(self: &Rc<Self>, saved: shellf_core::SessionId, cx: &mut App) {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.edit_vault(move |data| data.note_opened(saved, at), cx)
+            .detach();
     }
 
     /// A tab logged in: starts its saved session's "with the session" tunnels and the ones

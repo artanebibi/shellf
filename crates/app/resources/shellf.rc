@@ -1,2 +1,4 @@
-// shellf Windows resources (decision 040). 24 = RT_MANIFEST.
+// shellf Windows resources (decisions 040, 143). 24 = RT_MANIFEST.
 1 24 "shellf.manifest"
+// The application icon. GPUI loads icon resource 1 for its windows (taskbar, title bar).
+1 ICON "shellf.ico"

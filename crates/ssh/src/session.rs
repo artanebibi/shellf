@@ -477,6 +477,39 @@ impl SessionHandle {
 }
 
 impl SessionHandle {
+    /// Runs `command` in a new channel on this session's connection once it is logged in
+    /// (remote monitoring, decision 141) and returns its output stream (stdout). The channel
+    /// closes when the stream is dropped or the session ends. Errors are plain sentences.
+    pub fn open_exec(
+        &self,
+        command: String,
+    ) -> impl std::future::Future<Output = Result<SubsystemStream, String>> + Send + 'static {
+        let mut conn = self.shared.conn.subscribe();
+        async move {
+            let Some(handle) = crate::tunnel::connection(&mut conn).await else {
+                return Err("The session has ended.".to_owned());
+            };
+            let opened = tokio::time::timeout(Duration::from_secs(30), async {
+                let channel = handle.channel_open_session().await.ok()?;
+                channel.exec(true, command).await.ok()?;
+                let mut channel = channel;
+                loop {
+                    match channel.wait().await? {
+                        russh::ChannelMsg::Success => return Some(channel),
+                        russh::ChannelMsg::Failure | russh::ChannelMsg::Close => return None,
+                        _ => {}
+                    }
+                }
+            })
+            .await;
+            match opened {
+                Ok(Some(channel)) => Ok(channel.into_stream()),
+                Ok(None) => Err("The server refused to run the command.".to_owned()),
+                Err(_) => Err("The server did not answer the command request.".to_owned()),
+            }
+        }
+    }
+
     /// Asks the server to open a TCP connection to `host:port` and closes it again (spec
     /// F14: a machine behind this jump host is checked through its open connection).
     /// `None` while the session is not logged in (or has ended): nothing was tried.

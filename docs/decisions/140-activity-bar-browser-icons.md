@@ -1,0 +1,5 @@
+# 140: Activity bar, SSH browser and icons
+
+- **Context:** decision 064 moves the file panel to the left behind an activity bar and asks for an SSH browser styled after `docs/design/m6-browser.png`, with real icons.
+- **Decision:** a 44 px activity bar (Sessions = server icon, SSH browser = folder-tree icon; clicking the shown item folds the panel, Ctrl+Shift+S/B still work). Icons are Lucide SVGs (ISC, partly Feather MIT; `assets/icons/LICENSE.md`, About screen) embedded with `include_bytes!` and served by an `AssetSource` to GPUI 0.2.2's `svg()`. Icon colours come from the theme's bright ANSI colours (lifted to 3:1 contrast), so every theme gets its own coloured toolbar. The browser adds "new empty file" (SFTP open with CREATE|EXCLUDE, never truncates), a path field, recent folders (memory only) and a Name sort; "open in editor" is left out of v1's browser (not supported yet).
+- **Why:** SVG masks stay sharp at any DPI and recolour with the theme; Lucide's licence is on the allowed list and MobaXterm's images are not ours to copy.

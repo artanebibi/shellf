@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as RawError;
-use russh_sftp::protocol::{FileAttributes, FileType, StatusCode};
+use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
 
 /// Why an operation failed: one plain sentence, never the server's own text.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -180,6 +180,18 @@ impl Remote {
 
     pub async fn mkdir(&self, path: &str) -> Result<(), SftpError> {
         self.sftp.create_dir(path).await.map_err(|e| plain(&e))
+    }
+
+    /// Creates an empty file; fails if something with that name exists (never truncates).
+    pub async fn create_file(&self, path: &str) -> Result<(), SftpError> {
+        let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+        let file = self
+            .sftp
+            .open_with_flags(path, flags)
+            .await
+            .map_err(|e| plain(&e))?;
+        drop(file);
+        Ok(())
     }
 
     /// Sets the permission bits (`0o7777` at most).

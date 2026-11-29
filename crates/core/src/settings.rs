@@ -38,6 +38,9 @@ pub struct Settings {
     pub sidebar: SidebarSettings,
     /// Keyword highlighting (spec F12). Set ids only, never names or patterns.
     pub highlight: HighlightSettings,
+    /// Remote monitoring bar under each terminal (decision 141). The figures themselves are
+    /// machine data and never stored.
+    pub remote_monitoring: bool,
 }
 
 /// Keyword highlighting switches that hold no machine data: which sets are on or off for
@@ -99,6 +102,7 @@ impl Default for Settings {
             appearance: AppearanceSettings::default(),
             sidebar: SidebarSettings::default(),
             highlight: HighlightSettings::default(),
+            remote_monitoring: true,
         }
     }
 }
@@ -272,6 +276,7 @@ mod tests {
                     off: vec!["errors".into()],
                 },
             },
+            remote_monitoring: false,
         };
         assert_eq!(
             Settings::from_toml(&settings.to_toml()).expect("parse"),

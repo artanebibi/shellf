@@ -167,6 +167,17 @@ async fn list_upload_download_rename_chmod_delete() {
         .find(|e| dir.ends_with(&e.name))
         .expect("new folder listed");
     assert_eq!(entry.kind, EntryKind::Dir);
+    let empty = path::join(&dir, "empty.txt");
+    remote.create_file(&empty).await.expect("create file");
+    assert!(
+        remote.create_file(&empty).await.is_err(),
+        "never overwrites"
+    );
+    assert_eq!(remote.size(&empty).await.expect("size"), 0);
+    remote
+        .remove(&empty, EntryKind::File)
+        .await
+        .expect("remove empty file");
 
     let local = tempfile::tempdir().expect("tempdir");
     let source = big_file(local.path(), 32);

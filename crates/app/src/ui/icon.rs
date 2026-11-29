@@ -1,0 +1,98 @@
+//! Vector icons (decision 140): Lucide SVGs (ISC; see `assets/icons/LICENSE.md`) embedded
+//! in the exe and served to GPUI's `svg()` element by [`Assets`]. GPUI draws an SVG as a
+//! one-colour mask, so every icon takes its colour from the theme at the call site.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Hsla, Pixels, SharedString, Svg, prelude::*, svg};
+
+macro_rules! icons {
+    ($($variant:ident => $file:literal,)*) => {
+        /// Every icon shellf draws.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Icon { $($variant,)* }
+
+        impl Icon {
+            /// The asset path GPUI asks [`Assets`] for.
+            pub fn path(self) -> &'static str {
+                match self { $(Icon::$variant => concat!("icons/", $file, ".svg"),)* }
+            }
+        }
+
+        const FILES: &[(&str, &[u8])] = &[
+            $((concat!("icons/", $file, ".svg"),
+               include_bytes!(concat!("../../../../assets/icons/", $file, ".svg"))),)*
+        ];
+    };
+}
+
+icons! {
+    ArrowDown => "arrow-down",
+    ArrowUp => "arrow-up",
+    ChevronDown => "chevron-down",
+    ChevronUp => "chevron-up",
+    Clock => "clock",
+    Cpu => "cpu",
+    Download => "download",
+    File => "file",
+    FileArchive => "file-archive",
+    FileCode => "file-code",
+    FileImage => "file-image",
+    FileLink => "file-symlink",
+    FilePen => "file-pen-line",
+    FilePlus => "file-plus",
+    FileText => "file-text",
+    FolderFilled => "folder-filled",
+    FolderOpenFilled => "folder-open-filled",
+    FolderPlus => "folder-plus",
+    FolderTree => "folder-tree",
+    FolderUp => "folder-up",
+    HardDrive => "hard-drive",
+    History => "history",
+    Key => "key-round",
+    Map => "map",
+    Memory => "memory-stick",
+    Monitor => "monitor",
+    Palette => "palette",
+    Plus => "plus",
+    Refresh => "refresh-cw",
+    Server => "server",
+    Terminal => "terminal",
+    Trash => "trash-2",
+    Upload => "upload",
+    Users => "users",
+    Zap => "zap",
+}
+
+/// An icon element of `size` pixels in `color`.
+pub fn icon(which: Icon, size: Pixels, color: impl Into<Hsla>) -> Svg {
+    svg()
+        .path(which.path())
+        .size(size)
+        .flex_none()
+        .text_color(color.into())
+}
+
+/// The embedded icon files, handed to `Application::with_assets`.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(FILES
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(FILES
+            .iter()
+            .filter(|(name, _)| name.starts_with(path))
+            .map(|(name, _)| SharedString::from(*name))
+            .collect())
+    }
+}
+
+/// Credit for the About screen.
+pub const CREDIT: &str = "Icons: Lucide (ISC licence), partly derived from Feather by Cole \
+    Bemis (MIT licence).";

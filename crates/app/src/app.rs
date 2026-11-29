@@ -114,30 +114,35 @@ pub fn run() {
         }
     };
 
-    Application::new().run(move |cx: &mut App| {
-        crate::actions::bind_keys(cx);
-        let saved = settings.window;
-        crate::ui::terminal_font::load(cx);
-        let services = match Services::new(data_dir, store, settings, stress_tabs, cx) {
-            Ok(services) => services,
-            Err(err) => {
-                log::error!("cannot start the SSH runtime: {err}");
-                shellf_win::dialog::show_error(APP_NAME, &format!("shellf cannot start: {err}"));
+    Application::new()
+        .with_assets(crate::ui::icon::Assets)
+        .run(move |cx: &mut App| {
+            crate::actions::bind_keys(cx);
+            let saved = settings.window;
+            crate::ui::terminal_font::load(cx);
+            let services = match Services::new(data_dir, store, settings, stress_tabs, cx) {
+                Ok(services) => services,
+                Err(err) => {
+                    log::error!("cannot start the SSH runtime: {err}");
+                    shellf_win::dialog::show_error(
+                        APP_NAME,
+                        &format!("shellf cannot start: {err}"),
+                    );
+                    cx.quit();
+                    return;
+                }
+            };
+            if let Err(err) = open_main_window(services, state, saved, cx) {
+                log::error!("cannot open the main window: {err}");
+                shellf_win::dialog::show_error(
+                    APP_NAME,
+                    &format!("shellf cannot open its window: {err}"),
+                );
                 cx.quit();
                 return;
             }
-        };
-        if let Err(err) = open_main_window(services, state, saved, cx) {
-            log::error!("cannot open the main window: {err}");
-            shellf_win::dialog::show_error(
-                APP_NAME,
-                &format!("shellf cannot open its window: {err}"),
-            );
-            cx.quit();
-            return;
-        }
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
 
     drop(instance_lock);
     log::info!("{APP_NAME} closed");

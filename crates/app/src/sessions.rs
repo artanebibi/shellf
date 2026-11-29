@@ -404,6 +404,8 @@ pub enum UiMsg {
     Event(SessionId, Event),
     /// The shell reported its folder (follow terminal folder, decision 122).
     Cwd(SessionId, shellf_sftp::CwdReport),
+    /// Remote monitoring (decision 141): a report for one start of a tab's monitor.
+    Monitor(SessionId, u64, crate::monitoring::MonitorMsg),
 }
 
 /// The terminal's host: forwards everything to the UI channel or to the session.
@@ -545,6 +547,8 @@ pub struct Session {
     pub zoom: f32,
     /// The file panel of this tab (spec F6).
     pub files: crate::files::TabFiles,
+    /// Remote monitoring of this tab's connection (decision 141).
+    pub monitor: crate::monitoring::TabMonitor,
     /// Tunnels running on this tab's connection (spec F7).
     pub tunnels: Vec<(shellf_core::TunnelId, shellf_ssh::TunnelHandle)>,
     /// Tunnels the user started while this tab was connecting: started once it is up.
@@ -711,6 +715,11 @@ impl SessionManager {
     /// The runtime the sessions run on.
     pub fn runtime(&self) -> tokio::runtime::Handle {
         self.runtime.clone()
+    }
+
+    /// The channel to the UI thread, for background tasks that report to a tab.
+    pub fn ui_sender(&self) -> UnboundedSender<UiMsg> {
+        self.ui.clone()
     }
 
     /// A tab of saved session `saved` that is connecting or connected (the newest).
@@ -974,6 +983,7 @@ impl SessionManager {
             jump_refs: Vec::new(),
             hop: None,
             files: Default::default(),
+            monitor: Default::default(),
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
@@ -1062,6 +1072,7 @@ impl SessionManager {
         });
         // A new connection: a new file panel connection and new tunnels.
         session.files = crate::files::TabFiles::default();
+        session.monitor = Default::default();
         session.tunnels.clear();
         let (handle, mut events) = shellf_ssh::start(&runtime, params, sink);
         session.link.set_handle(Some(handle.clone()));
@@ -1111,6 +1122,7 @@ impl SessionManager {
             jump_refs: Vec::new(),
             hop: None,
             files: Default::default(),
+            monitor: Default::default(),
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
@@ -1232,6 +1244,8 @@ impl SessionManager {
         self.locked = true;
         for session in &mut self.sessions {
             session.cancel_prompts();
+            // Remote monitoring figures are machine data: gone on lock (decision 141).
+            session.monitor = Default::default();
             if disconnect && let Some(handle) = &session.handle {
                 session.close_note = Some("The session was closed when shellf locked.");
                 handle.close();
@@ -1361,6 +1375,12 @@ impl SessionManager {
             UiMsg::Title(id, title) => {
                 if let Some(s) = self.get_mut(id) {
                     s.remote_title = title.filter(|t| !t.trim().is_empty());
+                }
+                None
+            }
+            UiMsg::Monitor(id, generation, msg) => {
+                if let Some(s) = self.get_mut(id) {
+                    s.monitor.apply(generation, msg);
                 }
                 None
             }

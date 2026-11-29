@@ -527,6 +527,14 @@ impl SettingsView {
                     });
                 }),
             ))
+            .child(checkbox(
+                "remote-monitoring",
+                self.services.settings.borrow().remote_monitoring,
+                "Show remote monitoring under each terminal (CPU, memory, network, disks)",
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.change_settings(cx, |s| s.remote_monitoring = !s.remote_monitoring);
+                }),
+            ))
             .child(paragraph(
                 "A saved session's own Backspace and right-click choices (Edit \u{2192} \
                  Advanced \u{2192} Keys) win over the ones above.",
@@ -1065,6 +1073,7 @@ impl SettingsView {
             .child(paragraph("Built with GPUI (Apache-2.0)."))
             .child(paragraph(WORD_LIST_CREDIT))
             .child(paragraph(super::terminal_font::CREDIT))
+            .child(paragraph(super::icon::CREDIT))
             .child(paragraph(shellf_themes::CREDIT))
             .child(paragraph(shellf_geo::CREDIT))
             .child(paragraph(shellf_geo::map::CREDIT))

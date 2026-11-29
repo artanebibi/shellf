@@ -238,6 +238,15 @@ impl PaneArea {
             return div().into_any_element();
         };
         let view = self.view_for(id, window, cx);
+        let monitor_bar = {
+            let enabled = self.services.settings.borrow().remote_monitoring;
+            let mut sessions = self.services.sessions.borrow_mut();
+            crate::monitoring::sync(&mut sessions, id, enabled);
+            sessions
+                .get(id)
+                .filter(|s| enabled && s.state == TabState::Connected)
+                .and_then(|s| super::monitor_bar::render(&s.monitor))
+        };
         let multiexec_on = self.services.sessions.borrow().multiexec().is_on();
         let is_focused = id == focused;
         let border = if info.multiexec {
@@ -380,6 +389,7 @@ impl PaneArea {
             .children(banner)
             .children(notice)
             .child(div().flex_1().min_h(px(0.)).child(view))
+            .children(monitor_bar)
             .into_any_element()
     }
 }

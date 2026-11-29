@@ -118,6 +118,10 @@ fn data() -> VaultData {
             target_port: 5432,
             auto_start: false,
         }],
+        recent: vec![shellf_core::RecentOpen {
+            session: shellf_core::SessionId::new(),
+            at: 1_795_780_000,
+        }],
     }
 }
 
