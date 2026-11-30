@@ -13,9 +13,17 @@ Windows 10 (1903+) and Windows 11, 64-bit only.
 
 ## Try it
 
-`shellf.exe` is a single file: no installer, nothing else to install. Put it in a folder
-and double-click it. Builds are not code-signed yet, so Windows SmartScreen may say
-"Windows protected your PC": click **More info**, then **Run anyway**.
+`shellf.exe` is a single file: nothing else to install. Put it in a folder and
+double-click it, or use the installer `shellf-x64.msi` (CI artifact
+`shellf-windows-x64-msi`): it installs for your Windows account only, with no admin prompt,
+into `%LOCALAPPDATA%\Programs\shellf` with a Start-menu entry; uninstalling (Settings →
+Apps) never touches your vault in `%APPDATA%\shellf`. Builds are not code-signed yet, so
+Windows SmartScreen may say "Windows protected your PC": click **More info**, then
+**Run anyway**.
+
+Accessibility: shellf works with the keyboard alone and follows Windows high-contrast mode,
+but screen readers cannot read it yet (its UI framework, GPUI, has no accessibility support;
+decision 183).
 
 Where to get it: from GitHub Actions (each run's **Artifacts**, `shellf-windows-x64`), or a
 test build made on the Linux dev box (`scripts/build-windows-exe-on-linux.sh`, decision 039).

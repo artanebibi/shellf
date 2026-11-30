@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The shellf installer (decision 182), built with wixl from msitools by
+  scripts/build-msi.sh. Per-user: no admin prompt, installs into
+  %LOCALAPPDATA%\Programs\shellf, a Start-menu shortcut and an "Apps" entry.
+  No WixUI dialogs (their licence is not allowed by hard rule 9), no custom actions, no
+  network, no auto-update. Uninstall removes only what it installed: the vault and
+  settings in %APPDATA%\shellf are never touched.
+
+  Variables (-D): Version (x.y.z), SourceExe, IconFile, LicenseMit, LicenseApache.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="shellf"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="shellf"
+           UpgradeCode="6A7D1F4E-2C1B-4E8A-9B3D-5F0C8E2A7B41">
+    <Package Id="*"
+             InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             Description="shellf SSH client"
+             Comments="Installs shellf for the current user." />
+
+    <!-- A newer MSI replaces an older one; installing an older one over a newer is refused. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of shellf is already installed." />
+
+    <Media Id="1" Cabinet="shellf.cab" EmbedCab="yes" />
+
+    <Property Id="ALLUSERS" Value="2" />
+    <Property Id="MSIINSTALLPERUSER" Value="1" />
+    <Property Id="ARPPRODUCTICON" Value="ShellfIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Icon Id="ShellfIcon" SourceFile="$(var.IconFile)" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="shellf" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="App" Guid="3E0B6C1A-8D24-4F5B-A7E9-1C2D3B4A5F60" Win64="yes">
+        <File Id="ShellfExe" Name="shellf.exe" Source="$(var.SourceExe)" />
+        <File Id="LicenseMit" Name="LICENSE-MIT.txt" Source="$(var.LicenseMit)" />
+        <File Id="LicenseApache" Name="LICENSE-APACHE.txt" Source="$(var.LicenseApache)" />
+        <!-- Per-user components keep their key path in HKCU. -->
+        <RegistryValue Root="HKCU" Key="Software\shellf\Installer" Name="App" Type="integer"
+                       Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="9B1E4D7C-0A3F-4C62-8E5D-2F6A7B8C9D01" Win64="yes">
+        <Shortcut Id="ShellfShortcut"
+                  Name="shellf"
+                  Description="shellf SSH client"
+                  Target="[INSTALLDIR]shellf.exe"
+                  WorkingDirectory="INSTALLDIR"
+                  Icon="ShellfIcon" />
+        <RegistryValue Root="HKCU" Key="Software\shellf\Installer" Name="Shortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="shellf" Level="1">
+      <ComponentRef Id="App" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Product>
+</Wix>
