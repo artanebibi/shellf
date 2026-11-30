@@ -248,7 +248,15 @@ fn parse_special(inner: &str) -> Result<MacroStep, String> {
 /// Writes steps back as macro text: braces are doubled and a line break follows every
 /// `{enter}` so the text reads like the session did.
 pub fn format(steps: &[MacroStep]) -> String {
-    let mut out = String::new();
+    // Sized up front so the text (it may hold a typed password) is not copied by growing.
+    let room: usize = steps
+        .iter()
+        .map(|s| match s {
+            MacroStep::Text(t) => 2 * t.len(),
+            _ => 16,
+        })
+        .sum();
+    let mut out = String::with_capacity(room);
     for step in steps {
         match step {
             MacroStep::Text(t) => {
