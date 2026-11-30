@@ -137,6 +137,14 @@ fn restore_keeps_the_old_vault_encrypted_and_replaces_both_files() {
             .is_err()
     );
 
+    // No spare copy is kept when it holds the same bytes as `vault.bin`.
+    assert!(
+        !data_dir
+            .path()
+            .join("vault-before-restore-20261130-140501.bin.bak")
+            .exists()
+    );
+
     // A first-run PC has nothing to keep.
     let empty = VaultStore::new(&DataDir::at(dir.path().join("fresh")));
     assert_eq!(
@@ -145,6 +153,32 @@ fn restore_keeps_the_old_vault_encrypted_and_replaces_both_files() {
             .expect("restore"),
         None
     );
+}
+
+#[test]
+fn restore_also_keeps_a_spare_copy_that_differs() {
+    // `vault.bin` is damaged and `vault.bin.bak` is the only good copy: both are kept.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = DataDir::at(dir.path().join("data"));
+    let store = VaultStore::new(&data_dir);
+    let old = vault("this pc", "old");
+    store
+        .save(&old.seal().expect("seal"), BackupPolicy::ReplaceWithNew)
+        .expect("save");
+    let good = std::fs::read(data_dir.vault_backup_file()).expect("read");
+    std::fs::write(data_dir.vault_file(), b"damaged").expect("damage");
+
+    let restored = vault("other pc", "restored");
+    let kept = store
+        .restore(&restored.seal().expect("seal"), "20261130-150000")
+        .expect("restore")
+        .expect("an old vault was kept");
+    assert_eq!(
+        std::fs::read(data_dir.path().join(&kept)).expect("kept"),
+        b"damaged"
+    );
+    let spare = data_dir.path().join(format!("{kept}.bak"));
+    assert_eq!(std::fs::read(spare).expect("spare kept"), good);
 }
 
 #[test]

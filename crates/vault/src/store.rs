@@ -281,10 +281,12 @@ impl VaultStore {
     }
 
     /// Restore (spec F9 Backup): keeps the vault now on this PC, exactly as it is on disk
-    /// (still encrypted), as `vault-before-restore-<stamp>.bin` in the data folder, then
-    /// saves `restored` as `vault.bin` and `vault.bin.bak` (`ReplaceWithNew`, so no copy of
-    /// the old vault stays under those names). Returns the kept file's name, if there was a
-    /// vault to keep. Nothing is replaced if keeping the old vault fails. Use through
+    /// (still encrypted), as `vault-before-restore-<stamp>.bin` in the data folder, and its
+    /// spare copy `vault.bin.bak`, when it differs, as `vault-before-restore-<stamp>.bin.bak`
+    /// (when `vault.bin` is damaged, the spare may be the only good copy). Then saves
+    /// `restored` as `vault.bin` and `vault.bin.bak` (`ReplaceWithNew`, so no copy of the old
+    /// vault stays under those names). Returns the kept file's name, if there was a vault to
+    /// keep. Nothing is replaced if keeping the old vault fails. Use through
     /// [`crate::VaultWriter::restore`] so it is ordered with every other save.
     pub fn restore(
         &self,
@@ -293,25 +295,30 @@ impl VaultStore {
     ) -> Result<Option<String>, VaultError> {
         crate::format::check_file_len(restored.as_bytes().len())?;
         fs::create_dir_all(&self.dir)?;
-        let current = match fs::read(&self.primary) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => match fs::read(&self.backup) {
-                Ok(bytes) => Some(bytes),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-                Err(err) => return Err(VaultError::Io(err)),
-            },
-            Err(err) => return Err(VaultError::Io(err)),
+        let read_if_there = |path: &Path| match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(VaultError::Io(err)),
+        };
+        let (current, spare) = match (read_if_there(&self.primary)?, read_if_there(&self.backup)?) {
+            (Some(primary), Some(backup)) if primary != backup => (Some(primary), Some(backup)),
+            (Some(primary), _) => (Some(primary), None),
+            (None, backup) => (backup, None),
         };
         let kept = match current {
             Some(bytes) => {
                 let name = format!("vault-before-restore-{stamp}.bin");
                 let path = self.dir.join(&name);
-                if path.exists() {
+                let spare_path = self.dir.join(format!("{name}.bak"));
+                if path.exists() || spare_path.exists() {
                     return Err(VaultError::Io(io::Error::from(
                         io::ErrorKind::AlreadyExists,
                     )));
                 }
                 write_atomic(&path, &bytes)?;
+                if let Some(spare) = spare {
+                    write_atomic(&spare_path, &spare)?;
+                }
                 Some(name)
             }
             None => None,

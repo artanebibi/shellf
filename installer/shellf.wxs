@@ -23,8 +23,10 @@
              Description="shellf SSH client"
              Comments="Installs shellf for the current user." />
 
-    <!-- A newer MSI replaces an older one; installing an older one over a newer is refused. -->
-    <MajorUpgrade DowngradeErrorMessage="A newer version of shellf is already installed." />
+    <!-- A newer MSI replaces an older one, and so does another build of the same version
+         (test builds share one); installing an older one over a newer is refused. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of shellf is already installed." />
 
     <Media Id="1" Cabinet="shellf.cab" EmbedCab="yes" />
 
