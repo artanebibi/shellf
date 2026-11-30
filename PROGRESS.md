@@ -3,27 +3,35 @@
 Kept current by the lead agent. Milestones and acceptance criteria come from
 `docs/SPEC.md` (Roadmap). Decisions live in `docs/decisions/`.
 
-## Current milestone: M6 (owner's changes first, decision 064)
+## Current milestone: M6 v1.0 release (built, waiting for the owner's test)
 
-**Part 1 built 29 Nov 2026** (one development agent, decisions 140–143; 512 tests pass here):
-left activity bar (Sessions / SSH browser; the file panel moved left), SSH browser styled after
-the owner's screenshot (Lucide icons, ISC), remote monitoring bar under every pane, folder icons,
-app icon, new home screen. Screen-share mode is dropped. Next: the rest of M6 (macros, import,
-backup and restore, installer).
+**Part 1 built 29 Nov 2026** (decisions 140–143): left activity bar (Sessions / SSH browser),
+SSH browser, remote monitoring bar under every pane, folder icons, app icon, home screen.
+Screen-share mode is dropped (owner).
 
-**Part 2 (owner's redesign round, decision 144):** see `docs/design/m6-owner-feedback.md`. Agent 1 (built 29 Nov,
-decisions 150–155): warm window themes, flat controls, VS Code-like title bar, interface size,
-settings page, resizable left panel, new seashell icon. Open: the paste dialog and search bar
-still use unscaled sizes. Logic crates (decisions 160–161): `shellf-complete` (command autocomplete,
-~0.2 ms per keystroke), `shellf-import` (MobaXterm, ssh_config, PuTTY), DPAPI and the PuTTY
-registry in `shellf-win`. Agent 2 (built 29 Nov, decisions 170–173): tab names and colours,
-drag to reorder and to split, Home tab, command autocomplete in the terminal, import dialog,
-"open without the master password" (DPAPI). 558 tests pass here. Notes: each command typed in a
-saved session writes the vault once (fine, could be batched later); switching the Windows-account
-option off does not invalidate a copy of the key file taken earlier, only the next password change
-does (decision 173); `deny.toml` ignores RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend only,
-never enabled here). Next: macros, encrypted backup and restore, installer. Agent 2 after it: home tab,
-tab drag, reorder, colours and names, command autocomplete, unlock with the Windows account.
+**Part 2, the owner's redesign round, built 29 Nov** (decision 144, `docs/design/m6-owner-feedback.md`;
+decisions 150–155, 160–161, 170–173): warm flat design, VS Code-like title bar, interface size,
+settings page, resizable panel, seashell icon; command autocomplete; import from MobaXterm,
+ssh_config and PuTTY; tab names, colours, drag to reorder and split; Home tab; "open with the
+Windows account" (DPAPI). Notes: each command typed in a saved session writes the vault once;
+switching the Windows-account option off does not invalidate a copy of the key file taken
+earlier, only the next password change does (decision 173); `deny.toml` ignores
+RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend, never enabled here).
+
+**Part 3, the rest, built 30 Nov** (one development agent, decisions 180–183; 577 tests pass
+here): macros (record Ctrl+Shift+R, editor Ctrl+Shift+O, replay into a pane or the MultiExec
+panes, start macro per session); encrypted backup and restore (Settings → Vault → Backup and
+restore, also on the first-run and unlock screens; the old vault and its spare copy are kept
+encrypted); "Export unencrypted" behind the master password (P-001); durable vault renames on
+Windows (P-002); per-user MSI installer built with wixl (`scripts/build-msi.sh`, CI job `msi`);
+keyboard and high-contrast pass, "What shellf protects" note (P-003). Owner tests:
+`docs/testing/M6-manual-tests.md`. Open: P-180, P-181; the MSI is unsigned (code-signing question).
+
+Acceptance (Roadmap "Done when"): [ ] a MobaXterm user imports their sessions and does a full
+day's SSH work without missing a feature (owner); [ ] the security review has no high findings
+(the spec asks for a fresh-agent review; not run yet, the owner asked for no reviewer agents to
+save usage: owner's call); [ ] every performance target is measured and recorded (owner's laptop,
+see Measurements).
 
 ## Built, waiting for the owner's test: M5 Map and status
 
@@ -207,6 +215,8 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 | P-101 | Status dot on tabs (today: sidebar, status bar, map) | `crates/app/src/ui/workspace.rs` | M5 follow-up (decision 130) |
 | P-102 | Optional Windows notification when a machine goes offline or comes back (spec F14) | `crates/app/src/status.rs` | M5 follow-up (decision 130) |
 | P-103 | Session form: place a custom city by clicking on the map (spec F13) | `crates/app/src/ui/map_view.rs` | M5 follow-up (decision 131) |
+| P-180 | Terminal right-click menu: "Run macro" submenu (today: title bar, Ctrl+Shift+O editor) | `crates/app/src/ui/terminal_view.rs` | later (decision 180) |
+| P-181 | Follow a Windows high-contrast change while shellf runs (today: read at start and on settings changes) | `crates/app/src/appearance.rs` | later (decision 183) |
 
 ## Measurements
 
