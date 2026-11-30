@@ -474,6 +474,7 @@ impl TunnelManager {
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_w(px(0.))
                 .gap(px(4.))
                 .child(
                     div()
@@ -625,6 +626,7 @@ impl TunnelManager {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(8.))
                     .child(button(
                         "tunnel-save",

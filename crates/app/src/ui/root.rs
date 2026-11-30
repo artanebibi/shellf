@@ -460,6 +460,7 @@ impl Root {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(px(10.))
                     .child(
@@ -517,11 +518,13 @@ impl Render for Root {
                 self.render_problem(&problem, cx).into_any_element()
             }
         };
+        // Title bar drag (decision 190): no element that tracks focus may cover a title bar.
+        // GPUI hands a press on the bar to the app first, and a focus change there counts
+        // as "handled", so Windows would never start moving the window.
         div()
             .size_full()
             .flex()
             .flex_col()
-            .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::lock_now))
             .on_action(cx.listener(|_, _: &FocusNext, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &FocusPrev, window, _| window.focus_prev()))
@@ -536,7 +539,17 @@ impl Render for Root {
                     Vec::new(),
                 ))
             })
-            .child(div().flex_1().min_h(px(0.)).child(screen))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .when(plain_bar, |d| d.track_focus(&self.focus_handle))
+                    .when(!plain_bar, |d| {
+                        // The workspace draws its own bar: keep the handle on a hidden anchor.
+                        d.child(div().absolute().size_0().track_focus(&self.focus_handle))
+                    })
+                    .child(screen),
+            )
     }
 }
 

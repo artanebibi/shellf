@@ -177,7 +177,7 @@ impl PromptView {
         main: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut row = div().flex().justify_end().gap(px(10.));
+        let mut row = div().flex().flex_wrap().justify_end().gap(px(10.));
         if let Some(cancel) = cancel {
             row = row.child(button(
                 "prompt-cancel",

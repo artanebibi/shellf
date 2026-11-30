@@ -505,6 +505,7 @@ impl ImportView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(px(theme::space::MD))
                     .child(button(

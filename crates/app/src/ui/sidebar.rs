@@ -602,7 +602,7 @@ impl SidebarView {
                 "Check now",
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.menu = None;
-                    this.services.status.check_now(id);
+                    crate::status::StatusService::check_now(&this.services, id, cx);
                     cx.notify();
                 }),
             ),
@@ -843,6 +843,7 @@ impl SidebarView {
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.))
                         .overflow_hidden()
                         .text_color(theme::text())
                         .child(SharedString::from(label)),
@@ -937,6 +938,7 @@ impl SidebarView {
         let buttons = |main: &'static str, danger: bool, cx: &mut Context<Self>| {
             div()
                 .flex()
+                .flex_wrap()
                 .justify_end()
                 .gap(px(10.))
                 .child(button(
@@ -994,6 +996,7 @@ impl SidebarView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .justify_end()
                             .gap(px(10.))
                             .child(button(

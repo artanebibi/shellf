@@ -1060,6 +1060,7 @@ impl TerminalView {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap(theme::px(theme::space::MD))
                                 .child(button(

@@ -171,9 +171,27 @@ impl StatusService {
         }
     }
 
-    /// "Check now" (sidebar menu, map card).
-    pub fn check_now(&self, id: SessionId) {
-        self.checker.check_now(id);
+    /// "Check now" (sidebar menu, map card). Works whether or not the machine's checks are
+    /// on: with them off it is checked once and the result shows until the vault changes.
+    pub fn check_now(services: &Rc<Services>, id: SessionId, cx: &mut App) {
+        if !services.is_unlocked() {
+            return;
+        }
+        let read = services.read_vault(move |data| crate::logic::status::target_of(data, id), cx);
+        let weak = Rc::downgrade(services);
+        cx.spawn(async move |cx| {
+            let Some(Some(target)) = read.await else {
+                return;
+            };
+            let _ = cx.update(|_| {
+                if let Some(services) = weak.upgrade()
+                    && services.is_unlocked()
+                {
+                    services.status.checker.check_once(target);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The state of a saved session (`NotChecked` when its checks are off).

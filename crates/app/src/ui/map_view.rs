@@ -25,7 +25,7 @@ use zeroize::Zeroize;
 
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, chip, tooltip};
+use super::widgets::{ButtonKind, button, chip, tooltip, truncated};
 use crate::actions::{CloseMap, MapZoomIn, MapZoomOut};
 use crate::logic::map::{
     Cluster, Filter, InventoryRow, MapMachine, StatusFilter, View, cluster, inventory, lod_for,
@@ -47,6 +47,11 @@ const CLUSTER_PX: f32 = 28.0;
 const PIN_PX: f32 = 14.0;
 const BUBBLE_PX: f32 = 24.0;
 const INVENTORY_ROW: f32 = 26.0;
+/// The widest a name label above a pin may get before it is cut with "…".
+const LABEL_MAX_PX: f32 = 160.0;
+/// The label's height and its gap above the pin.
+const LABEL_H_PX: f32 = 16.0;
+const LABEL_GAP_PX: f32 = 2.0;
 /// Half the width of a border line, in pixels.
 const BORDER_HALF_WIDTH: f32 = 0.35;
 /// The closest "fit" shows about this much of the map (map units, ~3.6°).
@@ -435,6 +440,7 @@ impl MapView {
                 {
                     continue;
                 }
+                pins.push(self.render_label(c, x, y).into_any_element());
                 pins.push(self.render_pin(ci, c, x, y, cx).into_any_element());
             }
         }
@@ -534,6 +540,46 @@ impl MapView {
             .when_some(self.render_card(cx), |d, card| d.child(card))
     }
 
+    /// The machine's name above its pin (owner feedback); a bubble shows its first name
+    /// and how many more. Not clickable: clicks and drags pass through to the map.
+    fn render_label(&self, c: &Cluster, x: f32, y: f32) -> impl IntoElement {
+        let count = c.members.len();
+        let d = if count > 1 { BUBBLE_PX } else { PIN_PX };
+        let first = c
+            .members
+            .first()
+            .and_then(|&i| self.machines.get(i))
+            .map_or("", |m| m.name.as_str());
+        let text = if count > 1 {
+            format!("{first} +{}", count - 1)
+        } else {
+            first.to_owned()
+        };
+        let mut bg = theme::surface();
+        bg.a = 0.85;
+        div()
+            .absolute()
+            .left(gpui::px(x) - px(LABEL_MAX_PX / 2.0))
+            .top(gpui::px(y) - px(d / 2.0 + LABEL_GAP_PX + LABEL_H_PX))
+            .w(px(LABEL_MAX_PX))
+            .h(px(LABEL_H_PX))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(LABEL_MAX_PX))
+                    .h(px(LABEL_H_PX))
+                    .flex()
+                    .items_center()
+                    .px(px(4.))
+                    .rounded(px(theme::radius::SM))
+                    .bg(bg)
+                    .text_size(px(theme::text::XS))
+                    .text_color(theme::text())
+                    .child(truncated(SharedString::from(text))),
+            )
+    }
+
     fn render_pin(
         &self,
         ci: usize,
@@ -617,15 +663,22 @@ impl MapView {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(div().size(px(8.)).rounded_full().bg(theme::status(&state)))
                             .child(
                                 div()
-                                    .text_size(px(theme::text::MD))
-                                    .child(SharedString::from(m.name.clone())),
+                                    .flex_none()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(theme::status(&state)),
+                            )
+                            .child(
+                                truncated(SharedString::from(m.name.clone()))
+                                    .flex_1()
+                                    .text_size(px(theme::text::MD)),
                             ),
                     )
                     .child(
                         div()
+                            .min_w(px(0.))
                             .text_size(px(theme::text::SM))
                             .text_color(theme::text_muted())
                             .child(SharedString::from(format!(
@@ -639,6 +692,7 @@ impl MapView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(6.))
                             .child(button(
                                 ("card-connect", n),
@@ -673,7 +727,7 @@ impl MapView {
                                 ButtonKind::Normal,
                                 true,
                                 cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.services.status.check_now(id);
+                                    crate::status::StatusService::check_now(&this.services, id, cx);
                                     cx.notify();
                                 }),
                             )),
@@ -740,10 +794,9 @@ impl MapView {
                     let name = shellf_geo::country(code)
                         .map_or_else(|| code.as_str().to_owned(), |c| c.name.clone());
                     base.child(
-                        div()
+                        truncated(SharedString::from(name))
                             .flex_1()
-                            .text_color(theme::text())
-                            .child(SharedString::from(name)),
+                            .text_color(theme::text()),
                     )
                     .child(
                         div()
@@ -756,11 +809,13 @@ impl MapView {
                 }
                 InventoryRow::City { name, count } => base
                     .pl(px(22.))
-                    .child(div().flex_1().text_color(theme::text_muted()).child(
-                        SharedString::from(
+                    .child(
+                        truncated(SharedString::from(
                             name.unwrap_or_else(|| "Somewhere in the country".to_owned()),
-                        ),
-                    ))
+                        ))
+                        .flex_1()
+                        .text_color(theme::text_muted()),
+                    )
                     .child(
                         div()
                             .text_color(theme::text_muted())
@@ -782,11 +837,9 @@ impl MapView {
                                 .bg(theme::status(&self.state_of(i))),
                         )
                         .child(
-                            div()
+                            truncated(SharedString::from(m.name.clone()))
                                 .flex_1()
-                                .overflow_hidden()
-                                .text_color(theme::text())
-                                .child(SharedString::from(m.name.clone())),
+                                .text_color(theme::text()),
                         )
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                             if e.click_count() >= 2 {

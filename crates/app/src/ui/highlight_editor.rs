@@ -279,7 +279,7 @@ impl HighlightEditor {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().flex_1().child(self.set_name.clone()))
+                    .child(div().flex_1().min_w(px(0.)).child(self.set_name.clone()))
                     .child(button(
                         "hl-rename",
                         "Rename",

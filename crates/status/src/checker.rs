@@ -76,6 +76,7 @@ impl JumpRoute for NoJumps {
 enum Command {
     Set(Vec<Target>),
     CheckNow(SessionId),
+    CheckOnce(Target),
     Pause,
 }
 
@@ -168,6 +169,13 @@ impl StatusChecker {
         let _ = self.commands.send(Command::CheckNow(id));
     }
 
+    /// "Check now" for a machine that may have checks off: one check of `target`, and its
+    /// result is shown until the next [`StatusChecker::set_targets`]. A machine with checks
+    /// on is checked as by [`StatusChecker::check_now`].
+    pub fn check_once(&self, target: Target) {
+        let _ = self.commands.send(Command::CheckOnce(target));
+    }
+
     /// Stops every check and forgets every machine and result (threading rule 7).
     pub fn pause(&self) {
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
@@ -249,6 +257,27 @@ async fn run(
                     if schedule.check_now(id, Instant::now()) {
                         shared.publish(shared.generation.load(Ordering::Acquire), id, |_| {
                             State::Checking
+                        });
+                    }
+                }
+                Some(Command::CheckOnce(target)) => {
+                    let id = target.id;
+                    let generation = shared.generation.load(Ordering::Acquire);
+                    shared.publish(generation, id, |_| State::Checking);
+                    if !schedule.check_now(id, Instant::now()) {
+                        let shared = Arc::clone(&shared);
+                        let pinger = Arc::clone(&pinger);
+                        let jumps = Arc::clone(&jumps);
+                        let permits = Arc::clone(&permits);
+                        tokio::spawn(async move {
+                            let Ok(_permit) = permits.acquire_owned().await else {
+                                return;
+                            };
+                            let outcome = check(&target, &pinger, jumps.as_ref()).await;
+                            let method = target.method;
+                            shared.publish(generation, id, |previous| {
+                                next_state(previous, method, outcome, SystemTime::now())
+                            });
                         });
                     }
                 }

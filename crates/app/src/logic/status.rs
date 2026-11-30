@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use shellf_core::{SessionId, VaultData};
+use shellf_core::{Session, SessionId, VaultData};
 use shellf_status::{State, Target};
 use zeroize::Zeroizing;
 
@@ -14,17 +14,33 @@ pub fn targets(data: &VaultData) -> Vec<Target> {
     let saved: HashSet<SessionId> = data.sessions.iter().map(|s| s.id).collect();
     data.sessions
         .iter()
-        .filter(|s| s.status.enabled && !s.host.trim().is_empty())
-        .filter(|s| s.network.jump.iter().all(|j| saved.contains(j)))
-        .map(|s| Target {
-            id: s.id,
-            host: Zeroizing::new(s.host.trim().to_owned()),
-            port: s.port,
-            method: s.status.method,
-            interval: Duration::from_secs(u64::from(s.status.interval())),
-            jump: s.network.jump.last().copied(),
-        })
+        .filter(|s| s.status.enabled)
+        .filter_map(|s| target(s, &saved))
         .collect()
+}
+
+/// One session for "Check now", whether or not its checks are on. `None` when it has no
+/// host or a jump host that is no longer saved.
+pub fn target_of(data: &VaultData, id: SessionId) -> Option<Target> {
+    let saved: HashSet<SessionId> = data.sessions.iter().map(|s| s.id).collect();
+    data.sessions
+        .iter()
+        .find(|s| s.id == id)
+        .and_then(|s| target(s, &saved))
+}
+
+fn target(s: &Session, saved: &HashSet<SessionId>) -> Option<Target> {
+    if s.host.trim().is_empty() || !s.network.jump.iter().all(|j| saved.contains(j)) {
+        return None;
+    }
+    Some(Target {
+        id: s.id,
+        host: Zeroizing::new(s.host.trim().to_owned()),
+        port: s.port,
+        method: s.status.method,
+        interval: Duration::from_secs(u64::from(s.status.interval())),
+        jump: s.network.jump.last().copied(),
+    })
 }
 
 /// The longer description: "Online · 12 ms", "Offline since 14:02". `local_hm` turns a time
@@ -80,6 +96,19 @@ mod tests {
         assert_eq!(list[1].jump, Some(on.id));
         assert_eq!(list[1].interval, Duration::from_secs(10));
         assert_eq!(list[1].method, StatusMethod::Port);
+    }
+
+    #[test]
+    fn check_now_target_even_with_checks_off() {
+        let off = session("b", false);
+        let empty = session("  ", false);
+        let data = VaultData {
+            sessions: vec![off.clone(), empty.clone()],
+            ..VaultData::default()
+        };
+        assert_eq!(target_of(&data, off.id).map(|t| t.id), Some(off.id));
+        assert!(target_of(&data, empty.id).is_none());
+        assert!(target_of(&data, SessionId::new()).is_none());
     }
 
     #[test]

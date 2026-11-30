@@ -180,7 +180,7 @@ impl ThemeEditor {
                         }
                     })
                     .child(swatch(color, 14.))
-                    .child(div().flex_1().child(slot.label()))
+                    .child(div().flex_1().min_w(px(0.)).child(slot.label()))
                     .child(
                         div()
                             .font_family(theme::MONO_FONT)
@@ -314,7 +314,7 @@ impl Render for ThemeEditor {
                     .items_center()
                     .gap(px(10.))
                     .child(div().text_size(px(theme::text::MD)).child("Name"))
-                    .child(div().flex_1().child(self.name.clone())),
+                    .child(div().flex_1().min_w(px(0.)).child(self.name.clone())),
             )
             .child(
                 div()
@@ -327,6 +327,7 @@ impl Render for ThemeEditor {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(px(8.))
                     .child(button(

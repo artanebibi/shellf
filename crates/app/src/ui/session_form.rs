@@ -1340,7 +1340,7 @@ impl SessionForm {
                             .flex()
                             .gap(px(8.))
                             .items_center()
-                            .child(div().flex_1().child(self.password.clone()))
+                            .child(div().flex_1().min_w(px(0.)).child(self.password.clone()))
                             .child(button(
                                 "password-show",
                                 if self.show_password { "Hide" } else { "Show" },
@@ -1397,6 +1397,7 @@ impl SessionForm {
                             ),
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(10.))
                                 .child(button(
@@ -1644,13 +1645,13 @@ impl SessionForm {
                 div()
                     .flex()
                     .gap(px(10.))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "Connect timeout (seconds)",
                         Some("How long to wait for the server. Empty: 15."),
                         self.connect_timeout.clone(),
                         self.error_for(Field::ConnectTimeout),
                     )))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "Keepalive (seconds)",
                         Some("Keeps idle connections open. Empty: 30; 0 turns it off."),
                         self.keepalive.clone(),
@@ -1710,7 +1711,7 @@ impl SessionForm {
                     div()
                         .flex()
                         .gap(px(10.))
-                        .child(div().flex_1().child(Self::row(
+                        .child(div().flex_1().min_w(px(0.)).child(Self::row(
                             "Proxy host",
                             None,
                             self.proxy_host.clone(),
@@ -1727,13 +1728,13 @@ impl SessionForm {
                     div()
                         .flex()
                         .gap(px(10.))
-                        .child(div().flex_1().child(Self::row(
+                        .child(div().flex_1().min_w(px(0.)).child(Self::row(
                             "Proxy user",
                             Some("Empty: no login. SOCKS4 sends only the user."),
                             self.proxy_user.clone(),
                             None,
                         )))
-                        .child(div().flex_1().child(Self::row(
+                        .child(div().flex_1().min_w(px(0.)).child(Self::row(
                             "Proxy password",
                             if self.has_proxy_password {
                                 Some("Saved. Type a new one to replace it.")
@@ -1852,13 +1853,13 @@ impl SessionForm {
                 div()
                     .flex()
                     .gap(px(10.))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "Font size",
                         Some("Points. Empty: the Settings value."),
                         self.font_size.clone(),
                         self.error_for(Field::FontSize),
                     )))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "Scrollback (lines)",
                         Some("Empty: the Settings value."),
                         self.scrollback.clone(),
@@ -1958,7 +1959,7 @@ impl Render for SessionForm {
                 div()
                     .flex()
                     .gap(px(10.))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "Host",
                         None,
                         self.host.clone(),
@@ -1987,13 +1988,13 @@ impl Render for SessionForm {
                 div()
                     .flex()
                     .gap(px(10.))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "Country (required)",
                         Some("Where the server is; used by the map."),
                         self.country.clone(),
                         self.error_for(Field::Country),
                     )))
-                    .child(div().flex_1().child(Self::row(
+                    .child(div().flex_1().min_w(px(0.)).child(Self::row(
                         "City",
                         Some("Optional, searched in that country."),
                         self.city.clone(),

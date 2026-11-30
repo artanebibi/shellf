@@ -334,7 +334,7 @@ impl MacroEditor {
 
     fn render_body(&self, cx: &mut Context<Self>) -> gpui::Div {
         if !self.editing {
-            return div().flex_1().child(paragraph(
+            return div().flex_1().min_w(px(0.)).child(paragraph(
                 "Choose a macro on the left, or make a new one. A macro types text and keys \
                  into a terminal, with pauses: for example a login sequence or a few commands.",
             ));
@@ -458,6 +458,7 @@ impl Render for MacroEditor {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(8.))
                             .child(button(
                                 "macro-new",

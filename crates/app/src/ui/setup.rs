@@ -408,6 +408,7 @@ impl SetupView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .child(button(
@@ -464,6 +465,7 @@ impl SetupView {
                     div()
                         .flex()
                         .flex_1()
+                        .min_w(px(0.))
                         .w(relative(1. / 3.))
                         .items_center()
                         .gap(px(8.))
@@ -567,6 +569,7 @@ impl SetupView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_between()
                     .child(button(
                         "confirm-back",
@@ -598,6 +601,7 @@ impl SetupView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(px(10.))
                     .child(

@@ -21,7 +21,7 @@ pub struct MapMachine {
     pub user: String,
     pub country: CountryCode,
     pub country_name: String,
-    /// `None`: placed on the country's label point.
+    /// `None`: placed somewhere in the country (see [`spread_point`]).
     pub city: Option<String>,
     /// Map units (see `shellf_geo::map`).
     pub pos: [f32; 2],
@@ -39,6 +39,7 @@ impl MapMachine {
 
 /// Copies what the map needs out of the vault (run on a background thread).
 pub fn machines(data: &VaultData) -> Vec<MapMachine> {
+    let mut areas = HashMap::new();
     data.sessions
         .iter()
         .map(|s| {
@@ -57,7 +58,15 @@ pub fn machines(data: &VaultData) -> Vec<MapMachine> {
                     ))
                 });
             let city = city_pos.and(loc.city.clone().filter(|c| !c.trim().is_empty()));
-            let pos = city_pos.unwrap_or_else(|| country_point(loc.country));
+            let pos = city_pos.unwrap_or_else(|| {
+                let area = areas
+                    .entry(loc.country)
+                    .or_insert_with(|| Landmass::of(loc.country));
+                match area {
+                    Some(area) => area.point(s.id.0.as_u128()),
+                    None => country_point(loc.country),
+                }
+            });
             let mut haystack = String::new();
             for part in [&s.name, &s.host, &s.user, &country_name]
                 .into_iter()
@@ -81,6 +90,111 @@ pub fn machines(data: &VaultData) -> Vec<MapMachine> {
             }
         })
         .collect()
+}
+
+/// A country's main landmass (its largest connected piece of land, so a machine never
+/// lands on a far-off island or territory), as triangles for picking a spot in it.
+/// Decision 191: a machine placed only by country gets a spot spread over this area.
+struct Landmass {
+    triangles: Vec<[[f32; 2]; 3]>,
+    /// Running total of the triangles' areas.
+    cumulative: Vec<f32>,
+}
+
+impl Landmass {
+    fn of(code: CountryCode) -> Option<Self> {
+        let shape = &shellf_geo::map::country(code)?.lods[shellf_geo::map::LODS - 1];
+        let n = shape.points.len();
+        // Union-find over points: triangles sharing a point belong to one piece of land.
+        let mut parent: Vec<u32> = (0..n as u32).collect();
+        fn root(parent: &mut [u32], mut i: u32) -> u32 {
+            while parent[i as usize] != i {
+                let up = parent[parent[i as usize] as usize];
+                parent[i as usize] = up;
+                i = up;
+            }
+            i
+        }
+        for t in &shape.triangles {
+            if t.iter().any(|&i| i as usize >= n) {
+                continue;
+            }
+            let a = root(&mut parent, t[0]);
+            for &other in &t[1..] {
+                let b = root(&mut parent, other);
+                parent[b as usize] = a;
+            }
+        }
+        let tri = |t: &[u32; 3]| t.map(|i| shape.points[i as usize]);
+        let mut piece_area: HashMap<u32, f32> = HashMap::new();
+        for t in shape
+            .triangles
+            .iter()
+            .filter(|t| t.iter().all(|&i| (i as usize) < n))
+        {
+            *piece_area.entry(root(&mut parent, t[0])).or_default() += area(tri(t));
+        }
+        let (&main, _) = piece_area
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))?;
+        let mut triangles = Vec::new();
+        let mut cumulative = Vec::new();
+        let mut total = 0.0;
+        for t in shape
+            .triangles
+            .iter()
+            .filter(|t| t.iter().all(|&i| (i as usize) < n))
+        {
+            if root(&mut parent, t[0]) != main {
+                continue;
+            }
+            let corners = tri(t);
+            let a = area(corners);
+            if a <= 0.0 {
+                continue;
+            }
+            total += a;
+            triangles.push(corners);
+            cumulative.push(total);
+        }
+        (total > 0.0).then_some(Self {
+            triangles,
+            cumulative,
+        })
+    }
+
+    /// A spot spread evenly over the land, the same every time for the same `seed`.
+    fn point(&self, seed: u128) -> [f32; 2] {
+        let mut state = (seed as u64) ^ ((seed >> 64) as u64);
+        let mut next = || {
+            // splitmix64: turns the session id into well-mixed numbers in [0, 1).
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let total = self.cumulative.last().copied().unwrap_or(0.0);
+        let pick = next() * total;
+        let at = self
+            .cumulative
+            .partition_point(|&c| c <= pick)
+            .min(self.triangles.len() - 1);
+        let [a, b, c] = self.triangles[at];
+        // Uniform in the triangle: fold the unit square onto it.
+        let (mut u, mut v) = (next(), next());
+        if u + v > 1.0 {
+            (u, v) = (1.0 - u, 1.0 - v);
+        }
+        [
+            a[0] + u * (b[0] - a[0]) + v * (c[0] - a[0]),
+            a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]),
+        ]
+    }
+}
+
+fn area([a, b, c]: [[f32; 2]; 3]) -> f32 {
+    ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
 }
 
 /// A country's label point, or its biggest city for the few countries with no shape.
@@ -448,17 +562,45 @@ mod tests {
 
     #[test]
     fn placement() {
-        let (_, m) = sample();
+        let (data, m) = sample();
         assert_eq!(m[0].city.as_deref(), Some("Berlin"));
         assert_eq!(m[0].pos, m[1].pos);
         assert_eq!(m[2].city, None);
-        assert_eq!(
-            m[2].pos,
-            shellf_geo::map::country(code("DE")).expect("DE").label
-        );
+        // Somewhere in Germany, the same spot every time.
+        let (lat, lon) = shellf_geo::map::unproject(m[2].pos);
+        assert!((47.0..55.5).contains(&lat) && (5.5..15.5).contains(&lon));
+        assert_eq!(machines(&data)[2].pos, m[2].pos);
         assert_eq!(m[4].city.as_deref(), Some("Cabin"));
         assert_eq!(m[4].pos, shellf_geo::map::project(40.0, -100.0));
         assert_eq!(m[2].country_name, "Germany");
+    }
+
+    #[test]
+    fn country_only_machines_spread_over_the_mainland() {
+        let data = VaultData {
+            sessions: (0..200)
+                .map(|i| session(&format!("fr-{i}"), "FR", None))
+                .collect(),
+            ..VaultData::default()
+        };
+        let m = machines(&data);
+        let (mut lat_min, mut lat_max, mut lon_min, mut lon_max) = (90.0, -90.0, 180.0, -180.0);
+        for machine in &m {
+            let (lat, lon) = shellf_geo::map::unproject(machine.pos);
+            // Mainland France (with Corsica's latitude), never an overseas territory.
+            assert!((41.0..51.5).contains(&lat), "lat {lat}");
+            assert!((-5.5..10.0).contains(&lon), "lon {lon}");
+            lat_min = f64::min(lat_min, lat);
+            lat_max = f64::max(lat_max, lat);
+            lon_min = f64::min(lon_min, lon);
+            lon_max = f64::max(lon_max, lon);
+        }
+        assert!(lat_max - lat_min > 5.0 && lon_max - lon_min > 8.0);
+        let distinct: std::collections::HashSet<_> = m
+            .iter()
+            .map(|x| (x.pos[0].to_bits(), x.pos[1].to_bits()))
+            .collect();
+        assert_eq!(distinct.len(), m.len());
     }
 
     #[test]

@@ -350,7 +350,7 @@ impl ThemePicker {
                 row = row.child(strip);
             }
             row = row
-                .child(div().flex_1().child(name.clone()))
+                .child(div().flex_1().min_w(px(0.)).child(name.clone()))
                 .when(own, |d| {
                     d.child(
                         div()
@@ -550,6 +550,7 @@ impl Render for ThemePicker {
         card.child(
             div()
                 .flex()
+                .flex_wrap()
                 .justify_end()
                 .gap(px(8.))
                 .child(button(

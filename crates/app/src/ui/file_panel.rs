@@ -1221,6 +1221,7 @@ impl Render for FilePanel {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(4.))
                             .child(
                                 button("files-delete-yes", "Delete", ButtonKind::Primary, true, {
@@ -1261,6 +1262,7 @@ impl Render for FilePanel {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(4.))
                             .child(button(
                                 "files-edit-ok",

@@ -460,6 +460,7 @@ impl SettingsView {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap(px(theme::space::MD))
                                 .child(button(
@@ -1206,6 +1207,7 @@ impl SettingsView {
                         div()
                             .flex()
                             .flex_1()
+                            .min_w(px(0.))
                             .w(relative(1. / 3.))
                             .gap(px(6.))
                             .px(px(10.))

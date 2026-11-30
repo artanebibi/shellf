@@ -294,7 +294,6 @@ impl Render for DetachedView {
             .font_family(theme::UI_FONT)
             .text_size(px(theme::text::MD))
             .key_context("Workspace")
-            .track_focus(&self.focus_handle)
             .bg(theme::bg())
             .text_color(theme::text())
             .on_action(cx.listener(|this, _: &LockNow, _, cx| {
@@ -342,9 +341,11 @@ impl Render for DetachedView {
                 this.focus_towards(Direction::Down, window, cx)
             }))
             .child(self.render_header(window, cx))
+            // Decision 190: the focus target stops below the title bar, so the bar drags.
             .child(
                 div()
                     .relative()
+                    .track_focus(&self.focus_handle)
                     .flex_1()
                     .min_h(px(0.))
                     .child(self.panes.clone())

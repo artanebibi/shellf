@@ -68,6 +68,7 @@ icons! {
     Refresh => "refresh-cw",
     Search => "search",
     Server => "server",
+    Settings => "settings",
     Shield => "shield",
     Square => "square",
     Sun => "sun",

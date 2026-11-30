@@ -897,6 +897,7 @@ impl WorkspaceView {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(12.))
                         .child(button(
                             "save-offer",
@@ -1496,6 +1497,32 @@ impl WorkspaceView {
                 LeftPanel::Browser,
                 "SSH browser (Ctrl+Shift+B)",
             ))
+            // Owner feedback: Settings at the bottom left, like VS Code's gear.
+            .child(div().flex_1())
+            .child({
+                let open = self.settings.is_some();
+                div()
+                    .id("activity-settings")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h(px(40.))
+                    .mb(px(theme::space::XS))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(icon(
+                        Icon::Settings,
+                        px(18.),
+                        if open {
+                            theme::text()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
+                    .tooltip(tooltip("Settings"))
+                    .on_click(cx.listener(Self::open_settings))
+            })
     }
 
     fn render_status_bar(&self) -> impl IntoElement {
@@ -1628,7 +1655,6 @@ impl Render for WorkspaceView {
             .flex_col()
             .size_full()
             .key_context("Workspace")
-            .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_files))
             .on_action(cx.listener(Self::next_tab))
@@ -1651,36 +1677,47 @@ impl Render for WorkspaceView {
             .bg(theme::bg())
             .text_color(theme::text())
             .child(self.render_title_bar(window, cx))
-            .when_some(notice, |d, notice| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .bg(theme::notice_bg())
-                        .text_size(px(theme::text::MD))
-                        .text_color(theme::warning())
-                        .child(notice)
-                        .child(button(
-                            "notice-dismiss",
-                            "Dismiss",
-                            ButtonKind::Link,
-                            true,
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.notice = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
-            .map(|d| match self.settings.clone() {
-                // Decision 154: Settings is a page in place of the panels and terminals.
-                Some(settings) => d.child(div().flex().flex_1().min_h(px(0.)).child(settings)),
-                None => d.child(main),
-            })
-            .child(self.render_status_bar())
+            // Decision 190: the focus target stops below the title bar, so the bar drags.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .track_focus(&self.focus_handle)
+                    .when_some(notice, |d, notice| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .bg(theme::notice_bg())
+                                .text_size(px(theme::text::MD))
+                                .text_color(theme::warning())
+                                .child(notice)
+                                .child(button(
+                                    "notice-dismiss",
+                                    "Dismiss",
+                                    ButtonKind::Link,
+                                    true,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.notice = None;
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                    })
+                    .map(|d| match self.settings.clone() {
+                        // Decision 154: Settings is a page in place of the panels and terminals.
+                        Some(settings) => {
+                            d.child(div().flex().flex_1().min_h(px(0.)).child(settings))
+                        }
+                        None => d.child(main),
+                    })
+                    .child(self.render_status_bar()),
+            )
             .when_some(self.connect_form.clone(), |d, form| {
                 d.child(overlay("connect-overlay", form.into_any_element()))
             })

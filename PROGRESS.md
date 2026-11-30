@@ -27,6 +27,12 @@ Windows (P-002); per-user MSI installer built with wixl (`scripts/build-msi.sh`,
 keyboard and high-contrast pass, "What shellf protects" note (P-003). Owner tests:
 `docs/testing/M6-manual-tests.md`. Open: P-180, P-181; the MSI is unsigned (code-signing question).
 
+**Owner feedback round, 30 Nov** (decisions 190–191): the title bar moves the window again
+(focus tracking no longer covers it); text in dialogs and panels wraps or ends in "…" instead
+of running past the box (flex columns can shrink, button rows wrap); "Check now" checks machines
+whose status checks are off, once; machines placed only by country are spread over its main
+landmass, and map pins show the machine name; Settings gear at the bottom of the activity bar.
+
 Acceptance (Roadmap "Done when"): [ ] a MobaXterm user imports their sessions and does a full
 day's SSH work without missing a feature (owner); [ ] the security review has no high findings
 (the spec asks for a fresh-agent review; not run yet, the owner asked for no reviewer agents to

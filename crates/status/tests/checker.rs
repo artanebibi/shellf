@@ -92,6 +92,42 @@ async fn open_and_closed_ports() {
     assert!(checker.take_changes().is_empty());
 }
 
+/// "Check now" on a machine with checks off still checks it once (owner feedback).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_once_without_checks_on() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let open = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let checker = StatusChecker::start(
+        &tokio::runtime::Handle::current(),
+        no_ping(),
+        Arc::new(NoJumps),
+        || {},
+    );
+    let up = target("127.0.0.1", open, StatusMethod::Port);
+    let down = target("127.0.0.1", closed_port(), StatusMethod::Port);
+    checker.check_once(up.clone());
+    checker.check_once(down.clone());
+    assert!(matches!(
+        settled(&checker, up.id).await,
+        State::Online { .. }
+    ));
+    assert!(matches!(
+        settled(&checker, down.id).await,
+        State::Offline { .. }
+    ));
+    // Not scheduled: no further checks change the state.
+    checker.take_changes();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(checker.take_changes().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ping_only_when_port_closed() {
     let pinger: Pinger = Arc::new(|_: IpAddr, _| Some(Duration::from_millis(3)));
