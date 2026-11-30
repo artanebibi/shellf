@@ -411,6 +411,21 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.))
+            .child(subheading("What shellf protects"))
+            .child(paragraph(
+                "Your vault is encrypted with your master password. That protects your \
+                 machines, passwords and keys if the laptop is lost or stolen or the disk is \
+                 copied, from other Windows accounts on this PC, and in folders that are \
+                 backed up or synced (OneDrive, roaming profiles).",
+            ))
+            .child(paragraph(
+                "It cannot protect against malware running as you while shellf is \
+                 unlocked: such a program can read the screen, your keys and memory. Keys \
+                 are kept in locked memory, but that does not cover the hibernation file or \
+                 crash dumps (shellf locks before the PC sleeps). Turn on BitLocker for full \
+                 disk protection.",
+            ))
+            .child(divider())
             .child(subheading("Lock automatically"))
             .child(paragraph("Lock after"))
             .child(chips)
@@ -634,7 +649,10 @@ impl SettingsView {
                 label,
                 same(&appearance.app_theme, value),
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.change_settings(cx, |s| s.appearance.app_theme = value.to_string());
+                    this.change_settings(cx, |s| {
+                        s.appearance.app_theme = value.to_string();
+                        s.app_theme_chosen = true;
+                    });
                 }),
             )
         };
@@ -674,7 +692,10 @@ impl SettingsView {
                 same(&appearance.app_theme, name),
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let pick = pick.clone();
-                    this.change_settings(cx, |s| s.appearance.app_theme = pick);
+                    this.change_settings(cx, |s| {
+                        s.appearance.app_theme = pick;
+                        s.app_theme_chosen = true;
+                    });
                 }),
             ));
         }
@@ -1566,6 +1587,7 @@ impl SettingsView {
                                         WARM_WINDOW_THEME
                                     }
                                     .to_string();
+                                    s.app_theme_chosen = true;
                                 });
                             }),
                         )
