@@ -195,9 +195,6 @@ Every `TODO` in the code names an entry here, for example `// TODO(P-001): ...`.
 
 | ID | What | Where | Planned for |
 | --- | --- | --- | --- |
-| P-001 | "Export unencrypted": toml's serializer keeps unwiped copies of the plaintext in freed memory; serialize into a zeroizing buffer when the export UI is built | `crates/vault/src/vault.rs` (`export_plaintext`) | M6 |
-| P-002 | Durable rename on Windows (`MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, through `shellf-win`), so a save survives a power cut right after the rename | `crates/vault/src/store.rs` | M6 |
-| P-003 | Help text: page-locked memory does not cover hibernation files or crash dumps (the app locks before sleep); recommend BitLocker | help / docs | M6 |
 | P-080 | Highlight sets: import and export as files to share between PCs (spec F12) | `crates/app/src/ui/highlight_editor.rs` | M3 or M6 (decision 112) |
 | P-081 | Highlight rules: drag to reorder (Move up / Move down buttons today) | `crates/app/src/ui/highlight_editor.rs` | later (decision 112) |
 | P-006 | russh keeps its own unwiped copies of passwords, keyboard-interactive answers and typed input; revisit if russh adds zeroizing buffers | `crates/ssh/src/auth.rs` | later |

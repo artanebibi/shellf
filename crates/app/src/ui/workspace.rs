@@ -28,8 +28,8 @@ use super::theme_picker::{ThemePicker, ThemePickerClosed, has_theme_files};
 use super::widgets::{ButtonKind, button, error_text, tooltip, truncated};
 use crate::actions::{
     CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusQuickConnect,
-    NewSession, NextTab, OpenThemePicker, PrevTab, SplitDown, SplitRight, ToggleFilePanel,
-    ToggleMap, ToggleMultiExec, ToggleSidebar,
+    NewSession, NextTab, OpenMacros, OpenThemePicker, PrevTab, SplitDown, SplitRight,
+    ToggleFilePanel, ToggleMap, ToggleMultiExec, ToggleRecording, ToggleSidebar,
 };
 use crate::logic::format::auto_lock_status;
 use crate::logic::multiexec::label as multiexec_label;
@@ -108,6 +108,9 @@ pub struct WorkspaceView {
     /// The tunnel manager dialog (spec F7), while open.
     tunnels: Option<Entity<super::tunnels::TunnelManager>>,
     _tunnels_subscription: Option<Subscription>,
+    /// The macro editor (spec F8), while open.
+    macros: Option<Entity<super::macro_editor::MacroEditor>>,
+    _macros_subscription: Option<Subscription>,
     /// After a quick connect: offer "Save as session…" (host, port, user; machine data,
     /// gone with the view on lock).
     save_offer: Option<(String, u16, String)>,
@@ -269,6 +272,8 @@ impl WorkspaceView {
             home,
             tunnels: None,
             _tunnels_subscription: None,
+            macros: None,
+            _macros_subscription: None,
             save_offer: None,
             prompt: None,
             _subscriptions: subscriptions,
@@ -367,6 +372,7 @@ impl WorkspaceView {
             || self.prompt.is_some()
             || self.theme_picker.is_some()
             || self.tunnels.is_some()
+            || self.macros.is_some()
             || self.import.is_some();
         if !overlay {
             self.initial_focus(window, cx);
@@ -445,6 +451,10 @@ impl WorkspaceView {
             tunnels.update(cx, |t, cx| t.wipe(cx));
         }
         self._tunnels_subscription = None;
+        if let Some(macros) = self.macros.take() {
+            macros.update(cx, |m, cx| m.wipe(cx));
+        }
+        self._macros_subscription = None;
         self.save_offer = None;
         self._overlay_subscription = None;
         if self.theme_picker.take().is_some() {
@@ -477,6 +487,7 @@ impl WorkspaceView {
                     this.close_settings(window, cx);
                     this.open_import(window, cx);
                 }
+                SettingsEvent::Restore => cx.emit(RestoreRequested),
             },
         ));
         settings.read(cx).focus(window);
@@ -755,6 +766,7 @@ impl WorkspaceView {
             )
             .tooltip(tooltip("Local, remote and SOCKS tunnels"))
             .into_any_element(),
+            self.render_macro_item(cx),
             bar_item(
                 "tb-map",
                 "Map",
@@ -1633,6 +1645,8 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::theme_picker_action))
             .on_action(cx.listener(Self::toggle_map))
+            .on_action(cx.listener(Self::toggle_recording))
+            .on_action(cx.listener(Self::open_macros_action))
             .on_drop(cx.listener(Self::drop_files))
             .bg(theme::bg())
             .text_color(theme::text())
@@ -1672,6 +1686,9 @@ impl Render for WorkspaceView {
             })
             .when_some(self.tunnels.clone(), |d, tunnels| {
                 d.child(overlay("tunnels-overlay", tunnels.into_any_element()))
+            })
+            .when_some(self.macros.clone(), |d, macros| {
+                d.child(overlay("macros-overlay", macros.into_any_element()))
             })
             .when_some(self.import.as_ref().map(|(v, _)| v.clone()), |d, view| {
                 d.child(overlay("import-overlay", view.into_any_element()))
@@ -1774,6 +1791,160 @@ impl WorkspaceView {
         ));
         manager.read(cx).focus(window);
         self.tunnels = Some(manager);
+        cx.notify();
+    }
+}
+
+/// Settings asked to restore from a backup: the root view locks, then shows the restore
+/// screen (spec F9).
+pub struct RestoreRequested;
+
+impl EventEmitter<RestoreRequested> for WorkspaceView {}
+
+// ----- Macros (spec F8) -----
+
+impl WorkspaceView {
+    /// The title bar's macro item: "Macros", or a red "Recording… Stop" while recording, or
+    /// "Macro running… Stop" during a replay.
+    fn render_macro_item(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use super::title_bar::bar_item;
+        if self.services.recording_pane().is_some() {
+            return bar_item(
+                "tb-recording",
+                "\u{25cf} Recording\u{2026} Stop",
+                true,
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_recording(&ToggleRecording, window, cx)
+                }),
+            )
+            .bg(theme::error())
+            .text_color(theme::accent_text())
+            .hover(|s| s.bg(theme::error()).text_color(theme::accent_text()))
+            .tooltip(tooltip(
+                "Recording every key typed in this pane, passwords too. Click or press \
+                 Ctrl+Shift+R to stop and name the macro.",
+            ))
+            .into_any_element();
+        }
+        if self.services.macro_running() {
+            return bar_item(
+                "tb-macro-running",
+                "Macro running\u{2026} Stop",
+                true,
+                true,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.services.stop_macro(cx);
+                    cx.notify();
+                }),
+            )
+            .tooltip(tooltip("Stop the macro (Esc in the terminal)"))
+            .into_any_element();
+        }
+        bar_item(
+            "tb-macros",
+            "Macros",
+            self.macros.is_some(),
+            true,
+            cx.listener(|this, _: &ClickEvent, window, cx| this.open_macros(None, window, cx)),
+        )
+        .tooltip(tooltip(
+            "Macros: edit and run (Ctrl+Shift+O), record in this pane (Ctrl+Shift+R)",
+        ))
+        .into_any_element()
+    }
+
+    fn open_macros_action(&mut self, _: &OpenMacros, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_macros(None, window, cx);
+    }
+
+    fn open_macros(
+        &mut self,
+        select: Option<shellf_core::MacroId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.services.is_unlocked() {
+            return;
+        }
+        if let Some(editor) = &self.macros {
+            if let Some(id) = select {
+                editor.update(cx, |e, cx| e.select(id, window, cx));
+            }
+            return;
+        }
+        let services = self.services.clone();
+        let editor =
+            cx.new(|cx| super::macro_editor::MacroEditor::new(services, select, window, cx));
+        self._macros_subscription = Some(cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, _: &super::macro_editor::MacrosClosed, window, cx| {
+                if let Some(m) = this.macros.take() {
+                    m.update(cx, |m, cx| m.wipe(cx));
+                }
+                this._macros_subscription = None;
+                this.initial_focus(window, cx);
+                cx.notify();
+            },
+        ));
+        editor.read(cx).focus(window);
+        self.macros = Some(editor);
+        cx.notify();
+    }
+
+    /// Ctrl+Shift+R: starts recording in the focused pane, or stops, saves the recording
+    /// and opens it in the macro editor to be named.
+    fn toggle_recording(
+        &mut self,
+        _: &ToggleRecording,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.services.recording_pane().is_some() {
+            let name = format!(
+                "Recorded {}",
+                crate::logic::time::stamp_minutes(std::time::SystemTime::now())
+            );
+            let task = self.services.stop_recording(name, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let result = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    match result {
+                        Ok(Some(id)) => this.open_macros(Some(id), window, cx),
+                        Ok(None) => {
+                            this.notice = Some("Nothing was typed, so no macro was saved.".into())
+                        }
+                        Err(e) => {
+                            this.notice = Some(format!("The macro was not saved: {e}").into())
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        let Some(pane) = self.services.sessions.borrow().active_id() else {
+            self.notice =
+                Some("Open a session first: a macro records what you type in a terminal.".into());
+            cx.notify();
+            return;
+        };
+        if self.services.start_recording(pane, cx) {
+            let seen = self.services.settings.borrow().macro_record_notice_seen;
+            if !seen {
+                self.notice = Some(
+                    "Recording a macro: everything you type in this pane is recorded, \
+                     passwords included, and kept encrypted in the vault. Press Ctrl+Shift+R \
+                     again to stop."
+                        .into(),
+                );
+                self.services.settings.borrow_mut().macro_record_notice_seen = true;
+                self.services.save_settings(cx).detach();
+            }
+            self.initial_focus(window, cx);
+        }
         cx.notify();
     }
 }

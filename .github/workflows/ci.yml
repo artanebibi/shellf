@@ -76,6 +76,41 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # The installer (decision 182): wixl from msitools builds the MSI from the Windows job's
+  # shellf.exe. wixl is a build tool only; nothing of it ships.
+  msi:
+    name: MSI installer
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install wixl
+        run: sudo apt-get update && sudo apt-get install -y wixl msitools
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: shellf-windows-x64
+          path: dist
+
+      - name: Build the MSI
+        run: scripts/build-msi.sh dist/shellf.exe dist/shellf-x64.msi
+
+      - name: Check the MSI
+        run: |
+          msiinfo suminfo dist/shellf-x64.msi
+          msiinfo export dist/shellf-x64.msi File
+          size=$(stat -c %s dist/shellf-x64.msi)
+          echo "MSI size: $size bytes"
+          test "$size" -lt 41943040
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shellf-windows-x64-msi
+          path: dist/shellf-x64.msi
+          retention-days: 14
+          if-no-files-found: error
+
   ssh-integration:
     name: SSH integration tests (real OpenSSH server)
     runs-on: ubuntu-latest

@@ -4,6 +4,7 @@
 //! writing the plain `settings.toml`, which by design holds no machine data.
 
 pub mod highlight;
+pub mod macros;
 pub mod model;
 pub mod paths;
 pub mod quick_connect;
@@ -16,9 +17,9 @@ pub use highlight::{
 pub use model::{
     Auth, CommandHistory, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar,
     FileOptions, FilePanel, Folder, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, KnownHost,
-    Location, Look, ModelError, NetworkOptions, OnLogin, ProxySettings, ProxyType, RecentOpen,
-    RgbColor, SCHEMA_VERSION, Session, SessionId, StatusMethod, StatusOptions, StoredKey, Tunnel,
-    TunnelId, TunnelKind, VaultData, default_listen_host,
+    Location, Look, Macro, MacroId, ModelError, NetworkOptions, OnLogin, ProxySettings, ProxyType,
+    RecentOpen, RgbColor, SCHEMA_VERSION, Session, SessionId, StatusMethod, StatusOptions,
+    StoredKey, Tunnel, TunnelId, TunnelKind, VaultData, default_listen_host,
 };
 pub use secret::{Secret, SecretString};
 

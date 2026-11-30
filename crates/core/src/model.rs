@@ -79,6 +79,10 @@ id_type!(
     /// Stable id of a private key stored in the vault.
     KeyId
 );
+id_type!(
+    /// Stable id of a saved macro (spec F8).
+    MacroId
+);
 
 /// Everything about the user's machines. The whole structure is encrypted on disk.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, Zeroize)]
@@ -97,6 +101,29 @@ pub struct VaultData {
     pub recent: Vec<RecentOpen>,
     /// Commands typed in shellf, per saved session, for autocomplete (decision 161).
     pub command_history: Vec<CommandHistory>,
+    /// Saved macros (spec F8). Machine data: they can hold typed passwords.
+    pub macros: Vec<Macro>,
+}
+
+/// A saved macro (spec F8): keys and text written in the macro language of
+/// [`crate::macros`]. Never logged: the text may hold a typed password.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct Macro {
+    #[zeroize(skip)]
+    pub id: MacroId,
+    pub name: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+impl fmt::Debug for Macro {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Macro")
+            .field("id", &self.id)
+            .field("name", &"[masked]")
+            .field("text", &"[masked]")
+            .finish()
+    }
 }
 
 /// The commands typed in one saved session (machine data: only ever in the vault).
@@ -174,6 +201,7 @@ impl fmt::Debug for VaultData {
             .field("tunnels", &self.tunnels.len())
             .field("recent", &self.recent.len())
             .field("command_history", &self.command_history.len())
+            .field("macros", &self.macros.len())
             .finish()
     }
 }
@@ -398,6 +426,9 @@ pub struct OnLogin {
     /// Remote environment variables, sent before the shell or command starts (servers
     /// ignore names their `AcceptEnv` does not allow).
     pub env: Vec<EnvVar>,
+    /// Macro to run once the shell is ready (spec F8). A deleted macro is ignored.
+    #[zeroize(skip)]
+    pub start_macro: Option<MacroId>,
 }
 
 impl fmt::Debug for OnLogin {
@@ -406,6 +437,7 @@ impl fmt::Debug for OnLogin {
             .field("command", &self.command.as_ref().map(|_| "[masked]"))
             .field("stay_open", &self.stay_open)
             .field("env", &self.env.len())
+            .field("start_macro", &self.start_macro.is_some())
             .finish()
     }
 }
@@ -1090,6 +1122,19 @@ mod tests {
                 ..
             }
         ));
+        assert!(data.macros.is_empty());
+        assert_eq!(session.on_login.start_macro, None);
+    }
+
+    #[test]
+    fn macro_debug_hides_name_and_text() {
+        let m = Macro {
+            id: MacroId::new(),
+            name: "deploy".into(),
+            text: "hunter2{enter}".into(),
+        };
+        let shown = format!("{m:?}");
+        assert!(!shown.contains("deploy") && !shown.contains("hunter2"));
     }
 
     fn sample() -> VaultData {
@@ -1174,6 +1219,11 @@ mod tests {
                 at: 1_795_780_000,
             }],
             command_history: Vec::new(),
+            macros: vec![Macro {
+                id: MacroId::new(),
+                name: "login".into(),
+                text: "sudo -i{enter}".into(),
+            }],
         }
     }
 

@@ -20,6 +20,8 @@ pub struct TextBuffer {
     marked: Option<Range<usize>>,
     masked: bool,
     max_chars: usize,
+    /// Keeps line breaks (`\n`); never masked.
+    multiline: bool,
 }
 
 impl std::fmt::Debug for TextBuffer {
@@ -40,7 +42,34 @@ impl TextBuffer {
             marked: None,
             masked,
             max_chars,
+            multiline: false,
         }
+    }
+
+    /// An empty multi-line buffer: line breaks are kept as `\n` (Windows `\r\n` too).
+    pub fn new_multiline(max_chars: usize) -> Self {
+        Self {
+            multiline: true,
+            ..Self::new(false, max_chars)
+        }
+    }
+
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
+    }
+
+    /// The start of the line holding `offset` (bytes).
+    pub fn line_start(&self, offset: usize) -> usize {
+        let offset = self.clamp(offset);
+        self.text[..offset].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    /// The end of the line holding `offset` (bytes), before its line break.
+    pub fn line_end(&self, offset: usize) -> usize {
+        let offset = self.clamp(offset);
+        self.text[offset..]
+            .find('\n')
+            .map_or(self.text.len(), |i| offset + i)
     }
 
     /// The content. Keep the borrow short and never log it.
@@ -191,6 +220,8 @@ impl TextBuffer {
                 break;
             }
             match c {
+                '\n' if self.multiline => next.push('\n'),
+                '\r' if self.multiline => continue,
                 '\n' | '\r' | '\t' => next.push(' '),
                 c if c.is_control() => continue,
                 c => next.push(c),
@@ -288,6 +319,19 @@ impl TextBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_keeps_line_breaks_and_finds_lines() {
+        let mut b = TextBuffer::new_multiline(100);
+        b.replace(0..0, "ab\r\ncd\nef\tg");
+        assert_eq!(b.text(), "ab\ncd\nef g");
+        assert_eq!((b.line_start(4), b.line_end(4)), (3, 5));
+        assert_eq!((b.line_start(0), b.line_end(0)), (0, 2));
+        assert_eq!((b.line_start(9), b.line_end(7)), (6, 10));
+        let mut one = TextBuffer::new(false, 100);
+        one.replace(0..0, "a\nb");
+        assert_eq!(one.text(), "a b");
+    }
 
     fn buffer(text: &str, masked: bool) -> TextBuffer {
         let mut b = TextBuffer::new(masked, 100);

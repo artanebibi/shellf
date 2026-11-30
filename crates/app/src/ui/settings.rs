@@ -32,6 +32,9 @@ use crate::logic::slot::Generation;
 use crate::logic::term_geometry::zoom;
 use crate::services::{PasswordChange, Services};
 
+#[path = "settings_backup.rs"]
+mod backup;
+
 /// What the panel tells the workspace.
 pub enum SettingsEvent {
     /// Close the panel.
@@ -42,6 +45,8 @@ pub enum SettingsEvent {
     OpenThemePicker,
     /// Close the panel and open "Import sessions" (spec F10).
     Import,
+    /// Lock and show "Restore from a backup" (spec F9).
+    Restore,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +59,7 @@ enum Section {
     KnownHosts,
     Password,
     Recovery,
+    Backup,
     Diagnostics,
     About,
 }
@@ -77,6 +83,7 @@ const NAV: [NavGroup; 3] = [
             (Section::KnownHosts, "Known hosts", Icon::Fingerprint),
             (Section::Password, "Master password", Icon::Lock),
             (Section::Recovery, "Recovery key", Icon::Key),
+            (Section::Backup, "Backup and restore", Icon::HardDrive),
         ],
     ),
     (
@@ -171,6 +178,13 @@ pub struct SettingsView {
     device_password: Entity<TextField>,
     device_busy: bool,
     device_outcome: Option<Outcome>,
+    // Backup and restore (spec F9) and "Export unencrypted"
+    backup_busy: bool,
+    backup_outcome: Option<Outcome>,
+    export_asking: bool,
+    export_password: Entity<TextField>,
+    export_busy: bool,
+    export_outcome: Option<Outcome>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,7 +201,17 @@ impl SettingsView {
         let new_password = cx.new(|cx| PasswordForm::new(cx, "Change password", 2));
         let recovery_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
         let device_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
+        let export_password = cx.new(|cx| TextField::new(cx, "Master password", true, 1));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &export_password,
+                window,
+                |this, _, event: &TextFieldEvent, window, cx| {
+                    if *event == TextFieldEvent::Submitted {
+                        this.export_unencrypted(window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &device_password,
                 window,
@@ -245,6 +269,12 @@ impl SettingsView {
             device_password,
             device_busy: false,
             device_outcome: None,
+            backup_busy: false,
+            backup_outcome: None,
+            export_asking: false,
+            export_password,
+            export_busy: false,
+            export_outcome: None,
             _subscriptions: subscriptions,
         };
         this.device_on = this.services.device_unlock_on();
@@ -279,6 +309,8 @@ impl SettingsView {
         self.recovery_password.update(cx, |f, cx| f.clear(cx));
         self.device_password.update(cx, |f, cx| f.clear(cx));
         self.device_asking = false;
+        self.export_password.update(cx, |f, cx| f.clear(cx));
+        self.export_asking = false;
         self.recovery_words.clear();
         // The list shows hosts (machine data); reload it when the section opens again.
         self.known_hosts = None;
@@ -306,6 +338,11 @@ impl SettingsView {
             Section::KnownHosts => {
                 self.known_hosts_outcome = None;
                 self.load_known_hosts(cx);
+                window.focus(&self.focus_handle);
+            }
+            Section::Backup => {
+                self.backup_outcome = None;
+                self.export_outcome = None;
                 window.focus(&self.focus_handle);
             }
             Section::Security
@@ -374,6 +411,21 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.))
+            .child(subheading("What shellf protects"))
+            .child(paragraph(
+                "Your vault is encrypted with your master password. That protects your \
+                 machines, passwords and keys if the laptop is lost or stolen or the disk is \
+                 copied, from other Windows accounts on this PC, and in folders that are \
+                 backed up or synced (OneDrive, roaming profiles).",
+            ))
+            .child(paragraph(
+                "It cannot protect against malware running as you while shellf is \
+                 unlocked: such a program can read the screen, your keys and memory. Keys \
+                 are kept in locked memory, but that does not cover the hibernation file or \
+                 crash dumps (shellf locks before the PC sleeps). Turn on BitLocker for full \
+                 disk protection.",
+            ))
+            .child(divider())
             .child(subheading("Lock automatically"))
             .child(paragraph("Lock after"))
             .child(chips)
@@ -597,7 +649,10 @@ impl SettingsView {
                 label,
                 same(&appearance.app_theme, value),
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.change_settings(cx, |s| s.appearance.app_theme = value.to_string());
+                    this.change_settings(cx, |s| {
+                        s.appearance.app_theme = value.to_string();
+                        s.app_theme_chosen = true;
+                    });
                 }),
             )
         };
@@ -637,7 +692,10 @@ impl SettingsView {
                 same(&appearance.app_theme, name),
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let pick = pick.clone();
-                    this.change_settings(cx, |s| s.appearance.app_theme = pick);
+                    this.change_settings(cx, |s| {
+                        s.appearance.app_theme = pick;
+                        s.app_theme_chosen = true;
+                    });
                 }),
             ));
         }
@@ -1529,6 +1587,7 @@ impl SettingsView {
                                         WARM_WINDOW_THEME
                                     }
                                     .to_string();
+                                    s.app_theme_chosen = true;
                                 });
                             }),
                         )
@@ -1572,6 +1631,7 @@ impl Render for SettingsView {
             Section::KnownHosts => self.render_known_hosts(cx),
             Section::Password => self.render_password(),
             Section::Recovery => self.render_recovery(cx),
+            Section::Backup => self.render_backup(cx),
             Section::Diagnostics => self.render_diagnostics(cx),
             Section::About => self.render_about(),
         };

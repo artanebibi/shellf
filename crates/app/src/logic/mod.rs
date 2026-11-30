@@ -16,6 +16,7 @@ pub mod import_plan;
 pub mod keymap;
 pub mod known_hosts;
 pub mod logfile;
+pub mod macro_keys;
 pub mod map;
 pub mod monitor;
 pub mod multiexec;

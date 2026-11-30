@@ -59,6 +59,8 @@ pub enum UnlockEvent {
     },
     /// The vault files cannot be read or opened.
     Problem(VaultProblem),
+    /// "Restore from a backup…" (spec F9).
+    Restore,
 }
 
 enum Attempt {
@@ -517,18 +519,35 @@ impl Render for UnlockView {
                 )
             })
             .child(
-                div().flex().justify_center().child(
-                    button(
-                        "unlock-switch-mode",
-                        link_label,
-                        ButtonKind::Link,
-                        !self.busy,
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.set_mode(other_mode, window, cx)
-                        }),
+                div()
+                    .flex()
+                    .justify_center()
+                    .gap(px(theme::space::LG))
+                    .child(
+                        button(
+                            "unlock-switch-mode",
+                            link_label,
+                            ButtonKind::Link,
+                            !self.busy,
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.set_mode(other_mode, window, cx)
+                            }),
+                        )
+                        .text_size(px(theme::text::MD)),
                     )
-                    .text_size(px(theme::text::MD)),
-                ),
+                    .child(
+                        button(
+                            "unlock-restore",
+                            "Restore from a backup\u{2026}",
+                            ButtonKind::Link,
+                            !self.busy,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.wipe(cx);
+                                cx.emit(UnlockEvent::Restore);
+                            }),
+                        )
+                        .text_size(px(theme::text::MD)),
+                    ),
             );
 
         super::centered_card(body, px(380.))

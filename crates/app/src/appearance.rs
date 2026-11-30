@@ -25,6 +25,9 @@ pub struct ImportReport {
     pub problems: Vec<String>,
 }
 
+/// The built-in theme used for the window in Windows high-contrast mode.
+const HIGH_CONTRAST_THEME: &str = "High Contrast";
+
 impl Services {
     fn theme_store(&self) -> ThemeStore {
         ThemeStore::new(self.data_dir.themes_dir())
@@ -42,8 +45,18 @@ impl Services {
 
     /// The window colours (decision 150): a built-in window theme, the colours derived
     /// from a chosen terminal theme, or from the terminal theme in Settings.
+    ///
+    /// With Windows high-contrast mode on, the built-in High Contrast theme is used until
+    /// the user picks a window theme in Settings (decision 183).
     pub fn window_colors(&self) -> UiColors {
         let settings = self.settings.borrow();
+        if !settings.app_theme_chosen && shellf_win::accessibility::high_contrast_on() {
+            return UiColors::from_theme(
+                self.themes
+                    .borrow()
+                    .get_or_default(Some(HIGH_CONTRAST_THEME)),
+            );
+        }
         let appearance = &settings.appearance;
         if let Some(colors) = UiColors::builtin_window(&appearance.app_theme) {
             return colors;

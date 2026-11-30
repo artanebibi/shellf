@@ -94,10 +94,23 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Renames `from` over `to`. On Windows the rename itself is flushed to disk before it
+/// returns (`MoveFileExW` with write-through), so a save survives a power cut right after it.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        shellf_win::fs::rename_durable(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
 /// Writes `bytes` to `path` through a temp file next to it and a rename.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
-    let result = write_synced(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    let result = write_synced(&tmp, bytes).and_then(|()| rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -234,10 +247,10 @@ impl VaultStore {
                 if let Some(previous) = previous {
                     write_atomic(&self.backup, &previous)?;
                 }
-                fs::rename(tmp, &self.primary)
+                rename(tmp, &self.primary)
             }
             BackupPolicy::ReplaceWithNew => {
-                fs::rename(tmp, &self.primary)?;
+                rename(tmp, &self.primary)?;
                 if write_atomic(&self.backup, bytes).is_err() {
                     // Best effort: a stale backup could still open with an old password.
                     let _ = fs::remove_file(&self.backup);
@@ -265,6 +278,48 @@ impl VaultStore {
     pub fn export_backup(sealed: &SealedVault, path: &Path) -> Result<(), VaultError> {
         crate::format::check_file_len(sealed.as_bytes().len())?;
         write_atomic(path, sealed.as_bytes()).map_err(VaultError::Io)
+    }
+
+    /// Restore (spec F9 Backup): keeps the vault now on this PC, exactly as it is on disk
+    /// (still encrypted), as `vault-before-restore-<stamp>.bin` in the data folder, then
+    /// saves `restored` as `vault.bin` and `vault.bin.bak` (`ReplaceWithNew`, so no copy of
+    /// the old vault stays under those names). Returns the kept file's name, if there was a
+    /// vault to keep. Nothing is replaced if keeping the old vault fails. Use through
+    /// [`crate::VaultWriter::restore`] so it is ordered with every other save.
+    pub fn restore(
+        &self,
+        restored: &SealedVault,
+        stamp: &str,
+    ) -> Result<Option<String>, VaultError> {
+        crate::format::check_file_len(restored.as_bytes().len())?;
+        fs::create_dir_all(&self.dir)?;
+        let current = match fs::read(&self.primary) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => match fs::read(&self.backup) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(err) => return Err(VaultError::Io(err)),
+            },
+            Err(err) => return Err(VaultError::Io(err)),
+        };
+        let kept = match current {
+            Some(bytes) => {
+                let name = format!("vault-before-restore-{stamp}.bin");
+                let path = self.dir.join(&name);
+                if path.exists() {
+                    return Err(VaultError::Io(io::Error::from(
+                        io::ErrorKind::AlreadyExists,
+                    )));
+                }
+                write_atomic(&path, &bytes)?;
+                Some(name)
+            }
+            None => None,
+        };
+        // The old vault's bytes must not be written back as `vault.bin.bak` later.
+        *lock(&self.last_good) = None;
+        self.save(restored, BackupPolicy::ReplaceWithNew)?;
+        Ok(kept)
     }
 }
 

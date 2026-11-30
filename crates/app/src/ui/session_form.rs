@@ -162,6 +162,8 @@ struct Seed {
     /// Saved sessions that can be jump hosts (all but this one), by name.
     jump_choices: Vec<(SessionId, String)>,
     has_proxy_password: bool,
+    /// Saved macros by name (spec F8: macro to run at start).
+    macros: Vec<(shellf_core::MacroId, String)>,
 }
 
 fn read_seed(data: &VaultData, editing: Option<SessionId>) -> Seed {
@@ -173,7 +175,11 @@ fn read_seed(data: &VaultData, editing: Option<SessionId>) -> Seed {
         .map(|s| (s.id, s.name.clone()))
         .collect();
     jump_choices.sort_by_key(|(_, name)| name.to_lowercase());
+    let mut macros: Vec<(shellf_core::MacroId, String)> =
+        data.macros.iter().map(|m| (m.id, m.name.clone())).collect();
+    macros.sort_by_key(|(_, name)| name.to_lowercase());
     let mut seed = Seed {
+        macros,
         session: None,
         has_password: false,
         has_passphrase: false,
@@ -382,6 +388,8 @@ pub struct SessionForm {
     has_proxy_password: bool,
     jumps: Vec<SessionId>,
     jump_choices: Vec<(SessionId, String)>,
+    macros: Vec<(shellf_core::MacroId, String)>,
+    start_macro: Option<shellf_core::MacroId>,
     jump_list_open: bool,
     file_panel: shellf_core::FilePanel,
     follow_cwd: bool,
@@ -556,6 +564,8 @@ impl SessionForm {
             has_proxy_password: false,
             jumps: Vec::new(),
             jump_choices: Vec::new(),
+            macros: Vec::new(),
+            start_macro: None,
             jump_list_open: false,
             file_panel: shellf_core::FilePanel::Sftp,
             follow_cwd: true,
@@ -619,6 +629,7 @@ impl SessionForm {
     fn fill(&mut self, seed: Seed, window: &mut Window, cx: &mut Context<Self>) {
         self.folders = seed.folders;
         self.jump_choices = seed.jump_choices;
+        self.macros = seed.macros;
         self.has_proxy_password = seed.has_proxy_password;
         self.loaded = true;
         let Some(s) = seed.session else {
@@ -706,6 +717,7 @@ impl SessionForm {
             set(&self.command, command, cx);
         }
         self.stay_open = s.on_login.stay_open;
+        self.start_macro = s.on_login.start_macro;
         set(&self.env, &env_text(&s.on_login.env), cx);
         self.theme_name = s.look.theme.clone();
         self.tab_color = s.look.tab_color;
@@ -753,6 +765,7 @@ impl SessionForm {
         }
         self.jumps.clear();
         self.jump_choices.clear();
+        self.macros.clear();
         self.country.update(cx, |c, cx| c.clear(cx));
         self.city.update(cx, |c, cx| c.clear(cx));
         self.new_key = None;
@@ -1006,6 +1019,7 @@ impl SessionForm {
                 command: (!command.is_empty()).then_some(command),
                 stay_open: self.stay_open,
                 env: Vec::new(),
+                start_macro: self.start_macro,
             },
             look: Look {
                 theme: self.theme_name.clone(),
@@ -1436,6 +1450,45 @@ impl SessionForm {
         d
     }
 
+    /// "Macro to run at start": None or one saved macro (spec F8).
+    fn macro_chips(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().flex_wrap().gap(px(6.)).child(chip(
+            "start-macro-none",
+            "None",
+            self.start_macro.is_none(),
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.start_macro = None;
+                cx.notify();
+            }),
+        ));
+        let mut known = self.start_macro.is_none();
+        for (i, (id, name)) in self.macros.iter().enumerate() {
+            let id = *id;
+            known |= self.start_macro == Some(id);
+            row = row.child(chip(
+                ("start-macro", i),
+                SharedString::from(name.clone()),
+                self.start_macro == Some(id),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.start_macro = Some(id);
+                    cx.notify();
+                }),
+            ));
+        }
+        if !known {
+            row = row.child(chip(
+                "start-macro-deleted",
+                "(deleted macro)",
+                true,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.start_macro = None;
+                    cx.notify();
+                }),
+            ));
+        }
+        row
+    }
+
     fn option_chips<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,
@@ -1711,6 +1764,12 @@ impl SessionForm {
                 Some("NAME=value, separated by ;. Servers ignore names they do not allow."),
                 self.env.clone(),
                 self.error_for(Field::Env),
+            ))
+            .child(Self::label("Macro to run at start"))
+            .child(self.macro_chips(cx))
+            .child(Self::help(
+                "Runs in this tab once the shell is ready, also after a reconnect. \
+                 Make macros with Macros in the title bar (Ctrl+Shift+O).",
             ))
             .child(Self::section("Files"))
             .child(Self::label("File panel"))

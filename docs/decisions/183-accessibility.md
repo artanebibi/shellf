@@ -1,0 +1,6 @@
+# 183: Basic accessibility pass (spec Risks)
+
+- **Context:** the spec asks for a basic accessibility pass in M6. GPUI 0.2.2 has no accessibility tree (no AccessKit or UI Automation provider in its source), so Windows screen readers (Narrator, NVDA) cannot read shellf's windows.
+- **Decision:** record that plainly (here and in the README) and do what works without it. Every control made with the design-system widgets is a Tab stop with a visible focus ring, and GPUI turns Enter and Space on a focused control into a click; Esc closes dialogs (`CloseOverlay`), arrows move in lists; icon-only buttons carry tooltips; the new macro editor, restore screen and backup section use the same widgets. With Windows high-contrast mode on (`SPI_GETHIGHCONTRAST`, `shellf_win::accessibility::high_contrast_on`), the window uses the built-in High Contrast theme until the user picks a window theme in Settings (`Settings::app_theme_chosen`); it is read when the window style is applied (start, settings changes), not on every Windows setting change.
+- **Also:** Settings → Security starts with "What shellf protects" (P-003 closed).
+- **Why:** a screen reader would need an accessibility bridge in GPUI itself; revisit when GPUI ships one (Zed tracks it upstream).
