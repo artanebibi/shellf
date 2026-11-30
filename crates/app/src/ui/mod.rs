@@ -9,6 +9,7 @@ pub mod highlight_editor;
 pub mod home;
 pub mod icon;
 pub mod import;
+pub mod macro_editor;
 pub mod map_view;
 pub mod monitor_bar;
 pub mod new_password;

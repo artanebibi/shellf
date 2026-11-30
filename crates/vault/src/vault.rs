@@ -539,6 +539,11 @@ pub(crate) mod tests {
                 at: 1_795_780_000,
             }],
             command_history: Vec::new(),
+            macros: vec![shellf_core::Macro {
+                id: shellf_core::MacroId::new(),
+                name: "login".into(),
+                text: "sudo -i{enter}{wait 500}".into(),
+            }],
         }
     }
 

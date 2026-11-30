@@ -34,6 +34,7 @@ use crate::actions::{
 };
 use crate::logic::command_line::KeyEffect;
 use crate::logic::keymap::{KeyDecision, KeyMods, TermKey, decide};
+use crate::logic::macro_keys::{Recorded, record_key};
 use crate::logic::paste::{PendingPaste, drop_if_gone};
 use crate::logic::tabs::TabState;
 use crate::logic::term_geometry::{
@@ -86,7 +87,7 @@ pub struct TerminalView {
     suggestions: Option<(Vec<shellf_complete::Suggestion>, usize)>,
 }
 
-fn to_key(key: TermKey) -> Key {
+pub(crate) fn to_key(key: TermKey) -> Key {
     match key {
         TermKey::Char(c) => Key::Char(c),
         TermKey::Enter => Key::Enter,
@@ -107,7 +108,7 @@ fn to_key(key: TermKey) -> Key {
     }
 }
 
-fn to_mods(m: KeyMods) -> Mods {
+pub(crate) fn to_mods(m: KeyMods) -> Mods {
     Mods {
         shift: m.shift,
         ctrl: m.ctrl,
@@ -229,7 +230,9 @@ impl TerminalView {
         if append.is_empty() {
             return;
         }
-        self.send_typed(id, |_| Some(append.as_bytes().to_vec()));
+        if self.send_typed(id, |_| Some(append.as_bytes().to_vec())) {
+            self.services.record_text(id, append);
+        }
         self.track(id, terminal, cx, |t| {
             t.accept(append);
             KeyEffect::None
@@ -477,6 +480,12 @@ impl TerminalView {
             return;
         };
         let plain = !(m.control || m.alt || m.shift || m.platform || m.function);
+        if plain && ks.key == "escape" && self.services.macro_running() {
+            // Esc stops a running macro (spec F8) and is not sent.
+            cx.stop_propagation();
+            self.services.stop_macro(cx);
+            return;
+        }
         if !state.can_reconnect() && self.autocomplete_key(ks, id, &terminal, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -510,7 +519,11 @@ impl TerminalView {
                 // Decide on this pane's own modes whether the key is for the shell at all.
                 if input::encode_key(key, mods, &terminal.modes(), backspace).is_some() {
                     cx.stop_propagation();
-                    self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace));
+                    if self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace))
+                        && let Some(recorded) = record_key(term_key, term_mods)
+                    {
+                        self.services.record_input(id, recorded);
+                    }
                     self.track(id, &terminal, cx, |t| t.key(term_key, term_mods));
                     cx.notify();
                 }
@@ -524,7 +537,13 @@ impl TerminalView {
             && !state.can_reconnect()
         {
             let backspace = self.backspace_mode();
-            self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace));
+            if self.send_typed(id, |t| input::encode_key(key, mods, &t.modes(), backspace))
+                && key == Key::Tab
+                && !mods.shift
+            {
+                self.services
+                    .record_input(id, Recorded::Key(shellf_core::macros::MacroKey::Tab));
+            }
             // Tab is the shell's own completion: the line can no longer be followed.
             self.suggestions = None;
             self.track(id, &terminal, cx, |t| {
@@ -602,7 +621,9 @@ impl TerminalView {
     /// Pastes into session `id` (and with MultiExec every pane that takes part), if it
     /// still exists and is connected.
     fn paste_into(&mut self, id: SessionId, text: &str, cx: &mut Context<Self>) {
-        self.send_typed(id, |t| Some(input::encode_paste(text, &t.modes())));
+        if self.send_typed(id, |t| Some(input::encode_paste(text, &t.modes()))) {
+            self.services.record_text(id, text);
+        }
         if let Some((_, terminal, _)) = self.active() {
             self.track(id, &terminal, cx, |t| {
                 t.text(text);
@@ -1115,7 +1136,9 @@ impl EntityInputHandler for TerminalView {
         if let Some((id, terminal, state)) = self.active()
             && !state.can_reconnect()
         {
-            self.send_typed(id, |_| Some(text.as_bytes().to_vec()));
+            if self.send_typed(id, |_| Some(text.as_bytes().to_vec())) {
+                self.services.record_text(id, text);
+            }
             self.track(id, &terminal, cx, |t| {
                 t.text(text);
                 KeyEffect::None

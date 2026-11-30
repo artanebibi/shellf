@@ -340,6 +340,12 @@ pub enum FollowUp {
         saved: shellf_core::SessionId,
         manual: Vec<shellf_core::TunnelId>,
     },
+    /// The shell of tab `id` is ready (logged in, first output arrived): run its saved
+    /// session's start macro (spec F8), also after a reconnect.
+    StartMacro {
+        id: SessionId,
+        start_macro: shellf_core::MacroId,
+    },
 }
 
 /// A question waiting for the user, shown as a modal over the terminal.
@@ -409,6 +415,8 @@ pub enum UiMsg {
     Monitor(SessionId, u64, crate::monitoring::MonitorMsg),
     /// The server's command names for autocomplete (decision 161).
     Commands(SessionId, Vec<String>),
+    /// The first output of a connection arrived (start macro, spec F8).
+    FirstOutput(SessionId),
 }
 
 /// The terminal's host: forwards everything to the UI channel or to the session.
@@ -458,6 +466,10 @@ struct Sink {
     /// "Follow terminal folder": scans the output for the shell's folder (on the session
     /// task, never the UI thread).
     cwd: Option<CwdScan>,
+    /// Tells the UI once about the connection's first output.
+    first_output: AtomicBool,
+    ui: UnboundedSender<UiMsg>,
+    id: SessionId,
 }
 
 struct CwdScan {
@@ -476,6 +488,9 @@ impl OutputSink for Sink {
         }
         self.terminal.feed(data);
         arm_sync_timer(&self.terminal, &self.runtime, &self.sync_timer);
+        if !data.is_empty() && !self.first_output.swap(true, Ordering::SeqCst) {
+            let _ = self.ui.unbounded_send(UiMsg::FirstOutput(self.id));
+        }
     }
 }
 
@@ -560,6 +575,10 @@ pub struct Session {
     pub pending_tunnels: Vec<shellf_core::TunnelId>,
     /// Just logged in: its tunnels are to be started.
     tunnels_due: bool,
+    /// Logged in with a start macro (spec F8): it runs once output arrived.
+    macro_due: bool,
+    /// This connection's first output arrived.
+    got_output: bool,
 }
 
 impl Session {
@@ -978,6 +997,47 @@ impl SessionManager {
         sent
     }
 
+    /// Macro replay (spec F8): sends `encode(pane)` to each of `ids` that still exists, is
+    /// not disconnected and has a connection. Returns how many received it. Nothing is
+    /// sent while locked.
+    pub fn send_to(
+        &self,
+        ids: &[SessionId],
+        mut encode: impl FnMut(&Session) -> Option<Vec<u8>>,
+    ) -> usize {
+        if self.locked {
+            return 0;
+        }
+        let mut sent = 0;
+        for session in self.sessions.iter().filter(|s| ids.contains(&s.id)) {
+            if session.state.can_reconnect() {
+                continue;
+            }
+            let Some(handle) = &session.handle else {
+                continue;
+            };
+            if let Some(bytes) = encode(session) {
+                session.terminal.scroll_to_bottom();
+                session.terminal.clear_selection();
+                handle.send(bytes);
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    /// The panes that take part in MultiExec (empty while it is off).
+    pub fn multiexec_panes(&self) -> Vec<SessionId> {
+        if !self.multiexec.is_on() {
+            return Vec::new();
+        }
+        self.sessions
+            .iter()
+            .map(|s| s.id)
+            .filter(|id| self.multiexec.includes(*id))
+            .collect()
+    }
+
     /// Follows input sent with [`Self::send_each`] in each receiving tab's typed-line
     /// tracker (autocomplete, decision 161). Returns the line `origin` ran, if any, and only
     /// when the input went to `origin` alone (MultiExec lines are not recorded).
@@ -1071,6 +1131,8 @@ impl SessionManager {
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
+            macro_due: false,
+            got_output: false,
             backoff: Default::default(),
             zoom: 0.0,
         });
@@ -1153,7 +1215,12 @@ impl SessionManager {
                 ui: ui.clone(),
                 id,
             }),
+            first_output: AtomicBool::new(false),
+            ui: ui.clone(),
+            id,
         });
+        session.macro_due = false;
+        session.got_output = false;
         // A new connection: a new file panel connection and new tunnels.
         session.files = crate::files::TabFiles::default();
         session.monitor = Default::default();
@@ -1211,6 +1278,8 @@ impl SessionManager {
             tunnels: Vec::new(),
             pending_tunnels: Vec::new(),
             tunnels_due: false,
+            macro_due: false,
+            got_output: false,
             backoff: Default::default(),
             zoom: 0.0,
         });
@@ -1329,6 +1398,8 @@ impl SessionManager {
         self.locked = true;
         for session in &mut self.sessions {
             session.cancel_prompts();
+            // A start macro never runs into a locked app (it would type unseen).
+            session.macro_due = false;
             // Remote monitoring figures are machine data: gone on lock (decision 141).
             session.monitor = Default::default();
             if disconnect && let Some(handle) = &session.handle {
@@ -1449,6 +1520,21 @@ impl SessionManager {
                     manual: std::mem::take(&mut session.pending_tunnels),
                 });
             }
+            if session.macro_due
+                && session.got_output
+                && session.state == TabState::Connected
+                && !self.locked
+            {
+                session.macro_due = false;
+                if let Some(start_macro) =
+                    session.target.as_ref().and_then(|t| t.on_login.start_macro)
+                {
+                    out.push(FollowUp::StartMacro {
+                        id: session.id,
+                        start_macro,
+                    });
+                }
+            }
         }
         out
     }
@@ -1472,6 +1558,12 @@ impl SessionManager {
             UiMsg::Commands(id, names) => {
                 if let Some(s) = self.get_mut(id) {
                     s.complete.set_commands(names);
+                }
+                None
+            }
+            UiMsg::FirstOutput(id) => {
+                if let Some(s) = self.get_mut(id) {
+                    s.got_output = true;
                 }
                 None
             }
@@ -1508,6 +1600,10 @@ impl SessionManager {
                             session.backoff.connected(std::time::Instant::now());
                             // The server accepted the password: now it may be saved.
                             session.tunnels_due = true;
+                            session.macro_due = session
+                                .target
+                                .as_ref()
+                                .is_some_and(|t| t.on_login.start_macro.is_some());
                             match (session.pending_login.take(), session.saved_id()) {
                                 (Some(password), Some(saved)) => {
                                     Some(FollowUp::SaveLogin { saved, password })

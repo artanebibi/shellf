@@ -123,6 +123,11 @@ fn data() -> VaultData {
             at: 1_795_780_000,
         }],
         command_history: Vec::new(),
+        macros: vec![shellf_core::Macro {
+            id: shellf_core::MacroId::new(),
+            name: "ocelot-macro".into(),
+            text: "su - armadillo-admin{enter}".into(),
+        }],
     };
     // Autocomplete history (decision 161) is machine data too.
     let first = data.sessions[0].id;
@@ -138,6 +143,8 @@ fn needles() -> Vec<String> {
         "orchid-gw.fjordnet.example",
         "fjordnet",
         "kestrel-db",
+        "ocelot-macro",
+        "armadillo-admin",
         "203.0.113.77",
         "lynx-backup",
         "2001:db8::4242",

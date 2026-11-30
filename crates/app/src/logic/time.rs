@@ -33,6 +33,46 @@ pub fn utc_parts(time: SystemTime) -> UtcParts {
     }
 }
 
+/// "2026-11-30 14:05" (UTC), for default names such as a recorded macro's.
+pub fn stamp_minutes(time: SystemTime) -> String {
+    let p = utc_parts(time);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        p.year, p.month, p.day, p.hour, p.minute
+    )
+}
+
+/// "2026-11-30" (UTC), for file names such as a backup's.
+#[allow(dead_code)] // Used by the vault backup (next part of M6).
+pub fn date_stamp(time: SystemTime) -> String {
+    let p = utc_parts(time);
+    format!("{:04}-{:02}-{:02}", p.year, p.month, p.day)
+}
+
+/// "20261130-140501" (UTC), for file names that must not repeat.
+#[allow(dead_code)] // Used by the vault backup (next part of M6).
+pub fn file_stamp(time: SystemTime) -> String {
+    let p = utc_parts(time);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        p.year, p.month, p.day, p.hour, p.minute, p.second
+    )
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    #[test]
+    fn stamps() {
+        // 2026-11-30 14:05:01 UTC.
+        let t = UNIX_EPOCH + Duration::from_secs(1_796_047_501);
+        assert_eq!(stamp_minutes(t), "2026-11-30 14:05");
+        assert_eq!(date_stamp(t), "2026-11-30");
+        assert_eq!(file_stamp(t), "20261130-140501");
+    }
+}
+
 /// Days since 1970-01-01 to (year, month, day). Howard Hinnant's `civil_from_days`.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;

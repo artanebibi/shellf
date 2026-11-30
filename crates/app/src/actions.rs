@@ -44,6 +44,10 @@ actions!(
         /// Open the theme picker (Ctrl+Shift+T).
         OpenThemePicker,
         ToggleMap,
+        /// Start or stop recording a macro in the focused pane (Ctrl+Shift+R, spec F8).
+        ToggleRecording,
+        /// Open the macro editor (Ctrl+Shift+O, spec F8).
+        OpenMacros,
     ]
 );
 
@@ -110,6 +114,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-down", FocusPaneDown, Some("Workspace")),
         KeyBinding::new("ctrl-shift-t", OpenThemePicker, Some("Workspace")),
         KeyBinding::new("ctrl-shift-g", ToggleMap, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-r", ToggleRecording, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-o", OpenMacros, Some("Workspace")),
         KeyBinding::new("escape", CloseMap, Some("MapView")),
         KeyBinding::new("+", MapZoomIn, Some("MapCanvas")),
         KeyBinding::new("=", MapZoomIn, Some("MapCanvas")),

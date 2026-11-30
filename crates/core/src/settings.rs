@@ -41,6 +41,11 @@ pub struct Settings {
     /// Remote monitoring bar under each terminal (decision 141). The figures themselves are
     /// machine data and never stored.
     pub remote_monitoring: bool,
+    /// The note that a macro recording keeps everything typed (passwords too) was shown.
+    pub macro_record_notice_seen: bool,
+    /// The user picked a window theme in Settings: Windows high-contrast mode no longer
+    /// switches to the high-contrast window theme by itself.
+    pub app_theme_chosen: bool,
 }
 
 /// Keyword highlighting switches that hold no machine data: which sets are on or off for
@@ -165,6 +170,8 @@ impl Default for Settings {
             sidebar: SidebarSettings::default(),
             highlight: HighlightSettings::default(),
             remote_monitoring: true,
+            macro_record_notice_seen: false,
+            app_theme_chosen: false,
         }
     }
 }
@@ -368,6 +375,8 @@ mod tests {
                 },
             },
             remote_monitoring: false,
+            macro_record_notice_seen: true,
+            app_theme_chosen: true,
         };
         assert_eq!(
             Settings::from_toml(&settings.to_toml()).expect("parse"),

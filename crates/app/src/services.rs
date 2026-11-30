@@ -96,6 +96,8 @@ pub struct Services {
     pub transfers: shellf_sftp::TransferQueue,
     /// Status checks (spec F14) on the same runtime.
     pub status: Rc<crate::status::StatusService>,
+    /// Macro recording and replay (spec F8).
+    pub macros: crate::macros::MacroState,
 }
 
 impl Services {
@@ -148,6 +150,7 @@ impl Services {
             lock_request,
             transfers,
             status,
+            macros: Default::default(),
         });
         crate::status::StatusService::attach(&services, cx);
         services.clone().start_pump(ui_rx, cx);
@@ -191,6 +194,9 @@ impl Services {
                             FollowUp::RetryScheduled(id) => self.start_retry_timer(id, cx),
                             FollowUp::StartTunnels { id, saved, manual } => {
                                 self.start_tunnels(id, saved, manual, cx)
+                            }
+                            FollowUp::StartMacro { id, start_macro } => {
+                                self.run_saved_macro(start_macro, vec![id], cx)
                             }
                         }
                     }
@@ -243,6 +249,9 @@ impl Services {
         self.unlocked.set(None);
         // Wiped (zeroized) now: they may only wait in memory while unlocked.
         self.pending_logins.borrow_mut().clear();
+        // A recording may hold a typed password: wiped, never saved while locked.
+        self.cancel_recording();
+        self.stop_macro(cx);
         self.clear_highlight();
         self.status.pause(cx);
         let disconnect = self.settings.borrow().disconnect_on_lock;
