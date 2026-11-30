@@ -1,9 +1,9 @@
 """Draws shellf's application icon (original design, decision 155) into a multi-size .ico,
 plus a 128 px PNG the app shows in its title bar and home screen.
 
-The idea: a seashell ("shellf") whose spiral unwinds into a prompt chevron, in the warm
-palette of the "shellf Warm" window theme: a copper spiral on warm charcoal, the chevron
-and cursor in cream. Small sizes (16 to 24 px) get a simpler, bolder drawing.
+The idea: a seashell ("shellf") whose spiral unwinds into a prompt chevron: a blue spiral
+on deep navy, the chevron in near-white (owner, 30 Nov 2026: navy instead of the earlier
+copper and charcoal). Small sizes (16 to 24 px) get a simpler, bolder drawing.
 
 Run: python3 scripts/make-app-icon.py crates/app/resources/shellf.ico assets/brand/shellf-128.png
 """
@@ -13,12 +13,11 @@ import sys
 from PIL import Image, ImageDraw
 
 S = 1024
-CREAM = (246, 234, 216)
-AMBER = (240, 184, 102)
-COPPER_IN = (244, 178, 112)
-COPPER_OUT = (198, 108, 52)
-BG_TOP = (52, 44, 38)
-BG_BOTTOM = (26, 22, 19)
+CREAM = (236, 243, 252)
+COPPER_IN = (160, 205, 255)
+COPPER_OUT = (62, 128, 214)
+BG_TOP = (22, 38, 72)
+BG_BOTTOM = (8, 15, 33)
 
 
 def lerp(a, b, t):
@@ -26,7 +25,7 @@ def lerp(a, b, t):
 
 
 def tile(radius):
-    """The rounded square with a warm charcoal gradient and a soft copper rim."""
+    """The rounded square with a navy gradient and a soft blue rim."""
     grad = Image.new('RGBA', (S, S))
     gd = ImageDraw.Draw(grad)
     for y in range(S):
@@ -38,13 +37,13 @@ def tile(radius):
     icon.paste(grad, (0, 0), mask)
     rim = Image.new('RGBA', (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(rim).rounded_rectangle(
-        [pad, pad, S - pad, S - pad], radius=radius, outline=(214, 140, 84, 120), width=10)
+        [pad, pad, S - pad, S - pad], radius=radius, outline=(88, 140, 214, 120), width=10)
     return Image.alpha_composite(icon, rim)
 
 
 def spiral(d, centre, r0, k, turns, w0, w1, steps=1200):
     """A tapered logarithmic spiral turning clockwise on screen, thin and light at the
-    centre, broad and deep copper outside. Ends at angle 0 (the right side, heading down)."""
+    centre, broad and deep blue outside. Ends at angle 0 (the right side, heading down)."""
     cx, cy = centre
     total = turns * 2 * math.pi
     for i in range(steps + 1):
@@ -67,7 +66,7 @@ def stroke(d, points, width, colour):
 
 
 def tail(d, start, tip, foot, w, steps=200):
-    """The spiral's end unwinding into the chevron: copper fading to cream on the way to
+    """The spiral's end unwinding into the chevron: blue fading to near-white on the way to
     the tip, cream back down to the foot."""
     for i in range(steps + 1):
         t = i / steps
