@@ -1,0 +1,7 @@
+# 193: The SSH browser follows connections and the pointer; "Ping all" per country
+
+- **Context:** the owner asked that connecting to a session, or hovering over it, opens the SSH browser for that server; and for a "Ping all" on a country in the map.
+- **Decision:** when the browser's session changes to another connected one with the file panel on (a new connection, another focused tab, or the pointer moving over a connected pane of the main window), the left panel switches to the SSH browser. The pointer's pane wins until the focus moves (`Services::browser_session`). Right-click on a country on the map, or on its row in the list, offers "Ping all in <country>" (every machine shown there, checked once like "Check now") and "Zoom to <country>"; the country under the pointer comes from the map's own shapes (no network).
+- **Also:** the logo is navy and blue instead of copper and charcoal (`scripts/make-app-icon.py`); the sessions sidebar has a collapse/expand-all button; the sun/moon switch in Settings moves to the light or dark version of the theme in use (Solarized, Catppuccin, One Half, shellf Warm), and a theme without one falls back to the built-in window theme and comes back on the next press.
+- **Focus:** the tab you type in is bold with accent lines on top and bottom; in a split, the focused pane has an accent frame and title and the other panes are dimmed (a click-through scrim); its saved session is marked in the sessions list.
+- **Why:** the owner's requests.

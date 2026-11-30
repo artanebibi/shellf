@@ -95,7 +95,10 @@ pub const FOLLOW_TERMINAL_THEME: &str = "follow-terminal";
 pub const INTERFACE_SIZE_CHOICES: [u16; 5] = [85, 90, 100, 110, 125];
 /// Interface size used when the user has not chosen one.
 pub const DEFAULT_INTERFACE_SIZE: u16 = 90;
-const INTERFACE_SIZE_RANGE: (u16, u16) = (75, 150);
+/// The smallest and largest interface size (the Settings slider's ends).
+pub const INTERFACE_SIZE_RANGE: (u16, u16) = (75, 150);
+/// One step of the slider and of Ctrl+= / Ctrl+- (decision 192).
+pub const INTERFACE_SIZE_STEP: u16 = 5;
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
@@ -111,6 +114,22 @@ impl AppearanceSettings {
     /// True when the window colours follow the terminal theme.
     pub fn follows_terminal(&self) -> bool {
         self.app_theme == FOLLOW_TERMINAL_THEME || self.app_theme.trim().is_empty()
+    }
+
+    /// The interface size one step larger (`up`) or smaller, snapped to the step and kept
+    /// in range.
+    pub fn stepped_interface_size(&self, up: bool) -> u16 {
+        let (min, max) = INTERFACE_SIZE_RANGE;
+        let now = self.interface_size.clamp(min, max);
+        let snapped = now / INTERFACE_SIZE_STEP * INTERFACE_SIZE_STEP;
+        let next = if up {
+            snapped + INTERFACE_SIZE_STEP
+        } else if snapped < now {
+            snapped
+        } else {
+            snapped.saturating_sub(INTERFACE_SIZE_STEP)
+        };
+        next.clamp(min, max)
     }
 
     /// The interface size as a factor (0.75 to 1.5), whatever the file says.
@@ -310,6 +329,13 @@ mod tests {
         assert!((a.interface_scale() - 0.9).abs() < 1e-6);
         a.interface_size = 1;
         assert!((a.interface_scale() - 0.75).abs() < 1e-6);
+        assert_eq!(a.stepped_interface_size(false), 75);
+        assert_eq!(a.stepped_interface_size(true), 80);
+        a.interface_size = 92;
+        assert_eq!(a.stepped_interface_size(true), 95);
+        assert_eq!(a.stepped_interface_size(false), 90);
+        a.interface_size = 150;
+        assert_eq!(a.stepped_interface_size(true), 150);
         a.app_theme = FOLLOW_TERMINAL_THEME.into();
         assert!(a.follows_terminal());
         let mut s = SidebarSettings {

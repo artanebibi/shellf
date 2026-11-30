@@ -33,6 +33,14 @@ of running past the box (flex columns can shrink, button rows wrap); "Check now"
 whose status checks are off, once; machines placed only by country are spread over its main
 landmass, and map pins show the machine name; Settings gear at the bottom of the activity bar.
 
+**Owner feedback round 2, 30 Nov** (decisions 192–193): navy logo; collapse/expand all
+folders; the SSH browser opens for a new connection or the pane under the pointer; "Ping all"
+on a country (right-click on the map or the list); Appearance drop-downs and an interface size
+slider, Ctrl+= / Ctrl+- / Ctrl+0 for the interface size (terminal font: Ctrl+wheel); the
+light/dark switch keeps the theme family; the tab, pane and sidebar row you type in stand out;
+text fixes (Settings header, title bar items, Import
+card, Diagnostics).
+
 Acceptance (Roadmap "Done when"): [ ] a MobaXterm user imports their sessions and does a full
 day's SSH work without missing a feature (owner); [ ] the security review has no high findings
 (the spec asks for a fresh-agent review; not run yet, the owner asked for no reviewer agents to

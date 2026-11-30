@@ -15,6 +15,7 @@ pub mod icons;
 pub mod import_plan;
 pub mod keymap;
 pub mod known_hosts;
+pub mod light_dark;
 pub mod logfile;
 pub mod macro_keys;
 pub mod map;

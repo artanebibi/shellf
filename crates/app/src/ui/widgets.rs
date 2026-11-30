@@ -190,6 +190,130 @@ pub fn chip(
         .focus(|s| s.border_color(theme::border_focus()))
 }
 
+/// What clicking a choice does.
+type OptionHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// One choice in a [`dropdown`].
+pub struct DropdownOption {
+    pub label: SharedString,
+    pub selected: bool,
+    pub on_click: OptionHandler,
+}
+
+impl DropdownOption {
+    pub fn new(
+        label: impl Into<SharedString>,
+        selected: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            selected,
+            on_click: Box::new(on_click),
+        }
+    }
+}
+
+/// A drop-down list (owner feedback): a field showing the current choice and a chevron;
+/// while `open`, the choices float under it (drawn over everything, kept in the window).
+/// The caller keeps the open state: `on_toggle` on the field, `on_dismiss` on a click
+/// outside the list.
+pub fn dropdown(
+    id: &'static str,
+    current: impl Into<SharedString>,
+    open: bool,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    options: Vec<DropdownOption>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let field = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(space::MD))
+        .w_full()
+        .h(px(height::CONTROL))
+        .px(px(space::MD + 2.))
+        .rounded(px(radius::MD))
+        .border_1()
+        .border_color(if open {
+            theme::border_focus()
+        } else {
+            theme::border()
+        })
+        .bg(theme::field_bg())
+        .text_size(px(text::MD))
+        .text_color(theme::text())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::hover()))
+        .child(truncated(current).flex_1())
+        .child(icon(
+            if open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
+            px(height::ICON),
+            theme::text_muted(),
+        ))
+        .on_click(on_toggle)
+        .map(keyboard_focusable);
+    let list = open.then(|| {
+        let mut list = div()
+            .id((id, 1usize))
+            .w(px(320.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .mt(px(space::XXS))
+            .p(px(space::XS))
+            .rounded(px(radius::LG))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(text::MD))
+            .occlude()
+            .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx));
+        for (i, option) in options.into_iter().enumerate() {
+            let selected = option.selected;
+            list = list.child(
+                div()
+                    .id((id, i + 2))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(space::MD))
+                    .h(px(height::ROW))
+                    .px(px(space::MD))
+                    .rounded(px(radius::MD))
+                    .cursor_pointer()
+                    .text_color(theme::text())
+                    .when(selected, |r| r.bg(theme::accent_soft()))
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(14.))
+                            .text_color(theme::accent())
+                            .when(selected, |d| d.child("\u{2713}")),
+                    )
+                    .child(truncated(option.label).flex_1())
+                    .on_click(option.on_click),
+            );
+        }
+        gpui::deferred(gpui::anchored().snap_to_window().child(list)).with_priority(2)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_w(px(360.))
+        .child(field)
+        .children(list)
+}
+
 /// A checkbox with its label; the whole row is clickable. Long labels wrap.
 pub fn checkbox(
     id: impl Into<ElementId>,

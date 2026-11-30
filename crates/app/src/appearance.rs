@@ -134,6 +134,20 @@ impl Services {
 
     /// Applies the current settings and themes everywhere: window colours and every tab's
     /// colours, cursor and scrollback. Also undoes a preview.
+    /// Sets the interface size (percent), saves the settings and redraws (Settings slider,
+    /// Ctrl+= / Ctrl+- / Ctrl+0).
+    pub fn set_interface_size(&self, percent: u16, cx: &mut App) {
+        {
+            let mut settings = self.settings.borrow_mut();
+            if settings.appearance.interface_size == percent {
+                return;
+            }
+            settings.appearance.interface_size = percent;
+        }
+        self.save_settings(cx).detach();
+        self.apply_appearance(cx);
+    }
+
     pub fn apply_appearance(&self, cx: &mut App) {
         self.apply_window_style();
         for session in self.sessions.borrow().sessions() {

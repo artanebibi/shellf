@@ -2,11 +2,14 @@
 //! (auto-lock, disconnect on lock), Terminal, Appearance (themes), Highlighting, Known hosts, Master password, Recovery key,
 //! Diagnostics and About.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight, SharedString, Subscription,
-    Window, div, prelude::*, relative,
+    Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, FontWeight,
+    MouseButton, MouseDownEvent, Pixels, SharedString, Subscription, Window, canvas, div,
+    prelude::*, relative,
 };
 
 use super::theme::px;
@@ -23,8 +26,8 @@ use super::password_form::{PasswordForm, PasswordSubmitted};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{
-    ButtonKind, button, checkbox, chip, divider, error_text, heading, icon_button, paragraph,
-    section_label, subheading, switch_row, tooltip, truncated,
+    ButtonKind, DropdownOption, button, checkbox, chip, divider, dropdown, error_text, heading,
+    icon_button, paragraph, section_label, subheading, switch_row, tooltip, truncated,
 };
 use crate::actions::CloseSettings;
 use crate::logic::format::{date_from_unix_ms, format_bytes, wait_message};
@@ -185,7 +188,36 @@ pub struct SettingsView {
     export_password: Entity<TextField>,
     export_busy: bool,
     export_outcome: Option<Outcome>,
+    // Appearance: the open drop-down, the one a click outside just closed (so the same
+    // click on its field does not open it again), and the interface size slider.
+    dropdown: Option<&'static str>,
+    dropdown_closed: Option<(&'static str, Instant)>,
+    size_preview: Option<u16>,
+    size_track: Rc<Cell<Bounds<Pixels>>>,
+    /// The window theme before the light/dark switch fell back to a built-in one (a theme
+    /// with no light or dark version), and whether it was dark: switching back restores it.
+    light_dark_back: Option<(String, bool)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What dragging the interface size slider carries.
+#[derive(Clone, Copy)]
+struct SizeDrag;
+
+impl Render for SizeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The interface size at `x` (window pixels) on a slider track.
+fn size_at(track: Bounds<Pixels>, x: Pixels) -> u16 {
+    use shellf_core::settings::{INTERFACE_SIZE_RANGE, INTERFACE_SIZE_STEP};
+    let width = f32::from(track.size.width).max(1.0);
+    let fraction = (f32::from(x - track.origin.x) / width).clamp(0.0, 1.0);
+    let (min, max) = INTERFACE_SIZE_RANGE;
+    let steps = f32::from((max - min) / INTERFACE_SIZE_STEP);
+    min + (fraction * steps).round() as u16 * INTERFACE_SIZE_STEP
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -275,6 +307,11 @@ impl SettingsView {
             export_password,
             export_busy: false,
             export_outcome: None,
+            dropdown: None,
+            dropdown_closed: None,
+            size_preview: None,
+            size_track: Rc::new(Cell::new(Bounds::default())),
+            light_dark_back: None,
             _subscriptions: subscriptions,
         };
         this.device_on = this.services.device_unlock_on();
@@ -629,10 +666,165 @@ impl SettingsView {
 
     // ----- Appearance (spec F11) -----
 
+    fn toggle_dropdown(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let just_closed = self
+            .dropdown_closed
+            .take()
+            .is_some_and(|(closed, at)| closed == id && at.elapsed() < Duration::from_millis(300));
+        self.dropdown = if self.dropdown == Some(id) || just_closed {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    /// A drop-down of the Appearance section; `pick` changes the settings for a choice.
+    fn appearance_dropdown(
+        &self,
+        id: &'static str,
+        current: String,
+        choices: Vec<(String, String, bool)>,
+        pick: fn(&mut shellf_core::settings::Settings, String),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let options = choices
+            .into_iter()
+            .map(|(label, value, selected)| {
+                DropdownOption::new(
+                    label,
+                    selected,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.dropdown = None;
+                        let value = value.clone();
+                        this.change_settings(cx, |s| pick(s, value));
+                    }),
+                )
+            })
+            .collect();
+        let entity = cx.entity().downgrade();
+        dropdown(
+            id,
+            current,
+            self.dropdown == Some(id),
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_dropdown(id, cx)),
+            options,
+            move |_, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    if this.dropdown == Some(id) {
+                        this.dropdown = None;
+                        this.dropdown_closed = Some((id, Instant::now()));
+                        cx.notify();
+                    }
+                });
+            },
+        )
+    }
+
+    /// The interface size slider (owner feedback): drag or click on the track; the size
+    /// applies when the drag ends, so the page does not rescale under the pointer.
+    fn render_size_slider(&self, current: u16, cx: &mut Context<Self>) -> impl IntoElement {
+        use shellf_core::settings::INTERFACE_SIZE_RANGE;
+        let (min, max) = INTERFACE_SIZE_RANGE;
+        let shown = self.size_preview.unwrap_or(current).clamp(min, max);
+        let fraction = f32::from(shown - min) / f32::from(max - min);
+        let track_cell = self.size_track.clone();
+        let track = div()
+            .id("interface-size-track")
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(22.))
+            .cursor_pointer()
+            .child(
+                canvas(move |bounds, _, _| track_cell.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(9.))
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(theme::border()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .w(relative(fraction))
+                    .top(px(9.))
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(theme::accent()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(fraction))
+                    .top(px(3.))
+                    .ml(px(-8.))
+                    .size(px(16.))
+                    .rounded_full()
+                    .bg(theme::accent())
+                    .border_2()
+                    .border_color(theme::bg()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let size = size_at(this.size_track.get(), e.position.x);
+                    this.size_preview = None;
+                    this.services.set_interface_size(size, cx);
+                    cx.emit(SettingsEvent::Changed);
+                    cx.notify();
+                }),
+            )
+            .on_drag(SizeDrag, |drag, _, _, cx| cx.new(|_| *drag))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SizeDrag>, _, cx| {
+                let size = size_at(e.bounds, e.event.position.x);
+                if this.size_preview != Some(size) {
+                    this.size_preview = Some(size);
+                    cx.notify();
+                }
+            }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(theme::space::LG))
+            .w_full()
+            .max_w(px(480.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(theme::text::SM))
+                    .text_color(theme::text_muted())
+                    .child(format!("{min} %")),
+            )
+            .child(track)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(theme::text::SM))
+                    .text_color(theme::text_muted())
+                    .child(format!("{max} %")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(56.))
+                    .text_size(px(theme::text::MD))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{shown} %")),
+            )
+    }
+
     fn render_appearance(&self, cx: &mut Context<Self>) -> gpui::Div {
         use shellf_core::settings::{
-            FOLLOW_TERMINAL_THEME, INTERFACE_SIZE_CHOICES, WARM_LIGHT_WINDOW_THEME,
-            WARM_WINDOW_THEME,
+            FOLLOW_TERMINAL_THEME, WARM_LIGHT_WINDOW_THEME, WARM_WINDOW_THEME,
         };
         let appearance = self.services.settings.borrow().appearance.clone();
         let names: Vec<String> = self
@@ -643,74 +835,35 @@ impl SettingsView {
             .map(String::from)
             .collect();
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        let row = || div().flex().flex_wrap().gap(px(theme::space::SM));
-        let window_chip = |id: &'static str, label: &'static str, value: &'static str| {
-            chip(
-                id,
-                label,
+        let mut window_choices: Vec<(String, String, bool)> = [
+            (WARM_WINDOW_THEME, WARM_WINDOW_THEME),
+            (WARM_LIGHT_WINDOW_THEME, WARM_LIGHT_WINDOW_THEME),
+            ("Follow the terminal theme", FOLLOW_TERMINAL_THEME),
+        ]
+        .into_iter()
+        .map(|(label, value)| {
+            (
+                label.to_owned(),
+                value.to_owned(),
                 same(&appearance.app_theme, value),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.change_settings(cx, |s| {
-                        s.appearance.app_theme = value.to_string();
-                        s.app_theme_chosen = true;
-                    });
-                }),
             )
-        };
-        let window_row = row()
-            .child(window_chip(
-                "app-theme-warm",
-                WARM_WINDOW_THEME,
-                WARM_WINDOW_THEME,
-            ))
-            .child(window_chip(
-                "app-theme-warm-light",
-                WARM_LIGHT_WINDOW_THEME,
-                WARM_LIGHT_WINDOW_THEME,
-            ))
-            .child(window_chip(
-                "app-theme-follow",
-                "Follow the terminal theme",
-                FOLLOW_TERMINAL_THEME,
-            ));
-        let mut more_windows = row();
-        let mut terminal = row();
-        for (i, name) in names.iter().enumerate() {
-            let pick = name.clone();
-            terminal = terminal.child(chip(
-                ("terminal-theme", i),
-                name.clone(),
-                same(&appearance.terminal_theme, name),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let pick = pick.clone();
-                    this.change_settings(cx, |s| s.appearance.terminal_theme = pick);
-                }),
-            ));
-            let pick = name.clone();
-            more_windows = more_windows.child(chip(
-                ("app-theme", i),
-                name.clone(),
-                same(&appearance.app_theme, name),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let pick = pick.clone();
-                    this.change_settings(cx, |s| {
-                        s.appearance.app_theme = pick;
-                        s.app_theme_chosen = true;
-                    });
-                }),
-            ));
-        }
-        let mut sizes = row();
-        for percent in INTERFACE_SIZE_CHOICES {
-            sizes = sizes.child(chip(
-                ("interface-size", usize::from(percent)),
-                format!("{percent} %"),
-                appearance.interface_size == percent,
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.change_settings(cx, |s| s.appearance.interface_size = percent);
-                }),
-            ));
-        }
+        })
+        .collect();
+        window_choices.extend(names.iter().map(|n| {
+            (
+                format!("{n} (terminal theme colours)"),
+                n.clone(),
+                same(&appearance.app_theme, n),
+            )
+        }));
+        let window_current = window_choices
+            .iter()
+            .find(|c| c.2)
+            .map_or_else(|| appearance.app_theme.clone(), |c| c.0.clone());
+        let terminal_choices: Vec<(String, String, bool)> = names
+            .iter()
+            .map(|n| (n.clone(), n.clone(), same(&appearance.terminal_theme, n)))
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -719,20 +872,34 @@ impl SettingsView {
             .child(paragraph(
                 "The colours of the window around the terminals: bars, panels and dialogs.",
             ))
-            .child(window_row)
-            .child(section_label("Or the colours of a terminal theme"))
-            .child(more_windows)
+            .child(self.appearance_dropdown(
+                "app-theme",
+                window_current,
+                window_choices,
+                |s, value| {
+                    s.appearance.app_theme = value;
+                    s.app_theme_chosen = true;
+                },
+                cx,
+            ))
             .child(subheading("Interface size"))
             .child(paragraph(
-                "Makes buttons, tabs, panels and their text smaller or larger. The terminal \
-                 font size is set under Terminal.",
+                "Makes buttons, tabs, panels and their text smaller or larger. Ctrl+= and \
+                 Ctrl+- change it from anywhere, Ctrl+0 resets it. The terminal font size is \
+                 set under Terminal.",
             ))
-            .child(sizes)
+            .child(self.render_size_slider(appearance.interface_size, cx))
             .child(subheading("Terminal theme"))
             .child(paragraph(
                 "Used by every tab whose session and folders have no theme of their own.",
             ))
-            .child(terminal)
+            .child(self.appearance_dropdown(
+                "terminal-theme",
+                appearance.terminal_theme.clone(),
+                terminal_choices,
+                |s, value| s.appearance.terminal_theme = value,
+                cx,
+            ))
             .child(
                 div().flex().child(
                     button(
@@ -1345,7 +1512,7 @@ impl SettingsView {
                 if dir.is_portable() { "On" } else { "Off" }.to_string(),
             ),
             (
-                "Keys pinned in memory (never written to the page file)",
+                "Keys kept out of the page file",
                 if shellf_vault::key_memory_pinned() {
                     "Yes"
                 } else {
@@ -1382,7 +1549,6 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(subheading("Diagnostics"))
             .child(table)
             .child(div().flex().justify_end().child(button(
                 "diagnostics-refresh",
@@ -1454,6 +1620,60 @@ impl SettingsView {
     /// The left navigation (decision 154): the app mark and name, grouped items with
     /// icons, the selected one on a soft card with a thin accent bar; a light/dark switch
     /// and About in the bottom corner.
+    /// The sun/moon button: the light or dark version of the theme in use (the terminal
+    /// theme's when the window follows it); a theme without one falls back to the built-in
+    /// window theme, and the next press brings it back.
+    fn toggle_light_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
+        use shellf_core::settings::{WARM_LIGHT_WINDOW_THEME, WARM_WINDOW_THEME};
+        let appearance = self.services.settings.borrow().appearance.clone();
+        let want_dark = !dark;
+        if let Some((back, back_dark)) = self.light_dark_back.take()
+            && back_dark == want_dark
+        {
+            self.change_settings(cx, |s| {
+                s.appearance.app_theme = back;
+                s.app_theme_chosen = true;
+            });
+            return;
+        }
+        let mut names: Vec<String> = self
+            .services
+            .themes
+            .borrow()
+            .names()
+            .map(String::from)
+            .collect();
+        names.push(WARM_WINDOW_THEME.to_owned());
+        names.push(WARM_LIGHT_WINDOW_THEME.to_owned());
+        let names = names.iter().map(String::as_str);
+        if appearance.follows_terminal() {
+            if let Some(other) =
+                crate::logic::light_dark::counterpart(&appearance.terminal_theme, names)
+            {
+                self.change_settings(cx, |s| s.appearance.terminal_theme = other);
+                return;
+            }
+        } else if let Some(other) =
+            crate::logic::light_dark::counterpart(&appearance.app_theme, names)
+        {
+            self.change_settings(cx, |s| {
+                s.appearance.app_theme = other;
+                s.app_theme_chosen = true;
+            });
+            return;
+        }
+        self.light_dark_back = Some((appearance.app_theme.clone(), dark));
+        self.change_settings(cx, |s| {
+            s.appearance.app_theme = if want_dark {
+                WARM_WINDOW_THEME
+            } else {
+                WARM_LIGHT_WINDOW_THEME
+            }
+            .to_string();
+            s.app_theme_chosen = true;
+        });
+    }
+
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use theme::{height, radius, space, text};
         let item = |section: Section, label: &'static str, which: Icon| {
@@ -1543,6 +1763,7 @@ impl SettingsView {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
                             .min_w(px(0.))
                             .child(
                                 truncated(APP_NAME)
@@ -1579,18 +1800,7 @@ impl SettingsView {
                             if dark { Icon::Sun } else { Icon::Moon },
                             false,
                             cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                use shellf_core::settings::{
-                                    WARM_LIGHT_WINDOW_THEME, WARM_WINDOW_THEME,
-                                };
-                                this.change_settings(cx, |s| {
-                                    s.appearance.app_theme = if dark {
-                                        WARM_LIGHT_WINDOW_THEME
-                                    } else {
-                                        WARM_WINDOW_THEME
-                                    }
-                                    .to_string();
-                                    s.app_theme_chosen = true;
-                                });
+                                this.toggle_light_dark(dark, cx)
                             }),
                         )
                         .tooltip(tooltip(if dark {
@@ -1617,6 +1827,14 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use theme::{space, text};
+        // The interface size slider was let go: apply the size it shows.
+        if let Some(size) = self.size_preview
+            && !cx.has_active_drag()
+        {
+            self.size_preview = None;
+            let services = self.services.clone();
+            cx.defer(move |cx| services.set_interface_size(size, cx));
+        }
         let content = match self.section {
             Section::Security => self.render_security(cx),
             Section::Sessions => self.render_sessions(cx),

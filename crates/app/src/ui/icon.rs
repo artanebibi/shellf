@@ -31,6 +31,8 @@ icons! {
     ArrowDown => "arrow-down",
     ArrowUp => "arrow-up",
     ChevronDown => "chevron-down",
+    ChevronsDownUp => "chevrons-down-up",
+    ChevronsUpDown => "chevrons-up-down",
     ChevronUp => "chevron-up",
     Clock => "clock",
     Close => "x",

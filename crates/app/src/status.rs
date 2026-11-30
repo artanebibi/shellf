@@ -174,20 +174,35 @@ impl StatusService {
     /// "Check now" (sidebar menu, map card). Works whether or not the machine's checks are
     /// on: with them off it is checked once and the result shows until the vault changes.
     pub fn check_now(services: &Rc<Services>, id: SessionId, cx: &mut App) {
-        if !services.is_unlocked() {
+        Self::check_all(services, vec![id], cx);
+    }
+
+    /// "Ping all" (map, right-click on a country): checks every machine in `ids` at once,
+    /// as [`StatusService::check_now`] does for one.
+    pub fn check_all(services: &Rc<Services>, ids: Vec<SessionId>, cx: &mut App) {
+        if !services.is_unlocked() || ids.is_empty() {
             return;
         }
-        let read = services.read_vault(move |data| crate::logic::status::target_of(data, id), cx);
+        let read = services.read_vault(
+            move |data| {
+                ids.iter()
+                    .filter_map(|&id| crate::logic::status::target_of(data, id))
+                    .collect::<Vec<_>>()
+            },
+            cx,
+        );
         let weak = Rc::downgrade(services);
         cx.spawn(async move |cx| {
-            let Some(Some(target)) = read.await else {
+            let Some(targets) = read.await else {
                 return;
             };
             let _ = cx.update(|_| {
                 if let Some(services) = weak.upgrade()
                     && services.is_unlocked()
                 {
-                    services.status.checker.check_once(target);
+                    for target in targets {
+                        services.status.checker.check_once(target);
+                    }
                 }
             });
         })

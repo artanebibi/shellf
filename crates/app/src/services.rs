@@ -67,6 +67,9 @@ pub struct Services {
     pub sessions: RefCell<SessionManager>,
     /// Notified when sessions change.
     pub sessions_changed: Entity<SessionsChanged>,
+    /// The connected pane the pointer last moved over in the main window, with the focused
+    /// pane at that time: the SSH browser shows it until the focus moves (owner feedback).
+    pub browser_hover: Cell<Option<(SessionId, Option<SessionId>)>>,
     /// Notified when the vault's contents change (see [`VaultChanged`]).
     pub vault_changed: Entity<VaultChanged>,
     /// Built-in and user themes (spec F11). No machine data, so it survives locks.
@@ -137,6 +140,7 @@ impl Services {
             _runtime: runtime,
             sessions,
             sessions_changed,
+            browser_hover: Cell::new(None),
             vault_changed,
             themes: RefCell::new(shellf_themes::ThemeRegistry::builtin()),
             highlight: RefCell::new(Default::default()),
@@ -292,6 +296,24 @@ impl Services {
     /// Reads from the unlocked vault on a background thread (threading rule 1). `None` if
     /// it is locked. Copy out only what the caller needs: anything copied must be wiped when
     /// the app locks (hard rule 5), and secrets only where a connection needs them.
+    /// The session the SSH browser shows: the hovered connected pane (see
+    /// [`Services::browser_hover`]) while the focus has not moved, else the focused pane.
+    pub fn browser_session(&self) -> Option<SessionId> {
+        let sessions = self.sessions.borrow();
+        let active = sessions.active_id();
+        match self.browser_hover.get() {
+            Some((hovered, focused_then))
+                if focused_then == active
+                    && sessions
+                        .get(hovered)
+                        .is_some_and(|s| s.state == crate::logic::tabs::TabState::Connected) =>
+            {
+                Some(hovered)
+            }
+            _ => active,
+        }
+    }
+
     pub fn read_vault<R: Send + 'static>(
         &self,
         read: impl FnOnce(&VaultData) -> R + Send + 'static,

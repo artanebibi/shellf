@@ -23,13 +23,14 @@ use shellf_core::{CountryCode, FolderId, SessionId};
 use shellf_status::State;
 use zeroize::Zeroize;
 
+use super::context_menu::{MenuItem, context_menu};
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
 use super::widgets::{ButtonKind, button, chip, tooltip, truncated};
 use crate::actions::{CloseMap, MapZoomIn, MapZoomOut};
 use crate::logic::map::{
-    Cluster, Filter, InventoryRow, MapMachine, StatusFilter, View, cluster, inventory, lod_for,
-    pin_bounds, shaded, visible,
+    Cluster, Filter, InventoryRow, MapMachine, StatusFilter, View, cluster, country_at, inventory,
+    lod_for, machines_in, pin_bounds, shaded, visible,
 };
 use crate::services::Services;
 
@@ -81,6 +82,8 @@ pub struct MapView {
     dragged: bool,
     /// The open card: members of the clicked bubble.
     card: Option<Vec<usize>>,
+    /// The right-click menu of a country: where it opens (window coordinates) and which.
+    country_menu: Option<(Point<Pixels>, CountryCode)>,
     selected: Option<SessionId>,
     scroll: UniformListScrollHandle,
     loaded: bool,
@@ -137,6 +140,7 @@ impl MapView {
             drag: None,
             dragged: false,
             card: None,
+            country_menu: None,
             selected: None,
             scroll: UniformListScrollHandle::new(),
             loaded: false,
@@ -203,6 +207,7 @@ impl MapView {
         self.rows.clear();
         self.clusters.clear();
         self.card = None;
+        self.country_menu = None;
         self.shaded = Rc::default();
     }
 
@@ -502,6 +507,17 @@ impl MapView {
                 this.update_view(cx, |v, size| v.zoom_at(at, 1.0015_f32.powf(dy), size));
             }))
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let Some(view) = this.view.get() else {
+                        return;
+                    };
+                    let at = view.to_map(this.local(e.position));
+                    this.country_menu = country_at(at).map(|code| (e.position, code));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.map_focus.focus(window);
@@ -538,6 +554,48 @@ impl MapView {
                 }),
             )
             .when_some(self.render_card(cx), |d, card| d.child(card))
+            .children(self.render_country_menu(cx))
+    }
+
+    /// Right-click on a country (map or list): "Ping all" checks every machine shown there.
+    fn render_country_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (position, code) = self.country_menu?;
+        let ids = machines_in(&self.machines, &self.visible, code);
+        let name =
+            shellf_geo::country(code).map_or_else(|| code.as_str().to_owned(), |c| c.name.clone());
+        let count = ids.len();
+        let ping = if count == 0 {
+            MenuItem::disabled(
+                format!("Ping all in {name}"),
+                "No machines shown in this country",
+            )
+        } else {
+            MenuItem::new(
+                format!(
+                    "Ping all in {name} ({count} machine{})",
+                    if count == 1 { "" } else { "s" }
+                ),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.country_menu = None;
+                    crate::status::StatusService::check_all(&this.services, ids.clone(), cx);
+                    cx.notify();
+                }),
+            )
+        };
+        let zoom = MenuItem::new(
+            format!("Zoom to {name}"),
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.country_menu = None;
+                this.fit_country(code, cx);
+            }),
+        );
+        let entity = cx.entity().downgrade();
+        Some(context_menu(position, vec![ping, zoom], move |_, cx| {
+            let _ = entity.update(cx, |this, cx| {
+                this.country_menu = None;
+                cx.notify();
+            });
+        }))
     }
 
     /// The machine's name above its pin (owner feedback); a bubble shows its first name
@@ -805,6 +863,13 @@ impl MapView {
                     )
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.fit_country(code, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.country_menu = Some((e.position, code));
+                            cx.notify();
+                        }),
                     )
                 }
                 InventoryRow::City { name, count } => base

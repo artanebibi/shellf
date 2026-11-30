@@ -23,7 +23,9 @@ use super::theme;
 use super::unlock::{UnlockEvent, UnlockView, VaultProblem};
 use super::widgets::{ButtonKind, button, heading, paragraph};
 use super::workspace::{LockRequested, RestoreRequested, WorkspaceView};
-use crate::actions::{FocusNext, FocusPrev, LockNow};
+use crate::actions::{
+    FocusNext, FocusPrev, InterfaceLarger, InterfaceReset, InterfaceSmaller, LockNow,
+};
 use crate::logic::format::millis;
 use crate::logic::gate::{AfterSetupSave, after_setup_save};
 use crate::logic::slot::Generation;
@@ -526,6 +528,28 @@ impl Render for Root {
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::lock_now))
+            .on_action(cx.listener(|this, _: &InterfaceLarger, _, cx| {
+                let size = this
+                    .services
+                    .settings
+                    .borrow()
+                    .appearance
+                    .stepped_interface_size(true);
+                this.services.set_interface_size(size, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InterfaceSmaller, _, cx| {
+                let size = this
+                    .services
+                    .settings
+                    .borrow()
+                    .appearance
+                    .stepped_interface_size(false);
+                this.services.set_interface_size(size, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InterfaceReset, _, cx| {
+                this.services
+                    .set_interface_size(shellf_core::settings::DEFAULT_INTERFACE_SIZE, cx);
+            }))
             .on_action(cx.listener(|_, _: &FocusNext, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &FocusPrev, window, _| window.focus_prev()))
             .font_family(theme::UI_FONT)

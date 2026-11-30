@@ -20,9 +20,12 @@ use super::theme::px;
 use shellf_core::{Folder, FolderId, RgbColor, SessionId};
 
 use super::context_menu::{MenuItem, context_menu, modal};
+use super::icon::Icon;
 use super::text_field::{TextField, TextFieldEvent};
 use super::theme;
-use super::widgets::{ButtonKind, button, chip, dialog_title, heading, paragraph, tooltip};
+use super::widgets::{
+    ButtonKind, button, chip, dialog_title, heading, icon_button, paragraph, tooltip,
+};
 use crate::actions::{
     ClearSearch, CollapseSelected, DeleteSelected, ExpandSelected, OpenSelected, SelectDown,
     SelectUp,
@@ -376,6 +379,28 @@ impl SidebarView {
             move |data| {
                 if let Some(f) = data.folders.iter_mut().find(|f| f.id == id) {
                     f.collapsed = collapsed;
+                }
+            },
+            |_, _, _| {},
+            cx,
+        );
+    }
+
+    /// Collapses every folder, or opens them all when they are all collapsed already.
+    fn toggle_all_folders(&mut self, cx: &mut Context<Self>) {
+        let collapse = self.tree.folders.iter().any(|f| !f.collapsed);
+        let ids: Vec<FolderId> = self.tree.folders.iter().map(|f| f.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        for &id in &ids {
+            self.tree.set_collapsed(id, collapse);
+        }
+        self.rebuild(cx);
+        self.edit(
+            move |data| {
+                for f in &mut data.folders {
+                    f.collapsed = collapse;
                 }
             },
             |_, _, _| {},
@@ -739,6 +764,13 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let single_click = self.services.settings.borrow().sidebar.open_on_single_click;
+        // The saved session of the pane you are typing in (owner feedback: make it visible).
+        let typing_in = self
+            .services
+            .sessions
+            .borrow()
+            .active()
+            .and_then(|s| s.saved_id());
         let mut out = Vec::with_capacity(range.len());
         for ix in range {
             let Some(row) = self.rows.get(ix).copied() else {
@@ -789,6 +821,7 @@ impl SidebarView {
                     )
                 }
             };
+            let current = matches!(row.node, NodeId::Session(id) if Some(id) == typing_in);
             let node = row.node;
             let drag = DragItem {
                 node,
@@ -810,11 +843,15 @@ impl SidebarView {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .map(|d| {
-                    if selected {
+                    if selected || current {
                         d.bg(theme::accent_soft())
                     } else {
                         d.hover(|s| s.bg(theme::hover()))
                     }
+                })
+                .when(current, |d| {
+                    d.border_color(theme::accent())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .map(|d| match hint {
                     Some(Zone::Into) => d.border_color(theme::border_focus()),
@@ -1280,7 +1317,35 @@ impl Render for SidebarView {
             .gap(px(8.))
             .p(px(8.))
             .bg(theme::panel())
-            .child(self.search.clone())
+            .child({
+                let all_collapsed = self.tree.folders.iter().all(|f| f.collapsed);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_1().min_w(px(0.)).child(self.search.clone()))
+                    .when(!self.tree.folders.is_empty(), |d| {
+                        d.child(
+                            icon_button(
+                                "sidebar-collapse-all",
+                                if all_collapsed {
+                                    Icon::ChevronsUpDown
+                                } else {
+                                    Icon::ChevronsDownUp
+                                },
+                                false,
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_all_folders(cx)
+                                }),
+                            )
+                            .tooltip(tooltip(if all_collapsed {
+                                "Expand all folders"
+                            } else {
+                                "Collapse all folders"
+                            })),
+                        )
+                    })
+            })
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()

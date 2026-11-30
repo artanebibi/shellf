@@ -197,6 +197,50 @@ fn area([a, b, c]: [[f32; 2]; 3]) -> f32 {
     ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
 }
 
+/// The country under a point (map units), from the detailed shapes. `None` over the sea
+/// or a shape with no ISO code.
+pub fn country_at(p: [f32; 2]) -> Option<CountryCode> {
+    let inside = |[a, b, c]: [[f32; 2]; 3]| {
+        let side = |u: [f32; 2], v: [f32; 2]| {
+            (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0])
+        };
+        let (d1, d2, d3) = (side(a, b), side(b, c), side(c, a));
+        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(neg && pos)
+    };
+    // Smallest first, so an enclave wins over the country around it.
+    shellf_geo::map::countries().iter().rev().find_map(|c| {
+        let shape = &c.lods[shellf_geo::map::LODS - 1];
+        let b = shape.bounds;
+        if p[0] < b[0] || p[0] > b[2] || p[1] < b[1] || p[1] > b[3] {
+            return None;
+        }
+        let n = shape.points.len();
+        shape
+            .triangles
+            .iter()
+            .filter(|t| t.iter().all(|&i| (i as usize) < n))
+            .any(|t| inside(t.map(|i| shape.points[i as usize])))
+            .then_some(c.code)
+            .flatten()
+    })
+}
+
+/// The visible machines in `country`, for "Ping all".
+pub fn machines_in(
+    machines: &[MapMachine],
+    visible: &[usize],
+    country: CountryCode,
+) -> Vec<SessionId> {
+    visible
+        .iter()
+        .filter_map(|&i| machines.get(i))
+        .filter(|m| m.country == country)
+        .map(|m| m.id)
+        .collect()
+}
+
 /// A country's label point, or its biggest city for the few countries with no shape.
 fn country_point(code: CountryCode) -> [f32; 2] {
     if let Some(c) = shellf_geo::map::country(code) {
@@ -601,6 +645,19 @@ mod tests {
             .map(|x| (x.pos[0].to_bits(), x.pos[1].to_bits()))
             .collect();
         assert_eq!(distinct.len(), m.len());
+    }
+
+    #[test]
+    fn country_under_a_point() {
+        let at = |lat, lon| country_at(shellf_geo::map::project(lat, lon));
+        assert_eq!(at(48.85, 2.35), Some(code("FR")));
+        assert_eq!(at(52.52, 13.40), Some(code("DE")));
+        assert_eq!(at(41.90, 12.45), Some(code("IT")));
+        assert_eq!(at(45.0, -30.0), None);
+        let (_, m) = sample();
+        let all: Vec<usize> = (0..m.len()).collect();
+        assert_eq!(machines_in(&m, &all, code("DE")).len(), 3);
+        assert_eq!(machines_in(&m, &[0], code("DE")), vec![m[0].id]);
     }
 
     #[test]

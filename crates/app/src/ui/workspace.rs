@@ -99,6 +99,9 @@ pub struct WorkspaceView {
     panes: Entity<PaneArea>,
     /// The pane that had focus when sessions last changed, to follow focus moves.
     last_focused: Option<SessionId>,
+    /// The connected session the SSH browser last opened for (owner feedback: connecting to
+    /// a session, or moving the pointer over its pane, opens the browser on it).
+    last_browser: Option<SessionId>,
     quick_connect: Entity<TextField>,
     quick_error: Option<SharedString>,
     connect_form: Option<Entity<SessionForm>>,
@@ -228,6 +231,7 @@ impl WorkspaceView {
             ),
             cx.observe_in(&services.sessions_changed, window, |this, _, window, cx| {
                 this.follow_focus(window, cx);
+                this.follow_browser();
                 cx.notify();
             }),
             cx.subscribe_in(
@@ -264,6 +268,7 @@ impl WorkspaceView {
             left: LeftPanel::Sessions,
             panes,
             last_focused: None,
+            last_browser: None,
             quick_connect,
             quick_error: None,
             connect_form: None,
@@ -357,6 +362,26 @@ impl WorkspaceView {
 
     /// A new tab, split, close or tab switch moved the focused pane: keyboard focus
     /// follows, unless a dialog or panel is open.
+    /// Shows the SSH browser when its session changes to another connected one with the
+    /// file panel on (a new connection, another focused tab, the pointer over a pane).
+    fn follow_browser(&mut self) {
+        let target = self.services.browser_session();
+        let ready = target.is_some_and(|id| {
+            let sessions = self.services.sessions.borrow();
+            sessions.get(id).is_some_and(|s| {
+                s.state == crate::logic::tabs::TabState::Connected
+                    && s.target
+                        .as_ref()
+                        .is_some_and(|t| t.files.panel != shellf_core::FilePanel::Off)
+            })
+        });
+        if ready && target != self.last_browser {
+            self.last_browser = target;
+            self.show_sidebar = true;
+            self.left = LeftPanel::Browser;
+        }
+    }
+
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.services.sessions.borrow().active_id();
         if now == self.last_focused {
@@ -986,7 +1011,10 @@ impl WorkspaceView {
                 .cursor_pointer()
                 .map(|t| {
                     if active {
-                        t.bg(theme::bg()).text_color(theme::text())
+                        // Owner feedback: the tab you are typing in is plain to see.
+                        t.bg(theme::bg())
+                            .text_color(theme::text())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                     } else {
                         t.text_color(theme::text_muted())
                             .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
@@ -1132,11 +1160,24 @@ impl WorkspaceView {
                     // The top line: the tab's colour, else the accent on the active tab.
                     .child(div().absolute().top_0().left_0().right_0().map(|line| {
                         match (tab_color, is_active) {
-                            (Some(c), _) => line.h(px(3.)).bg(c),
-                            (None, true) => line.h(px(2.)).bg(theme::accent()),
+                            (Some(c), true) => line.h(px(4.)).bg(c),
+                            (Some(c), false) => line.h(px(2.)).bg(c).opacity(0.6),
+                            (None, true) => line.h(px(3.)).bg(theme::accent()),
                             (None, false) => line,
                         }
                     }))
+                    // The active tab also gets an accent line along its bottom edge.
+                    .when(is_active, |t| {
+                        t.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(theme::accent()),
+                        )
+                    })
                     .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
                     .child(label)
                     .when(count > 1, |t| {

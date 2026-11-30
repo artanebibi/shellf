@@ -291,13 +291,16 @@ impl PaneArea {
         };
         let multiexec_on = self.services.sessions.borrow().multiexec().is_on();
         let is_focused = id == focused;
-        let border = if info.multiexec {
+        // Owner feedback: with several panes, the one you type in has an accent frame and
+        // the others are dimmed. MultiExec panes keep their accent frame.
+        let border = if info.multiexec || (framed && is_focused) {
             Some(theme::accent())
         } else if framed {
-            Some(theme::border())
+            Some(theme::border_subtle())
         } else {
             None
         };
+        let dim = framed && !is_focused && !info.multiexec;
         let header = framed.then(|| {
             let check = multiexec_on.then(|| {
                 let label = if info.multiexec {
@@ -344,10 +347,11 @@ impl PaneArea {
                     theme::panel()
                 })
                 .text_color(if is_focused {
-                    theme::text()
+                    theme::accent()
                 } else {
                     theme::text_muted()
                 })
+                .when(is_focused, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .child(
                     div()
                         .size(px(7.))
@@ -438,11 +442,32 @@ impl PaneArea {
             .min_h(px(0.))
             .overflow_hidden()
             .when_some(border, |d, c| d.border_2().border_color(c))
+            // Owner feedback: the SSH browser follows the connected pane under the pointer.
+            .when(self.window_key == crate::logic::panes::MAIN_WINDOW, |d| {
+                d.on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
+                    let services = &this.services;
+                    let (connected, active) = {
+                        let sessions = services.sessions.borrow();
+                        let connected = sessions
+                            .get(id)
+                            .is_some_and(|s| s.state == TabState::Connected);
+                        (connected, sessions.active_id())
+                    };
+                    if connected && services.browser_hover.get() != Some((id, active)) {
+                        services.browser_hover.set(Some((id, active)));
+                        services.notify_sessions(cx);
+                    }
+                }))
+            })
             .children(header)
             .children(banner)
             .children(notice)
             .child(div().flex_1().min_h(px(0.)).child(view))
             .children(monitor_bar)
+            .when(dim, |d| {
+                // No listeners: clicks go through to the terminal under it.
+                d.child(div().absolute().inset_0().bg(gpui::hsla(0., 0., 0., 0.22)))
+            })
             .children(zones)
             .into_any_element()
     }

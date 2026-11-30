@@ -57,17 +57,17 @@ pub fn title_bar(
                 .pr(px(space::XS))
                 .child(app_mark(px(18.))),
         )
+        // The actions keep their full width; the quick connect box gives way first.
         .child(
             div()
                 .flex()
-                .flex_1()
-                .min_w(px(0.))
+                .flex_none()
                 .items_center()
                 .h_full()
                 .gap(px(space::XXS))
-                .overflow_hidden()
                 .children(left),
         )
+        .child(div().flex_1())
         .child(
             div()
                 .flex()
@@ -78,11 +78,11 @@ pub fn title_bar(
                 .px(px(space::MD))
                 .children(center),
         )
+        .child(div().flex_1())
         .child(
             div()
                 .flex()
-                .flex_1()
-                .min_w(px(0.))
+                .flex_none()
                 .h_full()
                 .items_center()
                 .justify_end()

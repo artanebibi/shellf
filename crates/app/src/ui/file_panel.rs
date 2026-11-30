@@ -115,7 +115,7 @@ impl FilePanel {
     }
 
     fn active(&self) -> Option<SessionId> {
-        self.services.sessions.borrow().active_id()
+        self.services.browser_session()
     }
 
     /// Runs `fut` on the tokio runtime and hands its result to `done` on the UI thread.

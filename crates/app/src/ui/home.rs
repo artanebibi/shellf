@@ -129,19 +129,21 @@ impl HomeView {
             )
             .child(
                 div()
+                    .min_w(px(0.))
                     .text_size(px(theme::text::MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(div().flex().map(|d| {
-                if keys.starts_with("Ctrl") {
-                    d.child(kbd(keys))
-                } else {
-                    d.text_size(px(theme::text::SM))
-                        .text_color(theme::text_muted())
-                        .child(keys)
-                }
-            }))
+            .child(if keys.starts_with("Ctrl") {
+                div().flex().child(kbd(keys))
+            } else {
+                // Plain words wrap inside the card instead of running past its edge.
+                div()
+                    .min_w(px(0.))
+                    .text_size(px(theme::text::SM))
+                    .text_color(theme::text_muted())
+                    .child(keys)
+            })
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(action)))
     }
 

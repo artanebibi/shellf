@@ -48,6 +48,11 @@ actions!(
         ToggleRecording,
         /// Open the macro editor (Ctrl+Shift+O, spec F8).
         OpenMacros,
+        /// Interface size one step larger, smaller, or back to the default
+        /// (Ctrl+=, Ctrl+-, Ctrl+0; decision 192).
+        InterfaceLarger,
+        InterfaceSmaller,
+        InterfaceReset,
     ]
 );
 
@@ -81,7 +86,8 @@ actions!(
         CopySelection,
         /// Ctrl+Shift+V.
         PasteClipboard,
-        /// Ctrl+= and Ctrl+-.
+        /// Terminal font one step larger or smaller (Ctrl+mouse wheel; Ctrl+= and Ctrl+- change
+        /// the interface size since decision 192).
         ZoomIn,
         ZoomOut,
         /// Ctrl+Shift+F: search in scrollback.
@@ -133,9 +139,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", SendBackTab, Some("Terminal")),
         KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
         KeyBinding::new("ctrl-shift-v", PasteClipboard, Some("Terminal")),
-        KeyBinding::new("ctrl-=", ZoomIn, Some("Terminal")),
-        KeyBinding::new("ctrl-+", ZoomIn, Some("Terminal")),
-        KeyBinding::new("ctrl--", ZoomOut, Some("Terminal")),
+        KeyBinding::new("ctrl-=", InterfaceLarger, None),
+        KeyBinding::new("ctrl-+", InterfaceLarger, None),
+        KeyBinding::new("ctrl-shift-=", InterfaceLarger, None),
+        KeyBinding::new("ctrl--", InterfaceSmaller, None),
+        KeyBinding::new("ctrl-0", InterfaceReset, None),
         KeyBinding::new("ctrl-shift-f", SearchScrollback, Some("Terminal")),
         KeyBinding::new("ctrl-shift-h", ToggleHighlight, Some("Terminal")),
     ]);
