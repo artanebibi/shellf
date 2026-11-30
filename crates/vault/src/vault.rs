@@ -362,16 +362,46 @@ impl UnlockedVault {
         Ok(SealedVault { bytes })
     }
 
-    /// Plain-text TOML of the data model for "Export unencrypted" (spec: behind a warning
+    /// Plain-text JSON of the data model for "Export unencrypted" (spec: behind a warning
     /// dialog that needs the master password). The caller must never write it anywhere
     /// except the file the user picked.
     ///
-    /// The returned text is wiped on drop, but the `toml` serializer builds it through its
-    /// own internal buffers, which are freed without being wiped.
+    /// The JSON serializer writes straight into a zeroizing buffer that wipes every block
+    /// it outgrows, so no unwiped copy of the plaintext is left in freed memory (decision
+    /// 181). The returned text is wiped on drop.
     pub fn export_plaintext(&self) -> Result<SecretString, VaultError> {
-        toml::to_string(&self.data)
+        let mut sink = ZeroizingSink(Zeroizing::new(Vec::with_capacity(64 * 1024)));
+        serde_json::to_writer_pretty(&mut sink, &self.data).map_err(|_| VaultError::Encode)?;
+        let bytes = std::mem::take(&mut *sink.0);
+        // The JSON serializer writes UTF-8 only; the buffer moves into the secret as it is.
+        String::from_utf8(bytes)
             .map(SecretString::new)
-            .map_err(|_| VaultError::Encode)
+            .map_err(|e| {
+                let mut bytes = e.into_bytes();
+                bytes.zeroize();
+                VaultError::Encode
+            })
+    }
+}
+
+/// A growing byte buffer that wipes each block it outgrows before freeing it.
+struct ZeroizingSink(Zeroizing<Vec<u8>>);
+
+impl std::io::Write for ZeroizingSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let needed = self.0.len() + buf.len();
+        if needed > self.0.capacity() {
+            let mut bigger = Zeroizing::new(Vec::with_capacity(needed.max(self.0.capacity() * 2)));
+            bigger.extend_from_slice(&self.0);
+            // The old block is wiped (whole capacity) when `bigger` replaces it.
+            self.0 = bigger;
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -817,7 +847,7 @@ pub(crate) mod tests {
         let data = full_model();
         let vault = UnlockedVault::create(&pw("pw"), params(), data.clone()).expect("create");
         let text = vault.export_plaintext().expect("export");
-        let back: VaultData = toml::from_str(text.expose()).expect("valid TOML");
+        let back: VaultData = serde_json::from_str(text.expose()).expect("valid JSON");
         assert_eq!(back, data);
         assert!(text.expose().contains("pa55-word"));
         assert!(text.expose().contains("keyboard-interactive"));

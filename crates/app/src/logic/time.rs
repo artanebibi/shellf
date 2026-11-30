@@ -43,14 +43,12 @@ pub fn stamp_minutes(time: SystemTime) -> String {
 }
 
 /// "2026-11-30" (UTC), for file names such as a backup's.
-#[allow(dead_code)] // Used by the vault backup (next part of M6).
 pub fn date_stamp(time: SystemTime) -> String {
     let p = utc_parts(time);
     format!("{:04}-{:02}-{:02}", p.year, p.month, p.day)
 }
 
 /// "20261130-140501" (UTC), for file names that must not repeat.
-#[allow(dead_code)] // Used by the vault backup (next part of M6).
 pub fn file_stamp(time: SystemTime) -> String {
     let p = utc_parts(time);
     format!(

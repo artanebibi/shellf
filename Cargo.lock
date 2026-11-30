@@ -5349,6 +5349,7 @@ dependencies = [
  "poly1305",
  "rmp-serde",
  "serde",
+ "serde_json",
  "shellf-core",
  "shellf-vault",
  "shellf-win",

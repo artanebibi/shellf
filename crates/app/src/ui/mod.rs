@@ -17,6 +17,7 @@ pub mod panes;
 pub mod password_form;
 pub mod place_picker;
 pub mod prompt;
+pub mod restore;
 pub mod root;
 pub mod session_form;
 pub mod settings;

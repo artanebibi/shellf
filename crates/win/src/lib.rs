@@ -10,12 +10,14 @@
 //! Add items freely; do not change or remove these signatures without telling the lead.
 #![cfg(windows)]
 
+pub mod accessibility;
 pub mod clock;
 pub mod dialog;
 pub mod dpapi;
 mod error;
 pub mod events;
 pub mod folders;
+pub mod fs;
 pub mod idle;
 pub mod memory;
 pub mod metrics;

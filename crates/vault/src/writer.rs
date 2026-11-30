@@ -20,6 +20,12 @@ enum Job {
     },
     /// Does nothing; resolving it proves every earlier job has finished.
     Flush(oneshot::Sender<()>),
+    /// [`VaultStore::restore`].
+    Restore {
+        sealed: SealedVault,
+        stamp: String,
+        done: oneshot::Sender<Result<Option<String>, VaultError>>,
+    },
 }
 
 /// Handle to the writer thread. Saves run one at a time, in the order they were queued.
@@ -70,6 +76,13 @@ impl VaultWriter {
                         Job::Flush(done) => {
                             let _ = done.send(());
                         }
+                        Job::Restore {
+                            sealed,
+                            stamp,
+                            done,
+                        } => {
+                            let _ = done.send(store.restore(&sealed, &stamp));
+                        }
                     }
                 }
             })
@@ -80,9 +93,8 @@ impl VaultWriter {
         }
     }
 
-    /// Queues a save. The receiver resolves once the file is written and flushed (see P-002
-    /// in PROGRESS.md for rename durability after a power cut), or with the
-    /// error. Can be awaited from any async executor (the app uses GPUI's).
+    /// Queues a save. The receiver resolves once the file is written and flushed (on
+    /// Windows the rename too), or with the error. Can be awaited from any async executor (the app uses GPUI's).
     pub fn save(
         &self,
         sealed: SealedVault,
@@ -98,6 +110,30 @@ impl VaultWriter {
             && let Err(mpsc::SendError(Job::Save { done, .. })) = jobs.send(job)
         {
             // The thread is gone (it panicked): report it instead of hanging.
+            let _ = done.send(Err(VaultError::Io(std::io::Error::other(
+                "the vault writer stopped",
+            ))));
+        }
+        receiver
+    }
+
+    /// Queues a restore ([`VaultStore::restore`]): the current vault is kept as
+    /// `vault-before-restore-<stamp>.bin`, then `sealed` replaces it. Resolves to the kept
+    /// file's name.
+    pub fn restore(
+        &self,
+        sealed: SealedVault,
+        stamp: String,
+    ) -> oneshot::Receiver<Result<Option<String>, VaultError>> {
+        let (done, receiver) = oneshot::channel();
+        let job = Job::Restore {
+            sealed,
+            stamp,
+            done,
+        };
+        if let Some(jobs) = &self.jobs
+            && let Err(mpsc::SendError(Job::Restore { done, .. })) = jobs.send(job)
+        {
             let _ = done.send(Err(VaultError::Io(std::io::Error::other(
                 "the vault writer stopped",
             ))));

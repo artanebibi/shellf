@@ -17,11 +17,12 @@ use shellf_vault::StoreState;
 use shellf_win::events::{SystemEvent, SystemEventListener};
 
 use super::new_password::{NewPasswordSaved, NewPasswordView};
+use super::restore::{RestoreEvent, RestoreView};
 use super::setup::{SetupEvent, SetupView};
 use super::theme;
 use super::unlock::{UnlockEvent, UnlockView, VaultProblem};
 use super::widgets::{ButtonKind, button, heading, paragraph};
-use super::workspace::{LockRequested, WorkspaceView};
+use super::workspace::{LockRequested, RestoreRequested, WorkspaceView};
 use crate::actions::{FocusNext, FocusPrev, LockNow};
 use crate::logic::format::millis;
 use crate::logic::gate::{AfterSetupSave, after_setup_save};
@@ -41,6 +42,8 @@ enum Screen {
     },
     Problem(VaultProblem),
     Workspace(Entity<WorkspaceView>),
+    /// Restore from a backup (spec F9).
+    Restore(Entity<RestoreView>),
 }
 
 pub struct Root {
@@ -104,6 +107,12 @@ impl Root {
                 let (saved, generation) = match event {
                     SetupEvent::Finished { generation } => (true, Some(*generation)),
                     SetupEvent::SaveFailed => (false, None),
+                    SetupEvent::Restore => {
+                        view.update(cx, |v, cx| v.wipe(cx));
+                        this.services.clear_vaults();
+                        this.show_restore(window, cx);
+                        return;
+                    }
                 };
                 // F2: a lock that waited for the save applies now, saved or not.
                 let lock_pending = std::mem::take(&mut this.lock_pending);
@@ -149,6 +158,7 @@ impl Root {
                             generation,
                             from_backup,
                         } => this.show_new_password(*generation, *from_backup, window, cx),
+                        UnlockEvent::Restore => this.show_restore(window, cx),
                         UnlockEvent::Problem(problem) => {
                             this._screen_subscriptions.clear();
                             this.screen = Screen::Problem(problem.clone());
@@ -160,6 +170,34 @@ impl Root {
             ];
         view.read(cx).focus(window, cx);
         self.screen = Screen::Unlock(view);
+        cx.notify();
+    }
+
+    fn show_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let view = cx.new(|cx| RestoreView::new(services, window, cx));
+        self._screen_subscriptions = vec![cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &RestoreEvent, window, cx| match event {
+                RestoreEvent::Cancelled => match this.services.store.state() {
+                    StoreState::Missing => this.show_setup(window, cx),
+                    StoreState::Present => this.show_unlock(window, cx),
+                },
+                RestoreEvent::Restored {
+                    generation,
+                    needs_new_password,
+                } => {
+                    if *needs_new_password {
+                        this.show_new_password(*generation, false, window, cx);
+                    } else {
+                        this.show_workspace(*generation, false, window, cx);
+                    }
+                }
+            },
+        )];
+        window.focus(&self.focus_handle);
+        self.screen = Screen::Restore(view);
         cx.notify();
     }
 
@@ -208,12 +246,22 @@ impl Root {
         self.services.flush_pending_known_hosts(cx);
         let services = self.services.clone();
         let view = cx.new(|cx| WorkspaceView::new(services, generation, from_backup, window, cx));
-        self._screen_subscriptions =
-            vec![
-                cx.subscribe_in(&view, window, |this, _, _: &LockRequested, window, cx| {
-                    this.lock("Lock button", window, cx)
-                }),
-            ];
+        self._screen_subscriptions = vec![
+            cx.subscribe_in(&view, window, |this, _, _: &LockRequested, window, cx| {
+                this.lock("Lock button", window, cx)
+            }),
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, _: &RestoreRequested, window, cx| {
+                    // Restore replaces the open vault: lock first (spec F9).
+                    this.lock("restore from a backup", window, cx);
+                    if matches!(this.screen, Screen::Unlock(_)) {
+                        this.show_restore(window, cx);
+                    }
+                },
+            ),
+        ];
         view.update(cx, |v, cx| v.initial_focus(window, cx));
         log::info!(
             "keys pinned in memory: {}",
@@ -262,6 +310,14 @@ impl Root {
                 return;
             }
             Screen::Problem(_) => return,
+            Screen::Restore(view) => {
+                // An opened backup waiting for "Replace" is dropped; a write in flight
+                // finishes but the vault is not opened (gate).
+                self.services.gate.borrow_mut().cancel_all();
+                view.update(cx, |v, cx| v.wipe(cx));
+                self.services.clear_vaults();
+                return;
+            }
         }
         self.services.gate.borrow_mut().cancel_all();
         self.services.clear_vaults();
@@ -290,7 +346,8 @@ impl Root {
                 cx.background_executor().timer(IDLE_POLL).await;
                 let alive = this.update_in(cx, |this, window, cx| {
                     let watching = this.is_unlocked()
-                        || matches!(&this.screen, Screen::Setup(v) if v.read(cx).holds_secrets());
+                        || matches!(&this.screen, Screen::Setup(v) if v.read(cx).holds_secrets())
+                        || matches!(&this.screen, Screen::Restore(v) if v.read(cx).holds_secrets());
                     if !watching {
                         return;
                     }
@@ -454,6 +511,7 @@ impl Render for Root {
             Screen::Unlock(view) => view.clone().into_any_element(),
             Screen::NewPassword { view, .. } => view.clone().into_any_element(),
             Screen::Workspace(view) => view.clone().into_any_element(),
+            Screen::Restore(view) => view.clone().into_any_element(),
             Screen::Problem(problem) => {
                 let problem = problem.clone();
                 self.render_problem(&problem, cx).into_any_element()

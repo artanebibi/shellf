@@ -487,6 +487,7 @@ impl WorkspaceView {
                     this.close_settings(window, cx);
                     this.open_import(window, cx);
                 }
+                SettingsEvent::Restore => cx.emit(RestoreRequested),
             },
         ));
         settings.read(cx).focus(window);
@@ -1793,6 +1794,12 @@ impl WorkspaceView {
         cx.notify();
     }
 }
+
+/// Settings asked to restore from a backup: the root view locks, then shows the restore
+/// screen (spec F9).
+pub struct RestoreRequested;
+
+impl EventEmitter<RestoreRequested> for WorkspaceView {}
 
 // ----- Macros (spec F8) -----
 

@@ -32,6 +32,8 @@ pub enum SetupEvent {
     Finished { generation: Generation },
     /// The save failed; the screen shows why. A lock waiting for the save applies now.
     SaveFailed,
+    /// "Restore from a backup…" (spec F9) instead of a new vault.
+    Restore,
 }
 
 enum Step {
@@ -404,16 +406,27 @@ impl SetupView {
                     ),
             )
             .child(
-                div().flex().justify_end().child(
-                    button(
-                        "setup-start",
-                        "Create master password",
-                        ButtonKind::Primary,
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(button(
+                        "setup-restore",
+                        "Restore from a backup\u{2026}",
+                        ButtonKind::Link,
                         true,
-                        cx.listener(Self::start),
-                    )
-                    .track_focus(&self.start_focus),
-                ),
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SetupEvent::Restore)),
+                    ))
+                    .child(
+                        button(
+                            "setup-start",
+                            "Create master password",
+                            ButtonKind::Primary,
+                            true,
+                            cx.listener(Self::start),
+                        )
+                        .track_focus(&self.start_focus),
+                    ),
             )
     }
 
