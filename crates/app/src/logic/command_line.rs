@@ -1,5 +1,5 @@
 //! Best-effort tracking of the line being typed at the shell prompt, for command
-//! autocomplete (decision 161, owner feedback item 4).
+//! autocomplete (decision 161, feedback item 4).
 //!
 //! shellf cannot see the shell's own line editor, so it follows the keys it sends: typed
 //! text is added, Backspace and Ctrl+W remove, Enter, Ctrl+C and Ctrl+U start a new line.

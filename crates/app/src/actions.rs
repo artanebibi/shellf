@@ -50,6 +50,8 @@ actions!(
         OpenMacros,
         /// Interface size one step larger, smaller, or back to the default
         /// (Ctrl+=, Ctrl+-, Ctrl+0; decision 192).
+        /// Open or close the Network tab (Ctrl+Shift+P, decision 194).
+        OpenNetwork,
         InterfaceLarger,
         InterfaceSmaller,
         InterfaceReset,
@@ -105,8 +107,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrev, None),
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, Some("Workspace")),
         KeyBinding::new("ctrl-shift-b", ToggleFilePanel, Some("Workspace")),
-        KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, Some("Workspace")),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("escape", CloseSettings, Some("Settings")),
         KeyBinding::new("ctrl-shift-n", NewSession, Some("Workspace")),
         KeyBinding::new("ctrl-shift-k", FocusQuickConnect, Some("Workspace")),
@@ -122,6 +124,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-g", ToggleMap, Some("Workspace")),
         KeyBinding::new("ctrl-shift-r", ToggleRecording, Some("Workspace")),
         KeyBinding::new("ctrl-shift-o", OpenMacros, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-p", OpenNetwork, Some("Workspace")),
         KeyBinding::new("escape", CloseMap, Some("MapView")),
         KeyBinding::new("+", MapZoomIn, Some("MapCanvas")),
         KeyBinding::new("=", MapZoomIn, Some("MapCanvas")),

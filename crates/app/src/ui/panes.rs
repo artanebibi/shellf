@@ -37,7 +37,7 @@ impl Render for DividerDrag {
     }
 }
 
-/// What dragging a tab carries (owner feedback item 6): dropped on another tab it
+/// What dragging a tab carries (feedback item 6): dropped on another tab it
 /// reorders, dropped on a pane's edge its panes join that pane's tab.
 #[derive(Clone)]
 pub struct DraggedTab {
@@ -291,7 +291,7 @@ impl PaneArea {
         };
         let multiexec_on = self.services.sessions.borrow().multiexec().is_on();
         let is_focused = id == focused;
-        // Owner feedback: with several panes, the one you type in has an accent frame and
+        // Feedback: with several panes, the one you type in has an accent frame and
         // the others are dimmed. MultiExec panes keep their accent frame.
         let border = if info.multiexec || (framed && is_focused) {
             Some(theme::accent())
@@ -442,7 +442,7 @@ impl PaneArea {
             .min_h(px(0.))
             .overflow_hidden()
             .when_some(border, |d, c| d.border_2().border_color(c))
-            // Owner feedback: the SSH browser follows the connected pane under the pointer.
+            // Feedback: the SSH browser follows the connected pane under the pointer.
             .when(self.window_key == crate::logic::panes::MAIN_WINDOW, |d| {
                 d.on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
                     let services = &this.services;

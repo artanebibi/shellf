@@ -24,7 +24,8 @@ use super::unlock::{UnlockEvent, UnlockView, VaultProblem};
 use super::widgets::{ButtonKind, button, heading, paragraph};
 use super::workspace::{LockRequested, RestoreRequested, WorkspaceView};
 use crate::actions::{
-    FocusNext, FocusPrev, InterfaceLarger, InterfaceReset, InterfaceSmaller, LockNow,
+    FocusNext, FocusPrev, InterfaceLarger, InterfaceReset, InterfaceSmaller, LockNow, NextTab,
+    PrevTab,
 };
 use crate::logic::format::millis;
 use crate::logic::gate::{AfterSetupSave, after_setup_save};
@@ -528,6 +529,18 @@ impl Render for Root {
             .flex()
             .flex_col()
             .on_action(cx.listener(Self::lock_now))
+            // Ctrl+Tab reaches the workspace even when nothing in it has focus (for example
+            // after a click on the title bar).
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                if let Screen::Workspace(view) = &this.screen {
+                    view.update(cx, |w, cx| w.cycle_tabs(true, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                if let Screen::Workspace(view) = &this.screen {
+                    view.update(cx, |w, cx| w.cycle_tabs(false, window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &InterfaceLarger, _, cx| {
                 let size = this
                     .services

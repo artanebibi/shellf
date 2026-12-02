@@ -1,4 +1,4 @@
-//! The light/dark switch in Settings (owner feedback): it moves to the light or dark
+//! The light/dark switch in Settings (feedback): it moves to the light or dark
 //! version of the theme in use, not to the built-in default.
 
 /// Word pairs that tell a theme's light and dark versions apart.

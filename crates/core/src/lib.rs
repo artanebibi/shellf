@@ -24,7 +24,7 @@ pub use model::{
 pub use secret::{Secret, SecretString};
 
 /// The product name. Every user-visible name, file name and folder name derives from this
-/// one constant (decided by the owner on 27 Nov 2026).
+/// one constant (decided on 27 Nov 2026).
 pub const APP_NAME: &str = "shellf";
 
 /// The version of this build, from `Cargo.toml`.

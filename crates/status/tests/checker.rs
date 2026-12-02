@@ -92,7 +92,7 @@ async fn open_and_closed_ports() {
     assert!(checker.take_changes().is_empty());
 }
 
-/// "Check now" on a machine with checks off still checks it once (owner feedback).
+/// "Check now" on a machine with checks off still checks it once (feedback).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn check_once_without_checks_on() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

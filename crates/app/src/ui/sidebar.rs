@@ -764,7 +764,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let single_click = self.services.settings.borrow().sidebar.open_on_single_click;
-        // The saved session of the pane you are typing in (owner feedback: make it visible).
+        // The saved session of the pane you are typing in (feedback: make it visible).
         let typing_in = self
             .services
             .sessions

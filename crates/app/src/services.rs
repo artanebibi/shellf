@@ -68,7 +68,7 @@ pub struct Services {
     /// Notified when sessions change.
     pub sessions_changed: Entity<SessionsChanged>,
     /// The connected pane the pointer last moved over in the main window, with the focused
-    /// pane at that time: the SSH browser shows it until the focus moves (owner feedback).
+    /// pane at that time: the SSH browser shows it until the focus moves (feedback).
     pub browser_hover: Cell<Option<(SessionId, Option<SessionId>)>>,
     /// Notified when the vault's contents change (see [`VaultChanged`]).
     pub vault_changed: Entity<VaultChanged>,

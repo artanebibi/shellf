@@ -28,7 +28,7 @@ use super::theme_picker::{ThemePicker, ThemePickerClosed, has_theme_files};
 use super::widgets::{ButtonKind, button, error_text, tooltip, truncated};
 use crate::actions::{
     CloseTab, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusQuickConnect,
-    NewSession, NextTab, OpenMacros, OpenThemePicker, PrevTab, SplitDown, SplitRight,
+    NewSession, NextTab, OpenMacros, OpenNetwork, OpenThemePicker, PrevTab, SplitDown, SplitRight,
     ToggleFilePanel, ToggleMap, ToggleMultiExec, ToggleRecording, ToggleSidebar,
 };
 use crate::logic::format::auto_lock_status;
@@ -83,6 +83,14 @@ fn panel_resize_handle() -> impl IntoElement {
         .on_drag(PanelResize, |drag, _, _, cx| cx.new(|_| *drag))
 }
 
+/// One tab of the tab bar, for Ctrl+Tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabSlot {
+    Home,
+    Network,
+    Session(TabId),
+}
+
 /// The workspace asks the root view to lock.
 pub struct LockRequested;
 
@@ -99,7 +107,7 @@ pub struct WorkspaceView {
     panes: Entity<PaneArea>,
     /// The pane that had focus when sessions last changed, to follow focus moves.
     last_focused: Option<SessionId>,
-    /// The connected session the SSH browser last opened for (owner feedback: connecting to
+    /// The connected session the SSH browser last opened for (feedback: connecting to
     /// a session, or moving the pointer over its pane, opens the browser on it).
     last_browser: Option<SessionId>,
     quick_connect: Entity<TextField>,
@@ -127,9 +135,13 @@ pub struct WorkspaceView {
     _theme_picker_subscription: Option<Subscription>,
     /// The machine map (spec F13), replacing the terminal area while open.
     map: Option<(Entity<super::map_view::MapView>, Subscription)>,
-    /// The Home tab is in the tab bar (owner feedback item 5; closed with its ×, opened
+    /// The Home tab is in the tab bar (feedback item 5; closed with its ×, opened
     /// again from the title bar).
     home_open: bool,
+    /// The Network tab (decision 194), while open: TCP, UDP and quick checks.
+    network: Option<Entity<super::network::NetworkView>>,
+    /// The Network tab is the selected one.
+    network_active: bool,
     /// The Home tab is the selected one.
     home_active: bool,
     /// A tab's right-click menu.
@@ -287,6 +299,8 @@ impl WorkspaceView {
             theme_picker: None,
             _theme_picker_subscription: None,
             home_open: true,
+            network: None,
+            network_active: false,
             home_active: true,
             tab_menu: None,
             renaming: None,
@@ -391,6 +405,7 @@ impl WorkspaceView {
         // A session opened or another tab took over: leave the Home tab.
         if now.is_some() {
             self.home_active = false;
+            self.network_active = false;
         }
         let overlay = self.settings.is_some()
             || self.connect_form.is_some()
@@ -545,18 +560,99 @@ impl WorkspaceView {
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.services.sessions.borrow_mut().cycle(MAIN_WINDOW, true);
-        self.focus_terminal(window, cx);
-        self.services.notify_sessions(cx);
+        self.cycle_tabs(true, window, cx);
     }
 
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tabs(false, window, cx);
+    }
+
+    /// The tabs of the tab bar in order: Home (when open), then every session tab.
+    fn tab_slots(&self) -> Vec<TabSlot> {
+        let sessions = self.services.sessions.borrow();
+        let mut slots = Vec::new();
+        if self.home_open || sessions.active().is_none() {
+            slots.push(TabSlot::Home);
+        }
+        if self.network.is_some() {
+            slots.push(TabSlot::Network);
+        }
+        slots.extend(
+            sessions
+                .layout()
+                .tabs_in(MAIN_WINDOW)
+                .map(|t| TabSlot::Session(t.id)),
+        );
+        slots
+    }
+
+    /// The selected tab of the tab bar.
+    fn current_slot(&self) -> Option<TabSlot> {
+        if self.network_shown() {
+            return Some(TabSlot::Network);
+        }
+        if self.home_shown() {
+            return Some(TabSlot::Home);
+        }
         self.services
             .sessions
-            .borrow_mut()
-            .cycle(MAIN_WINDOW, false);
-        self.focus_terminal(window, cx);
-        self.services.notify_sessions(cx);
+            .borrow()
+            .layout()
+            .active_tab(MAIN_WINDOW)
+            .map(|t| TabSlot::Session(t.id))
+    }
+
+    /// Ctrl+Tab and Ctrl+Shift+Tab: the next or previous tab, wrapping around. Works from
+    /// anywhere in the window (the root view passes the keys on when nothing has focus).
+    pub fn cycle_tabs(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let slots = self.tab_slots();
+        if slots.is_empty() {
+            return;
+        }
+        let at = self
+            .current_slot()
+            .and_then(|c| slots.iter().position(|s| *s == c))
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1) % slots.len()
+        } else {
+            (at + slots.len() - 1) % slots.len()
+        };
+        self.select_slot(slots[next], window, cx);
+    }
+
+    fn select_slot(&mut self, slot: TabSlot, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
+        match slot {
+            TabSlot::Home => {
+                self.home_open = true;
+                self.home_active = true;
+                self.network_active = false;
+                window.focus(&self.focus_handle);
+            }
+            TabSlot::Network => {
+                let network = match &self.network {
+                    Some(n) => n.clone(),
+                    None => {
+                        let services = self.services.clone();
+                        let view =
+                            cx.new(|cx| super::network::NetworkView::new(services, window, cx));
+                        self.network = Some(view.clone());
+                        view
+                    }
+                };
+                self.network_active = true;
+                network.read(cx).focus(window, cx);
+            }
+            TabSlot::Session(tab) => {
+                self.home_active = false;
+                self.network_active = false;
+                self.services.sessions.borrow_mut().activate_tab(tab);
+                self.focus_terminal(window, cx);
+                self.services.notify_sessions(cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Ctrl+Shift+W: closes the focused pane; the tab closes with its last pane.
@@ -793,6 +889,17 @@ impl WorkspaceView {
             .into_any_element(),
             self.render_macro_item(cx),
             bar_item(
+                "tb-network",
+                "Network",
+                self.network_shown(),
+                true,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_network(&OpenNetwork, window, cx)
+                }),
+            )
+            .tooltip(tooltip("TCP, UDP, port check, ping (Ctrl+Shift+P)"))
+            .into_any_element(),
+            bar_item(
                 "tb-map",
                 "Map",
                 self.map.is_some(),
@@ -961,7 +1068,7 @@ impl WorkspaceView {
         let sessions = self.services.sessions.borrow();
         let layout = sessions.layout();
         let home_shown = self.home_shown();
-        let active_tab = if home_shown {
+        let active_tab = if home_shown || self.network_shown() {
             None
         } else {
             layout.active_tab(MAIN_WINDOW).map(|t| t.id)
@@ -979,7 +1086,7 @@ impl WorkspaceView {
             .border_color(theme::border_subtle())
             .overflow_x_scroll();
         // The corner buttons (close, detach) appear in the tab's top-right corner while
-        // the pointer is over the tab (owner request, 28 Nov 2026).
+        // the pointer is over the tab (requested 28 Nov 2026).
         let corner = |id: &'static str, index: usize, label: &'static str| {
             div()
                 .id((id, index))
@@ -1011,7 +1118,7 @@ impl WorkspaceView {
                 .cursor_pointer()
                 .map(|t| {
                     if active {
-                        // Owner feedback: the tab you are typing in is plain to see.
+                        // Feedback: the tab you are typing in is plain to see.
                         t.bg(theme::bg())
                             .text_color(theme::text())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1021,7 +1128,7 @@ impl WorkspaceView {
                     }
                 })
         };
-        // Owner feedback item 5: the home screen is a tab too, the first one.
+        // Feedback item 5: the home screen is a tab too, the first one.
         if self.home_open || sessions.active().is_none() {
             let group = SharedString::from("tab-home");
             let close = corner("tab-home-close", 0, "\u{d7}")
@@ -1068,12 +1175,86 @@ impl WorkspaceView {
                                 .child(close),
                         )
                     })
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                            if this.home_open {
+                                cx.stop_propagation();
+                                this.home_open = false;
+                                this.home_active = false;
+                                this.initial_focus(window, cx);
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.home_open = true;
-                        this.home_active = true;
-                        this.renaming = None;
-                        window.focus(&this.focus_handle);
-                        cx.notify();
+                        this.select_slot(TabSlot::Home, window, cx);
+                    })),
+            );
+        }
+        // The Network tab (decision 194), after Home.
+        if self.network.is_some() {
+            let shown = self.network_shown();
+            let group = SharedString::from("tab-network");
+            let close = corner("tab-network-close", 0, "\u{d7}")
+                .tooltip(tooltip(
+                    "Close the Network tab (stops every connection in it)",
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.close_network(window, cx);
+                }));
+            bar = bar.child(
+                tab_shell("tab-network".into(), group.clone(), shown)
+                    .pr(px(28.))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(3.))
+                            .when(shown, |line| line.bg(theme::accent())),
+                    )
+                    .when(shown, |t| {
+                        t.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(theme::accent()),
+                        )
+                    })
+                    .child(super::icon::icon(
+                        super::icon::Icon::Activity,
+                        px(theme::height::ICON_SM),
+                        if shown {
+                            theme::accent()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
+                    .child("Network")
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(8.))
+                            .right(px(theme::space::SM))
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .child(close),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_network(window, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.select_slot(TabSlot::Network, window, cx);
                     })),
             );
         }
@@ -1086,7 +1267,7 @@ impl WorkspaceView {
             };
             let is_active = active_tab == Some(tab_id);
             let dot = state_dot(&session.state);
-            // A per-frame copy for drawing (machine data). Owner feedback item 6: never
+            // A per-frame copy for drawing (machine data). Feedback item 6: never
             // the remote window title, which can hold the name of the user's own PC.
             let title =
                 SharedString::from(session.tab_title(tab.name.as_ref().map(|n| n.0.as_str())));
@@ -1204,7 +1385,7 @@ impl WorkspaceView {
                             .child(detach)
                             .child(close),
                     )
-                    // Owner feedback item 6: drag to reorder, or onto a pane's edge to
+                    // Feedback item 6: drag to reorder, or onto a pane's edge to
                     // split there.
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::accent_soft()))
@@ -1218,6 +1399,17 @@ impl WorkspaceView {
                             this.services.notify_sessions(cx);
                         }
                     }))
+                    // A middle click closes the tab, like in a browser.
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.renaming = None;
+                            this.services.sessions.borrow_mut().close_tab(tab_id);
+                            this.services.notify_sessions(cx);
+                            this.initial_focus(window, cx);
+                        }),
+                    )
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -1236,6 +1428,7 @@ impl WorkspaceView {
                         }
                         this.renaming = None;
                         this.home_active = false;
+                        this.network_active = false;
                         this.services.sessions.borrow_mut().activate_tab(tab_id);
                         if e.click_count() >= 2 {
                             this.start_rename(tab_id, window, cx);
@@ -1294,7 +1487,30 @@ impl WorkspaceView {
 
     /// The home screen is on screen: its tab is selected, or no session is open.
     fn home_shown(&self) -> bool {
-        (self.home_open && self.home_active) || self.services.sessions.borrow().active().is_none()
+        !self.network_shown()
+            && ((self.home_open && self.home_active)
+                || self.services.sessions.borrow().active().is_none())
+    }
+
+    /// The Network tab is open and selected.
+    fn network_shown(&self) -> bool {
+        self.network.is_some() && self.network_active
+    }
+
+    /// Closes the Network tab; every connection, server and check in it stops.
+    fn close_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.network = None;
+        self.network_active = false;
+        self.initial_focus(window, cx);
+        cx.notify();
+    }
+
+    fn open_network(&mut self, _: &OpenNetwork, window: &mut Window, cx: &mut Context<Self>) {
+        if self.network_shown() {
+            self.close_network(window, cx);
+        } else {
+            self.select_slot(TabSlot::Network, window, cx);
+        }
     }
 
     /// Double-click or right-click → Rename: an inline field in the tab (memory only).
@@ -1447,6 +1663,11 @@ impl WorkspaceView {
             .map(theme::rgba);
         let area = area.when_some(tab_color, |d, c| d.border_2().border_color(c));
         drop(sessions);
+        if self.network_shown()
+            && let Some(network) = &self.network
+        {
+            return area.border_0().child(network.clone());
+        }
         if self.home_shown() {
             return area.child(self.home.clone());
         }
@@ -1538,7 +1759,7 @@ impl WorkspaceView {
                 LeftPanel::Browser,
                 "SSH browser (Ctrl+Shift+B)",
             ))
-            // Owner feedback: Settings at the bottom left, like VS Code's gear.
+            // Feedback: Settings at the bottom left, like VS Code's gear.
             .child(div().flex_1())
             .child({
                 let open = self.settings.is_some();
@@ -1714,6 +1935,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::toggle_map))
             .on_action(cx.listener(Self::toggle_recording))
             .on_action(cx.listener(Self::open_macros_action))
+            .on_action(cx.listener(Self::open_network))
             .on_drop(cx.listener(Self::drop_files))
             .bg(theme::bg())
             .text_color(theme::text())

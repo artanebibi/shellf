@@ -30,7 +30,7 @@ pub enum Direction {
     Down,
 }
 
-/// Which edge of a pane a dragged tab is dropped on (owner feedback item 6).
+/// Which edge of a pane a dragged tab is dropped on (feedback item 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,

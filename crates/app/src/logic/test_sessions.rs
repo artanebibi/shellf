@@ -1,4 +1,4 @@
-//! Settings → Diagnostics → "Add 200 test sessions" (owner test aid for "200 sessions load
+//! Settings → Diagnostics → "Add 200 test sessions" (a test aid for "200 sessions load
 //! instantly"). Every address is from the documentation-only ranges of RFC 5737
 //! (192.0.2.x, 198.51.100.x, 203.0.113.x), so nothing real is ever reached.
 

@@ -721,7 +721,7 @@ impl SettingsView {
         )
     }
 
-    /// The interface size slider (owner feedback): drag or click on the track; the size
+    /// The interface size slider (feedback): drag or click on the track; the size
     /// applies when the drag ends, so the page does not rescale under the pointer.
     fn render_size_slider(&self, current: u16, cx: &mut Context<Self>) -> impl IntoElement {
         use shellf_core::settings::INTERFACE_SIZE_RANGE;
@@ -1053,7 +1053,7 @@ impl SettingsView {
     }
 
     /// Settings → Diagnostics: a "Test sessions" folder with 200 sessions on
-    /// documentation-only addresses (owner test aid for "200 sessions load instantly").
+    /// documentation-only addresses (a test aid for "200 sessions load instantly").
     fn add_test_sessions(&mut self, cx: &mut Context<Self>) {
         self.test_sessions_note = Some("Adding\u{2026}".into());
         cx.notify();

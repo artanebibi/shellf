@@ -1,4 +1,4 @@
-//! `shellf-complete`: Linux command autocomplete for the terminal (owner feedback item 4).
+//! `shellf-complete`: Linux command autocomplete for the terminal (feedback item 4).
 //! No AI and no network: suggestions come from three sources only.
 //!
 //! 1. A bundled list of common commands, options and one-line descriptions

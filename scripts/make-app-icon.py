@@ -2,7 +2,7 @@
 plus a 128 px PNG the app shows in its title bar and home screen.
 
 The idea: a seashell ("shellf") whose spiral unwinds into a prompt chevron: a blue spiral
-on deep navy, the chevron in near-white (owner, 30 Nov 2026: navy instead of the earlier
+on deep navy, the chevron in near-white (30 Nov 2026: navy instead of the earlier
 copper and charcoal). Small sizes (16 to 24 px) get a simpler, bolder drawing.
 
 Run: python3 scripts/make-app-icon.py crates/app/resources/shellf.ico assets/brand/shellf-128.png

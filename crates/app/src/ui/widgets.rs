@@ -214,7 +214,7 @@ impl DropdownOption {
     }
 }
 
-/// A drop-down list (owner feedback): a field showing the current choice and a chevron;
+/// A drop-down list (feedback): a field showing the current choice and a chevron;
 /// while `open`, the choices float under it (drawn over everything, kept in the window).
 /// The caller keeps the open state: `on_toggle` on the field, `on_dismiss` on a click
 /// outside the list.

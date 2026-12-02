@@ -1,4 +1,4 @@
-//! Command autocomplete per tab (decision 161, owner feedback item 4): the line being
+//! Command autocomplete per tab (decision 161, feedback item 4): the line being
 //! typed, the ranked suggestions and the server's own command names.
 //!
 //! The server's commands come once per connection from `compgen -c` (bash) on a separate

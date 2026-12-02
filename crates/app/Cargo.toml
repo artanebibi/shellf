@@ -21,6 +21,7 @@ shellf-complete.workspace = true
 shellf-geo.workspace = true
 shellf-import.workspace = true
 shellf-highlight.workspace = true
+shellf-net.workspace = true
 shellf-status.workspace = true
 shellf-themes.workspace = true
 # Pure helpers in `src/logic` (text buffer, log file names...) build everywhere so their unit

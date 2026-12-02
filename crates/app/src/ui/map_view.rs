@@ -598,7 +598,7 @@ impl MapView {
         }))
     }
 
-    /// The machine's name above its pin (owner feedback); a bubble shows its first name
+    /// The machine's name above its pin (feedback); a bubble shows its first name
     /// and how many more. Not clickable: clicks and drags pass through to the map.
     fn render_label(&self, c: &Cluster, x: f32, y: f32) -> impl IntoElement {
         let count = c.members.len();

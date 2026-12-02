@@ -42,7 +42,7 @@ pub fn tab_label(user: &str, host: &str, port: u16) -> String {
     }
 }
 
-/// What a tab shows (owner feedback item 6): its own name, else the saved session's name,
+/// What a tab shows (feedback item 6): its own name, else the saved session's name,
 /// else the host or IP address. Never the remote window title (it can hold the name of
 /// the PC the user works on).
 pub fn tab_title(own: Option<&str>, saved_name: Option<&str>, host: &str) -> String {

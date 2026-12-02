@@ -27,19 +27,23 @@ Windows (P-002); per-user MSI installer built with wixl (`scripts/build-msi.sh`,
 keyboard and high-contrast pass, "What shellf protects" note (P-003). Owner tests:
 `docs/testing/M6-manual-tests.md`. Open: P-180, P-181; the MSI is unsigned (code-signing question).
 
-**Owner feedback round, 30 Nov** (decisions 190–191): the title bar moves the window again
+**Feedback round, 30 Nov** (decisions 190–191): the title bar moves the window again
 (focus tracking no longer covers it); text in dialogs and panels wraps or ends in "…" instead
 of running past the box (flex columns can shrink, button rows wrap); "Check now" checks machines
 whose status checks are off, once; machines placed only by country are spread over its main
 landmass, and map pins show the machine name; Settings gear at the bottom of the activity bar.
 
-**Owner feedback round 2, 30 Nov** (decisions 192–193): navy logo; collapse/expand all
+**Feedback round 2, 30 Nov** (decisions 192–193): navy logo; collapse/expand all
 folders; the SSH browser opens for a new connection or the pane under the pointer; "Ping all"
 on a country (right-click on the map or the list); Appearance drop-downs and an interface size
 slider, Ctrl+= / Ctrl+- / Ctrl+0 for the interface size (terminal font: Ctrl+wheel); the
 light/dark switch keeps the theme family; the tab, pane and sidebar row you type in stand out;
 text fixes (Settings header, title bar items, Import
 card, Diagnostics).
+
+**Network tab, 2 Dec** (decision 194, new crate `shellf-net`): port check, ping and name
+lookup; TCP client (telnet mode), TCP server and UDP tools with text or hex payloads, repeat
+timer, text/hex/binary log; Ctrl+Tab cycles every tab, middle click closes a tab.
 
 Acceptance (Roadmap "Done when"): [ ] a MobaXterm user imports their sessions and does a full
 day's SSH work without missing a feature (owner); [ ] the security review has no high findings

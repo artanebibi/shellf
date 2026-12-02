@@ -1,5 +1,5 @@
 //! The file behind "open shellf without the master password on this Windows account"
-//! (decision 144, owner feedback item 8): `device-unlock.bin` in the data folder holds the
+//! (decision 144, feedback item 8): `device-unlock.bin` in the data folder holds the
 //! vault's data key protected by Windows DPAPI for the current Windows user.
 //!
 //! Layout: the magic `SHDU`, a format version byte, then the DPAPI blob. The blob alone is

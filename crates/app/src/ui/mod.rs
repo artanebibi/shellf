@@ -12,6 +12,7 @@ pub mod import;
 pub mod macro_editor;
 pub mod map_view;
 pub mod monitor_bar;
+pub mod network;
 pub mod new_password;
 pub mod panes;
 pub mod password_form;

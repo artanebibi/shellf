@@ -1,5 +1,5 @@
 //! GPU stress mode (`--stress-tabs N`): argument parsing, placeholder terminal text and
-//! tab cycling. It exists only so the owner can read GPU memory with many tabs open.
+//! tab cycling. It exists only so you can read GPU memory with many tabs open.
 
 use std::ops::Range;
 
