@@ -23,5 +23,6 @@ pub mod memory;
 pub mod metrics;
 pub mod ping;
 pub mod registry;
+pub mod sound;
 
 pub use error::WinError;
