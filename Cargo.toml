@@ -6,6 +6,7 @@ members = [
     "crates/core",
     "crates/geo",
     "crates/import",
+    "crates/net",
     "crates/sftp",
     "crates/highlight",
     "crates/ssh",
@@ -31,6 +32,7 @@ shellf-complete = { path = "crates/complete" }
 shellf-core = { path = "crates/core" }
 shellf-geo = { path = "crates/geo" }
 shellf-import = { path = "crates/import" }
+shellf-net = { path = "crates/net" }
 shellf-highlight = { path = "crates/highlight" }
 shellf-sftp = { path = "crates/sftp" }
 shellf-ssh = { path = "crates/ssh" }
