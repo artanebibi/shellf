@@ -45,6 +45,10 @@ card, Diagnostics).
 lookup; TCP client (telnet mode), TCP server and UDP tools with text or hex payloads, repeat
 timer, text/hex/binary log; Ctrl+Tab cycles every tab, middle click closes a tab.
 
+**1.1.0: AI access, 7 Dec** (decision 195, new crate `shellf-mcp`): Claude Code can run
+pre-defined commands on picked machines through `shellf.exe mcp`, with approval, audit log and a
+switch that is off after every start and lock.
+
 Acceptance (Roadmap "Done when"): [ ] a MobaXterm user imports their sessions and does a full
 day's SSH work without missing a feature (owner); [ ] the security review has no high findings
 (the spec asks for a fresh-agent review; not run yet, the owner asked for no reviewer agents to

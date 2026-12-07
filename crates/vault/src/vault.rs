@@ -574,6 +574,7 @@ pub(crate) mod tests {
                 name: "login".into(),
                 text: "sudo -i{enter}{wait 500}".into(),
             }],
+            ai_access: Default::default(),
         }
     }
 

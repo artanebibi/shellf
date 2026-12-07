@@ -4,6 +4,7 @@
 //! compiled for the tests only, which is why unused-code warnings are silenced there.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod ai_access;
 pub mod command_line;
 pub mod device_unlock;
 pub mod file_kinds;

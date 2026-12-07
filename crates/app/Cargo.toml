@@ -21,6 +21,7 @@ shellf-complete.workspace = true
 shellf-geo.workspace = true
 shellf-import.workspace = true
 shellf-highlight.workspace = true
+shellf-mcp.workspace = true
 shellf-net.workspace = true
 shellf-status.workspace = true
 shellf-themes.workspace = true
@@ -33,6 +34,8 @@ zeroize.workspace = true
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
 futures.workspace = true
+getrandom.workspace = true
+uuid.workspace = true
 gpui.workspace = true
 log.workspace = true
 shellf-sftp.workspace = true

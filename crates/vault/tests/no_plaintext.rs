@@ -128,6 +128,7 @@ fn data() -> VaultData {
             name: "ocelot-macro".into(),
             text: "su - armadillo-admin{enter}".into(),
         }],
+        ai_access: Default::default(),
     };
     // Autocomplete history (decision 161) is machine data too.
     let first = data.sessions[0].id;

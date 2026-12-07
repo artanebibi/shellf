@@ -54,6 +54,7 @@ pub enum SettingsEvent {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
+    AiAccess,
     Sessions,
     Security,
     Terminal,
@@ -78,6 +79,7 @@ const NAV: [NavGroup; 3] = [
             (Section::Highlighting, "Highlighting", Icon::Highlighter),
             (Section::Sessions, "Sessions", Icon::Server),
             (Section::Security, "Security", Icon::Shield),
+            (Section::AiAccess, "AI access", Icon::Bot),
         ],
     ),
     (
@@ -174,6 +176,9 @@ pub struct SettingsView {
     /// Keyword highlighting editor, made when its section is shown (holds machine data:
     /// dropped by `wipe`).
     highlight_editor: Option<Entity<HighlightEditor>>,
+    /// Settings → AI access, made when its section is shown (holds machine data: dropped
+    /// by `wipe`).
+    ai_view: Option<Entity<super::settings_ai::AiAccessView>>,
     // Open without the master password on this Windows account (decision 144)
     device_on: bool,
     /// Switching it on: asking for the master password.
@@ -296,6 +301,7 @@ impl SettingsView {
             ticking: false,
             test_sessions_note: None,
             highlight_editor: None,
+            ai_view: None,
             device_on: false,
             device_asking: false,
             device_password,
@@ -354,6 +360,9 @@ impl SettingsView {
         if let Some(editor) = self.highlight_editor.take() {
             editor.update(cx, |e, cx| e.wipe(cx));
         }
+        if let Some(view) = self.ai_view.take() {
+            view.update(cx, |v, cx| v.wipe(cx));
+        }
     }
 
     fn close(&mut self, _: &CloseSettings, _: &mut Window, cx: &mut Context<Self>) {
@@ -383,6 +392,7 @@ impl SettingsView {
                 window.focus(&self.focus_handle);
             }
             Section::Security
+            | Section::AiAccess
             | Section::Sessions
             | Section::Terminal
             | Section::Appearance
@@ -1847,6 +1857,16 @@ impl Render for SettingsView {
                     .get_or_insert_with(|| cx.new(|cx| HighlightEditor::new(services, window, cx)))
                     .clone();
                 div().child(editor)
+            }
+            Section::AiAccess => {
+                let services = self.services.clone();
+                let view = self
+                    .ai_view
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| super::settings_ai::AiAccessView::new(services, window, cx))
+                    })
+                    .clone();
+                div().child(view)
             }
             Section::KnownHosts => self.render_known_hosts(cx),
             Section::Password => self.render_password(),

@@ -99,6 +99,8 @@ pub struct Services {
     pub transfers: shellf_sftp::TransferQueue,
     /// Status checks (spec F14) on the same runtime.
     pub status: Rc<crate::status::StatusService>,
+    /// AI access for Claude Code through `shellf.exe mcp` (decision 195).
+    pub ai: Rc<crate::ai_access::AiAccessService>,
     /// Macro recording and replay (spec F8).
     pub macros: crate::macros::MacroState,
 }
@@ -121,6 +123,7 @@ impl Services {
         let transfers = shellf_sftp::TransferQueue::new(runtime.handle());
         let sessions = RefCell::new(SessionManager::new(runtime.handle().clone(), ui_tx));
         let status = crate::status::StatusService::new(runtime.handle(), cx);
+        let ai = crate::ai_access::AiAccessService::new(cx);
         let sessions_changed = cx.new(|_| SessionsChanged);
         let vault_changed = cx.new(|_| VaultChanged);
         let lock_request = cx.new(|_| LockRequest);
@@ -154,9 +157,11 @@ impl Services {
             lock_request,
             transfers,
             status,
+            ai,
             macros: Default::default(),
         });
         crate::status::StatusService::attach(&services, cx);
+        crate::ai_access::AiAccessService::attach(&services, cx);
         services.clone().start_pump(ui_rx, cx);
         services.apply_window_style();
         services.load_user_themes(cx);
@@ -258,6 +263,7 @@ impl Services {
         self.stop_macro(cx);
         self.clear_highlight();
         self.status.pause(cx);
+        self.ai.switch_off(cx);
         let disconnect = self.settings.borrow().disconnect_on_lock;
         self.close_detached_windows(cx);
         self.sessions.borrow_mut().lock(disconnect);

@@ -83,6 +83,10 @@ id_type!(
     /// Stable id of a saved macro (spec F8).
     MacroId
 );
+id_type!(
+    /// Stable id of a command the AI may run (AI access, decision 195).
+    AiCommandId
+);
 
 /// Everything about the user's machines. The whole structure is encrypted on disk.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, Zeroize)]
@@ -103,6 +107,159 @@ pub struct VaultData {
     pub command_history: Vec<CommandHistory>,
     /// Saved macros (spec F8). Machine data: they can hold typed passwords.
     pub macros: Vec<Macro>,
+    /// What a local AI agent may do through shellf's MCP bridge (decision 195).
+    pub ai_access: AiAccess,
+}
+
+/// How many AI runs the audit log keeps (oldest drop off).
+pub const MAX_AI_LOG: usize = 500;
+
+/// AI access (decision 195): the machines and pre-defined commands a local AI agent (such
+/// as Claude Code through `shellf.exe mcp`) may use. Whether access is switched on is not
+/// stored: it starts off after every unlock.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+#[serde(default)]
+pub struct AiAccess {
+    /// Saved sessions the AI may run commands on.
+    #[zeroize(skip)]
+    pub machines: Vec<SessionId>,
+    /// The only commands it may run, as templates with checked parameters.
+    pub commands: Vec<AiCommand>,
+    /// Ask in shellf before every run (on by default). Not machine data.
+    #[zeroize(skip)]
+    pub ask_before_run: bool,
+    /// The secret the bridge must present; empty until access is first switched on.
+    pub token: SecretString,
+    /// What was asked and what happened, newest last.
+    pub log: Vec<AiLogEntry>,
+}
+
+impl Default for AiAccess {
+    fn default() -> Self {
+        Self {
+            machines: Vec::new(),
+            commands: Vec::new(),
+            ask_before_run: true,
+            token: SecretString::default(),
+            log: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for AiAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiAccess")
+            .field("machines", &self.machines.len())
+            .field("commands", &self.commands.len())
+            .field("ask_before_run", &self.ask_before_run)
+            .field("token", &"[masked]")
+            .field("log", &self.log.len())
+            .finish()
+    }
+}
+
+impl AiAccess {
+    /// Adds a log entry, dropping the oldest beyond [`MAX_AI_LOG`].
+    pub fn record(&mut self, entry: AiLogEntry) {
+        self.log.push(entry);
+        if self.log.len() > MAX_AI_LOG {
+            let extra = self.log.len() - MAX_AI_LOG;
+            for mut old in self.log.drain(..extra) {
+                old.zeroize();
+            }
+        }
+    }
+}
+
+/// One command the AI may run: a template such as `systemctl status {service} --no-pager`
+/// whose `{placeholders}` the AI fills in (checked and quoted before they run).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct AiCommand {
+    #[zeroize(skip)]
+    pub id: AiCommandId,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub template: String,
+}
+
+impl fmt::Debug for AiCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiCommand")
+            .field("id", &self.id)
+            .field("template", &"[masked]")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AiCommand {
+    pub fn new(name: &str, description: &str, template: &str) -> Self {
+        Self {
+            id: AiCommandId::new(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            template: template.to_owned(),
+        }
+    }
+
+    /// A starter set of read-only commands for Linux machines.
+    pub fn examples() -> Vec<Self> {
+        vec![
+            Self::new(
+                "Uptime and load",
+                "How long the machine is up and its load.",
+                "uptime",
+            ),
+            Self::new(
+                "Disk space",
+                "Free space on every mounted file system.",
+                "df -h",
+            ),
+            Self::new("Memory", "Used and free memory in MB.", "free -m"),
+            Self::new(
+                "Top processes",
+                "The 15 processes using the most CPU.",
+                "ps aux --sort=-%cpu | head -n 16",
+            ),
+            Self::new(
+                "Service status",
+                "The state of one systemd service.",
+                "systemctl status {service} --no-pager",
+            ),
+            Self::new(
+                "Service log",
+                "The last lines of one systemd service's log.",
+                "journalctl -u {service} -n {lines:number} --no-pager",
+            ),
+            Self::new(
+                "List a folder",
+                "The files in one folder.",
+                "ls -la {path:path}",
+            ),
+        ]
+    }
+}
+
+/// One AI request in the audit log (machine data: only ever in the vault).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Zeroize)]
+pub struct AiLogEntry {
+    /// When it was asked (Unix time in milliseconds).
+    pub at_unix_ms: u64,
+    pub machine: String,
+    pub command: String,
+    /// The command line as it was to run (empty when it was refused before that).
+    #[serde(default)]
+    pub rendered: String,
+    /// What happened: "ran, exit status 0", "denied in shellf", "refused: …".
+    pub outcome: String,
+}
+
+impl fmt::Debug for AiLogEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiLogEntry")
+            .field("at_unix_ms", &self.at_unix_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A saved macro (spec F8): keys and text written in the macro language of
@@ -202,6 +359,7 @@ impl fmt::Debug for VaultData {
             .field("recent", &self.recent.len())
             .field("command_history", &self.command_history.len())
             .field("macros", &self.macros.len())
+            .field("ai_access", &self.ai_access)
             .finish()
     }
 }
@@ -944,6 +1102,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ai_access_defaults_round_trip_and_log_cap() {
+        // A vault from before AI access opens with it empty and asking first.
+        let old = VaultData::default();
+        let mut bytes = rmp_serde::to_vec_named(&old).unwrap();
+        let data: VaultData = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(data.ai_access.ask_before_run);
+        assert!(data.ai_access.machines.is_empty());
+        bytes.zeroize();
+
+        let mut data = VaultData::default();
+        data.ai_access.commands = AiCommand::examples();
+        data.ai_access.machines = vec![SessionId::new()];
+        data.ai_access.token = SecretString::from("t0ken");
+        data.ai_access.ask_before_run = false;
+        let bytes = rmp_serde::to_vec_named(&data).unwrap();
+        let back: VaultData = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(back == data);
+        let debug = format!("{:?}", back.ai_access);
+        assert!(!debug.contains("t0ken") && !debug.contains("uptime"));
+
+        let mut access = AiAccess::default();
+        for i in 0..MAX_AI_LOG + 7 {
+            access.record(AiLogEntry {
+                at_unix_ms: i as u64,
+                machine: "m".into(),
+                command: "c".into(),
+                rendered: String::new(),
+                outcome: "ran".into(),
+            });
+        }
+        assert_eq!(access.log.len(), MAX_AI_LOG);
+        assert_eq!(access.log[0].at_unix_ms, 7);
+    }
+
+    #[test]
     fn colours_read_and_write_hex() {
         assert_eq!(
             RgbColor::parse_hex("#1E90ff").unwrap(),
@@ -1224,6 +1417,10 @@ mod tests {
                 name: "login".into(),
                 text: "sudo -i{enter}".into(),
             }],
+            ai_access: AiAccess {
+                commands: AiCommand::examples(),
+                ..AiAccess::default()
+            },
         }
     }
 

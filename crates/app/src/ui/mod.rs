@@ -22,6 +22,7 @@ pub mod restore;
 pub mod root;
 pub mod session_form;
 pub mod settings;
+pub mod settings_ai;
 pub mod setup;
 pub mod sidebar;
 pub mod terminal_font;

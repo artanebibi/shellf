@@ -7,6 +7,8 @@ mod logic;
 #[cfg(windows)]
 mod actions;
 #[cfg(windows)]
+mod ai_access;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod appearance;
@@ -35,6 +37,11 @@ mod ui;
 
 #[cfg(windows)]
 fn main() {
+    // `shellf.exe mcp`: the MCP server Claude Code starts (decision 195). No window: it
+    // passes the AI's requests to the running shellf over a pipe and exits with stdin.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        std::process::exit(shellf_mcp::run_stdio());
+    }
     app::run();
 }
 

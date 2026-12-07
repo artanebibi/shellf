@@ -15,11 +15,12 @@ pub use highlight::{
     HighlightChoice, HighlightColor, HighlightRule, HighlightSet, HighlightStyle, new_user_set_id,
 };
 pub use model::{
-    Auth, CommandHistory, ConnectionOptions, Coordinates, CountryCode, CursorStyle, EnvVar,
-    FileOptions, FilePanel, Folder, FolderId, KeyId, KeyKind, KeyOptions, KeyRef, KnownHost,
-    Location, Look, Macro, MacroId, ModelError, NetworkOptions, OnLogin, ProxySettings, ProxyType,
-    RecentOpen, RgbColor, SCHEMA_VERSION, Session, SessionId, StatusMethod, StatusOptions,
-    StoredKey, Tunnel, TunnelId, TunnelKind, VaultData, default_listen_host,
+    AiAccess, AiCommand, AiCommandId, AiLogEntry, Auth, CommandHistory, ConnectionOptions,
+    Coordinates, CountryCode, CursorStyle, EnvVar, FileOptions, FilePanel, Folder, FolderId, KeyId,
+    KeyKind, KeyOptions, KeyRef, KnownHost, Location, Look, MAX_AI_LOG, Macro, MacroId, ModelError,
+    NetworkOptions, OnLogin, ProxySettings, ProxyType, RecentOpen, RgbColor, SCHEMA_VERSION,
+    Session, SessionId, StatusMethod, StatusOptions, StoredKey, Tunnel, TunnelId, TunnelKind,
+    VaultData, default_listen_host,
 };
 pub use secret::{Secret, SecretString};
 

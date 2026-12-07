@@ -30,6 +30,7 @@ icons! {
     Activity => "activity",
     ArrowDown => "arrow-down",
     ArrowUp => "arrow-up",
+    Bot => "bot",
     ChevronDown => "chevron-down",
     ChevronsDownUp => "chevrons-down-up",
     ChevronsUpDown => "chevrons-up-down",

@@ -241,6 +241,7 @@ impl WorkspaceView {
                     SidebarEvent::Edit(id) => this.open_form(FormStart::Edit(*id), window, cx),
                 },
             ),
+            cx.observe(&services.ai.changed, |_, _, cx| cx.notify()),
             cx.observe_in(&services.sessions_changed, window, |this, _, window, cx| {
                 this.follow_focus(window, cx);
                 this.follow_browser();
@@ -565,6 +566,107 @@ impl WorkspaceView {
 
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
         self.cycle_tabs(false, window, cx);
+    }
+
+    /// AI access (decision 195): the oldest run waiting for Allow or Deny, over everything.
+    fn render_ai_approval(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (id, machine, command, line, left) = self.services.ai.first_approval()?;
+        let more = self.services.ai.approvals_waiting().saturating_sub(1);
+        let services = self.services.clone();
+        let deny_services = self.services.clone();
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(theme::text::SM))
+                .text_color(theme::text_muted())
+                .child(text)
+        };
+        let card = div()
+            .id("ai-approval")
+            .w(px(520.))
+            .max_w(gpui::relative(0.94))
+            .flex()
+            .flex_col()
+            .gap(px(theme::space::MD))
+            .p(px(20.))
+            .rounded(px(theme::radius::LG))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::accent())
+            .shadow_md()
+            .child(
+                div()
+                    .text_size(px(theme::text::LG))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("The AI wants to run a command"),
+            )
+            .child(label("Machine"))
+            .child(truncated(SharedString::from(machine)).font_weight(gpui::FontWeight::MEDIUM))
+            .child(label("Command"))
+            .child(truncated(SharedString::from(command)))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .p(px(theme::space::MD))
+                    .rounded(px(theme::radius::MD))
+                    .bg(theme::field_bg())
+                    .border_1()
+                    .border_color(theme::border())
+                    .font_family(super::terminal_font::FAMILY)
+                    .text_size(px(theme::text::SM))
+                    .child(SharedString::from(line)),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::text::SM))
+                    .text_color(theme::text_muted())
+                    .child(SharedString::from(format!(
+                        "Denied by itself in about {left} s if nobody answers.{}",
+                        if more > 0 {
+                            format!(" {more} more waiting.")
+                        } else {
+                            String::new()
+                        }
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(button(
+                        "ai-deny",
+                        "Deny",
+                        ButtonKind::Normal,
+                        true,
+                        move |_, _, cx| {
+                            crate::ai_access::AiAccessService::decide(&deny_services, id, false, cx)
+                        },
+                    ))
+                    .child(button(
+                        "ai-allow",
+                        "Allow",
+                        ButtonKind::Primary,
+                        true,
+                        move |_, _, cx| {
+                            crate::ai_access::AiAccessService::decide(&services, id, true, cx)
+                        },
+                    )),
+            );
+        let _ = cx;
+        Some(
+            div()
+                .id("ai-approval-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::overlay_scrim())
+                .occlude()
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// The tabs of the tab bar in order: Home (when open), then every session tab.
@@ -1998,6 +2100,7 @@ impl Render for WorkspaceView {
                 d.child(div().absolute().top(px(48.)).right(px(16.)).child(picker))
             })
             .children(self.render_tab_menu(cx))
+            .children(self.render_ai_approval(cx))
     }
 }
 
