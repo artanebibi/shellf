@@ -520,7 +520,7 @@ checksum = "144e573728da132683b9488acd528274c790e07fc06ff81ee29f9d8f8b1041e0"
 dependencies = [
  "blowfish",
  "pbkdf2 0.13.0",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -1481,7 +1481,7 @@ dependencies = [
  "ed25519",
  "rand_core 0.10.1",
  "serde",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "signature",
  "subtle",
  "zeroize",
@@ -3677,7 +3677,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3691,7 +3691,7 @@ dependencies = [
  "fiat-crypto",
  "primefield",
  "primeorder",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3705,7 +3705,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3721,7 +3721,7 @@ dependencies = [
  "futures",
  "log",
  "rand 0.10.4",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "windows 0.62.2",
@@ -3870,9 +3870,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
@@ -3914,7 +3914,7 @@ dependencies = [
  "pbkdf2 0.13.0",
  "rand_core 0.10.1",
  "scrypt",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "spki",
 ]
 
@@ -4585,7 +4585,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "signature",
  "spki",
  "zeroize",
@@ -4647,7 +4647,7 @@ dependencies = [
  "scrypt",
  "sec1",
  "sha1",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "sha3",
  "signature",
  "spki",
@@ -4737,7 +4737,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "915e33dccbe7deb2b8a342dc4c517503fe85e0230ddbae40a4fb0220493dad9b"
 dependencies = [
  "globset",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "walkdir",
 ]
 
@@ -4954,7 +4954,7 @@ dependencies = [
  "cfg-if",
  "pbkdf2 0.13.0",
  "salsa20",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -5068,9 +5068,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap",
@@ -5175,9 +5175,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -5208,11 +5208,12 @@ dependencies = [
 
 [[package]]
 name = "shellf-app"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "embed-resource",
  "futures",
+ "getrandom 0.4.3",
  "gpui",
  "log",
  "shellf-complete",
@@ -5220,6 +5221,7 @@ dependencies = [
  "shellf-geo",
  "shellf-highlight",
  "shellf-import",
+ "shellf-mcp",
  "shellf-net",
  "shellf-sftp",
  "shellf-ssh",
@@ -5229,12 +5231,13 @@ dependencies = [
  "shellf-vault",
  "shellf-win",
  "tokio",
+ "uuid",
  "zeroize",
 ]
 
 [[package]]
 name = "shellf-complete"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -5243,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-core"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -5257,14 +5260,14 @@ dependencies = [
 
 [[package]]
 name = "shellf-geo"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "shellf-core",
 ]
 
 [[package]]
 name = "shellf-highlight"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "regex",
  "shellf-core",
@@ -5273,15 +5276,27 @@ dependencies = [
 
 [[package]]
 name = "shellf-import"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "shellf-core",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "shellf-mcp"
+version = "1.1.0"
+dependencies = [
+ "futures",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "shellf-net"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "futures",
  "log",
@@ -5290,7 +5305,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-sftp"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "log",
  "russh-sftp",
@@ -5303,12 +5318,12 @@ dependencies = [
 
 [[package]]
 name = "shellf-ssh"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "base64ct",
  "log",
  "russh",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "shellf-core",
  "tempfile",
  "thiserror 2.0.21",
@@ -5318,7 +5333,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-status"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "log",
  "shellf-core",
@@ -5328,7 +5343,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-term"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "log",
@@ -5337,7 +5352,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-themes"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "log",
  "serde",
@@ -5349,7 +5364,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-vault"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "argon2",
  "blake2",
@@ -5372,7 +5387,7 @@ dependencies = [
 
 [[package]]
 name = "shellf-win"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "thiserror 2.0.21",
  "windows 0.61.3",
@@ -5579,7 +5594,7 @@ dependencies = [
  "rsa",
  "sec1",
  "sha1",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "signature",
  "ssh-cipher",
  "ssh-encoding",
@@ -5879,7 +5894,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand 2.5.0",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -7140,7 +7155,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.1.0"
 
 [[package]]
 name = "y4m"

@@ -6,6 +6,7 @@ members = [
     "crates/core",
     "crates/geo",
     "crates/import",
+    "crates/mcp",
     "crates/net",
     "crates/sftp",
     "crates/highlight",
@@ -19,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -32,6 +33,7 @@ shellf-complete = { path = "crates/complete" }
 shellf-core = { path = "crates/core" }
 shellf-geo = { path = "crates/geo" }
 shellf-import = { path = "crates/import" }
+shellf-mcp = { path = "crates/mcp" }
 shellf-net = { path = "crates/net" }
 shellf-highlight = { path = "crates/highlight" }
 shellf-sftp = { path = "crates/sftp" }
