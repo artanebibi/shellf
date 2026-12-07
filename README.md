@@ -1,100 +1,186 @@
-# shellf
+<div align="center">
 
-A native Windows SSH client written in Rust with the GPUI framework: the SSH part of
-MobaXterm with a clearer UI and no session limits, plus an encrypted vault behind a master
-password, easy themes, keyword highlighting, a local machine map and live status checks.
+```
+███████╗██╗  ██╗███████╗██╗     ██╗     ███████╗
+██╔════╝██║  ██║██╔════╝██║     ██║     ██╔════╝
+███████╗███████║█████╗  ██║     ██║     █████╗
+╚════██║██╔══██║██╔══╝  ██║     ██║     ██╔══╝
+███████║██║  ██║███████╗███████╗███████╗██║
+╚══════╝╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝╚═╝
+         your machines, one window, zero leaks
+```
 
-- Full spec: [`docs/SPEC.md`](docs/SPEC.md)
-- Agent brief: [`CLAUDE.md`](CLAUDE.md)
-- Progress and open items: [`PROGRESS.md`](PROGRESS.md)
-- Decisions: [`docs/decisions/`](docs/decisions/)
+**A native SSH workbench for Windows, written in Rust.**
+Terminals, files, tunnels, a world map of your servers, a network playground,
+and an AI that can only touch what you allow, all behind one master password.
 
-Windows 10 (1903+) and Windows 11, 64-bit only.
+`v1.1.0` · Windows 10 (1903+) and 11 · x64 · MIT or Apache-2.0
 
-## Try it
+</div>
 
-`shellf.exe` is a single file: nothing else to install. Put it in a folder and
-double-click it, or use the installer `shellf-x64.msi` (CI artifact
-`shellf-windows-x64-msi`): it installs for your Windows account only, with no admin prompt,
-into `%LOCALAPPDATA%\Programs\shellf` with a Start-menu entry; uninstalling (Settings →
-Apps) never touches your vault in `%APPDATA%\shellf`. Builds are not code-signed yet, so
-Windows SmartScreen may say "Windows protected your PC": click **More info**, then
-**Run anyway**.
+---
 
-Accessibility: shellf works with the keyboard alone and follows Windows high-contrast mode,
-but screen readers cannot read it yet (its UI framework, GPUI, has no accessibility support;
-decision 183).
+## Why shellf
 
-Where to get it: from GitHub Actions (each run's **Artifacts**, `shellf-windows-x64`), or a
-test build made on the Linux dev box (`scripts/build-windows-exe-on-linux.sh`, decision 039).
+Most SSH clients either look like 2005 or leave your server list in a plain file anyone can
+copy. shellf does neither:
 
-## Building and checks
+- **Native and fast.** Pure Rust on the GPU-drawn [GPUI](https://www.gpui.rs) framework. No
+  Electron, no web views, one `shellf.exe` with nothing to install.
+- **Locked by default.** Hosts, users, passwords, keys, known hosts, macros, logs, even where
+  your machines sit on the map: all of it lives in one encrypted vault. Until you type the
+  master password, the app shows nothing but the unlock screen.
+- **Quiet.** No telemetry, no update checks, no map tiles, no web fonts. The only network
+  traffic is the connections you start.
 
-### What you need on Windows
+## What's inside
 
-- **Rust**, installed with [rustup](https://rustup.rs) (the official Rust installer). The
-  exact Rust version is pinned in `rust-toolchain.toml`; rustup downloads it by itself the
-  first time you build.
-- **Visual Studio 2022 Build Tools** (free, from Microsoft) with the **"Desktop development
-  with C++"** workload and a **Windows 10 or 11 SDK** ticked. This gives Rust the linker (the
-  tool that turns compiled code into an `.exe`) and `fxc.exe`, the shader compiler GPUI uses
-  for the graphics code that runs on the GPU.
+### Terminal and sessions
+- Tabs, split panes (up to four per tab) and detachable windows; drag tabs to reorder or to
+  split. Ctrl+Tab walks through every tab, a middle click closes one.
+- **MultiExec**: type once into several panes.
+- Saved sessions in folders with colours, icons and per-session themes; quick connect with
+  `user@host:port`.
+- Jump hosts, SOCKS/HTTP proxies, keys, agent, keyboard-interactive, auto-reconnect.
+- Command autocomplete from your history and the server's commands.
+- Keyword highlighting (errors in red, IPs, dates and your own rules).
+- **Macros**: record keystrokes, edit them, replay them into one pane or all of them.
+- Remote monitoring bar under each pane: CPU, memory, disk and network at a glance.
+- Import from MobaXterm, OpenSSH `ssh_config` and PuTTY.
 
-### Build
+### SSH browser
+- SFTP file panel that **follows every `cd`** you type, with no shell setup needed: after each
+  command shellf asks the server where your terminal is.
+- **Live**: files you create, delete or unzip from the terminal appear within seconds.
+- Drag files onto folders to move them, drop files from Windows to upload, rename, chmod,
+  new file or folder.
+- **Double-click a file to edit it in vim** on the server, in its own window.
 
-The easy way, in PowerShell from the repository folder:
+### Network tab (new in 1.1)
+A playground for everything you used to type `telnet`, `nc` or `Test-NetConnection` for:
+- **Quick checks**: port check (lists and ranges), ping, name lookup.
+- **TCP client** with telnet mode, **TCP server** with many clients (send to one or all,
+  echo back), **UDP** socket.
+- Payloads as text (with `\r \n \xHH`) or hex, any line ending, send once or repeat on a timer.
+- Log as text, hex or binary with millisecond times, byte counters and an optional beep.
+
+### AI access (new in 1.1)
+Let [Claude Code](https://code.claude.com) run commands on your machines, on your terms:
+- You pick the **machines** it may use and the **only commands** it may run, as templates
+  like `systemctl status {service}` or `journalctl -u {service} -n {lines:number}`. Every
+  value is checked and quoted, so it can never add a second command.
+- **Ask before every run** (on by default): the exact command line, Allow or Deny.
+- Off after every start and lock; a full audit log in the vault; no network listener (Claude
+  Code starts `shellf.exe mcp`, which talks to shellf through a local pipe with a secret key).
+
+### Map and status
+- A world map of your machines, placed by city or spread across their country, with names on
+  the pins. Map and city data ship inside the app.
+- Live status checks (ping and/or port), "Check now", and **Ping all** for a whole country.
+
+### Vault and security
+- Argon2id key derivation, ChaCha20-Poly1305 encryption, keys kept out of the page file.
+- Recovery key, encrypted backup and restore, auto-lock on idle, Windows lock and sleep.
+- Optional unlock with your Windows account (DPAPI) instead of the master password.
+
+### Looks
+- Theme picker with live preview, light and dark window themes, a warm built-in pair,
+  imported themes, a theme editor.
+- Interface size slider, or Ctrl+= / Ctrl+- / Ctrl+0 from anywhere.
+- Keyboard-only use and Windows high-contrast mode.
+
+## Quick start
+
+1. Get `shellf.exe` (or `shellf-x64.msi`) from the latest successful run under
+   **Actions → Artifacts**.
+2. Run it, choose a master password, and write down the recovery key.
+3. Press **Ctrl+Shift+N** for a new session, or type `user@host` into the box at the top.
+
+The MSI installs for your account only (no admin prompt) into
+`%LOCALAPPDATA%\Programs\shellf`; uninstalling never touches your vault in `%APPDATA%\shellf`.
+Builds are not code-signed yet, so SmartScreen may say "Windows protected your PC": click
+**More info**, then **Run anyway**.
+
+**Portable mode:** create a folder named `data` next to `shellf.exe` and everything stays in
+there. Handy for a USB stick.
+
+## Shortcuts
+
+| Keys | What it does |
+| --- | --- |
+| Ctrl+Shift+N | New session |
+| Ctrl+Shift+K | Quick connect |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Shift+W | Close the pane or tab |
+| Ctrl+Shift+D / Ctrl+Shift+E | Split right / down |
+| Ctrl+Shift+M | MultiExec |
+| Ctrl+Shift+S / Ctrl+Shift+B | Sessions panel / SSH browser |
+| Ctrl+Shift+G | Machine map |
+| Ctrl+Shift+P | Network tab |
+| Ctrl+Shift+T | Theme picker |
+| Ctrl+Shift+R / Ctrl+Shift+O | Record a macro / macro editor |
+| Ctrl+Shift+F | Search the scrollback |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Interface size |
+| Ctrl+mouse wheel | Terminal font size |
+| Ctrl+Shift+L | Lock now |
+
+## Building
+
+### On Windows
+
+You need **Rust** ([rustup](https://rustup.rs); the version is pinned in
+`rust-toolchain.toml`) and **Visual Studio 2022 Build Tools** with "Desktop development with
+C++" and a Windows 10/11 SDK (for the linker and `fxc.exe`, GPUI's shader compiler). Then:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 ```
 
-The script checks the prerequisites, finds `fxc.exe`, builds, and prints where the exe is.
-By hand, the same thing is:
+The exe lands in `target\release\shellf.exe`.
 
-```powershell
-$env:GPUI_FXC_PATH = "C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64\fxc.exe"
-cargo build --release -p shellf-app
-```
+### On Linux
 
-The program lands in `target\release\shellf.exe`. It is a single file; copy it anywhere.
-
-**Portable mode:** create a folder named `data` next to `shellf.exe`, and shellf keeps all
-its files there instead of in `%APPDATA%\shellf\` (decision 012). Handy for a USB stick.
-
-### Download a build from CI
-
-Every push is built on GitHub's Windows machines. Open the repository's **Actions** tab,
-click the latest successful run, and download **shellf-windows-x64** from the **Artifacts**
-section at the bottom (it is a zip holding `shellf.exe`; kept for 14 days).
-
-CI runs `cargo fmt --check`, `cargo clippy -D warnings`, a release build with zero warnings,
-`cargo test`, and `cargo deny check` (licences, advisories, banned crates, sources).
-
-### Developing on Linux
-
-The logic crates (`core`, `vault`) build and test natively on Linux; the app and
-`shellf-win` are checked for Windows with [cargo-xwin](https://github.com/rust-cross/cargo-xwin),
-which downloads Microsoft's Windows SDK libraries so Rust can cross-compile. Install it and
-cargo-deny with `cargo install cargo-xwin cargo-deny`, then run the full suite:
+The logic crates build and test natively; the Windows build is checked with
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```bash
+cargo install cargo-xwin cargo-deny
 scripts/check-linux.sh
 ```
 
-It runs fmt, native clippy and tests, Windows clippy and a Windows test build through
-cargo-xwin, and cargo-deny, and prints a PASS/FAIL summary. `CARGO_TARGET_DIR` is respected.
+That runs fmt, clippy and tests on both targets plus cargo-deny and prints a PASS/FAIL
+summary. `scripts/build-windows-exe-on-linux.sh` makes a test exe; official builds come from
+CI or a Windows PC.
 
-A plain `cargo xwin build` exe made on Linux cannot be shipped: GPUI precompiles its
-shaders only on Windows, and a debug exe reads shader source from a path on the build
-machine (decision 003). For a ready-to-run **test** exe, use
-`scripts/build-windows-exe-on-linux.sh`: it builds against a patched copy of GPUI that
-compiles the shaders at start-up with Windows' own `d3dcompiler_47.dll` (decision 039) and
-writes `dist/shellf-<version>-<commit>-test.exe`. Official builds come from CI or a
-Windows PC.
+### CI
+
+Every push runs `cargo fmt --check`, `cargo clippy -D warnings`, a release build with zero
+warnings, `cargo test`, SSH integration tests against a real OpenSSH server, `cargo deny
+check`, and builds the MSI.
+
+## Under the hood
+
+| Crate | Job |
+| --- | --- |
+| `app` | The GPUI user interface |
+| `core` | Data model, settings, paths |
+| `vault` | Encryption and the vault file |
+| `ssh` | SSH sessions (russh), tunnels |
+| `term` | Terminal emulation (alacritty_terminal) |
+| `sftp` | File browser and transfers |
+| `net` | Network tab: TCP, UDP, port checks |
+| `mcp` | AI access: command templates, MCP server, pipe |
+| `status` | Status checks |
+| `geo` | Offline map and city data |
+| `highlight`, `complete`, `import`, `themes` | Highlighting, autocomplete, importers, themes |
+| `win` | The only place with Windows API calls |
+
+Design notes live in [`docs/decisions/`](docs/decisions/), progress in
+[`PROGRESS.md`](PROGRESS.md), the full spec in [`docs/SPEC.md`](docs/SPEC.md).
 
 ## Licence
 
-shellf is open source, under the MIT licence or the Apache Licence 2.0, at your choice
-(`LICENSE-MIT`, `LICENSE-APACHE`, decision 060). Bundled third-party parts keep their own
-licences and are credited on the About screen: the Cascadia Mono font (SIL Open Font
-License) and the EFF word list used for recovery keys (CC BY 4.0).
+MIT or Apache-2.0, at your choice (`LICENSE-MIT`, `LICENSE-APACHE`). Bundled parts keep their
+own licences and are credited on the About screen: Cascadia Mono (SIL Open Font License),
+Lucide icons (ISC), Natural Earth borders (public domain), GeoNames cities (CC BY 4.0) and
+the EFF word list for recovery keys (CC BY 4.0).
