@@ -8,6 +8,11 @@
 //!   `.bashrc` of Debian and Ubuntu sets for xterm-like terminals.
 //!
 //! Once an OSC 7 has been seen, titles are ignored for that session.
+//!
+//! Many shells send neither, so the app also asks the server after each command
+//! ([`CWD_PROBE`], decision 196): over a side channel of the same SSH connection it reads, in
+//! Linux's `/proc`, the folder of whatever runs in the front of the terminal. That needs no
+//! shell setup and also sees nested shells.
 
 /// The longest OSC payload kept; longer ones are skipped.
 const MAX_OSC: usize = 4096;
@@ -53,6 +58,11 @@ impl CwdTracker {
             overflow: false,
             seen_osc7: false,
         }
+    }
+
+    /// An OSC 7 was seen: the shell reports its folder itself after every prompt.
+    pub fn saw_osc7(&self) -> bool {
+        self.seen_osc7
     }
 
     /// Feeds output bytes; returns the last folder reported in them, if any.
@@ -135,6 +145,50 @@ impl CwdTracker {
     }
 }
 
+/// The shell script run on the server (through `sh -c`) to find the terminal's folder.
+///
+/// It walks up from itself to the SSH server process of this connection (`sshd` or
+/// `sshd-session`), finds that process's child that owns a terminal (the login shell), and
+/// prints the folder of the terminal's foreground process group: the innermost shell at a
+/// prompt (after `bash`, `su` or `cd`), or the running program. Prints nothing when that
+/// folder cannot be read (another user's shell after `sudo -i`, or no `/proc`).
+pub const CWD_PROBE: &str = r#"p=$$
+while [ "$p" -gt 1 ]; do
+  case "$(cat /proc/$p/comm 2>/dev/null)" in sshd*) break ;; esac
+  p=$(sed 's/.*) //' /proc/$p/stat 2>/dev/null | cut -d' ' -f2)
+  [ -n "$p" ] || exit 1
+done
+[ "$p" -gt 1 ] || exit 1
+kids=$(cat /proc/$p/task/*/children 2>/dev/null)
+if [ -z "$kids" ]; then
+  for d in /proc/[0-9]*; do
+    s=$(sed 's/.*) //' "$d/stat" 2>/dev/null) || continue
+    set -- $s
+    [ "$2" = "$p" ] && kids="$kids ${d#/proc/}"
+  done
+fi
+for k in $kids; do
+  s=$(sed 's/.*) //' "/proc/$k/stat" 2>/dev/null) || continue
+  set -- $s
+  if [ "$5" != 0 ] && [ "$6" -gt 0 ] 2>/dev/null; then
+    readlink "/proc/$6/cwd" && exit 0
+  fi
+done
+exit 1"#;
+
+/// [`CWD_PROBE`] wrapped for an SSH exec request: one `sh -c` word, whatever the login
+/// shell is.
+pub fn cwd_probe_command() -> String {
+    format!("sh -c '{}'", CWD_PROBE.replace('\'', "'\\''"))
+}
+
+/// The folder in the probe's output: its first line, if it is an absolute path.
+pub fn parse_probe(output: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(output).ok()?;
+    let line = text.lines().next()?.trim_end_matches('\r');
+    (line.starts_with('/') && !line.contains('\0')).then(|| line.to_owned())
+}
+
 /// The path of an OSC 7 URL: `file://host/some%20path` gives `/some path`.
 fn osc7_path(url: &str) -> Option<String> {
     let (_, after) = url.split_once("://")?;
@@ -178,6 +232,42 @@ fn title_folder(title: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn probe_output_is_parsed() {
+        assert_eq!(
+            parse_probe(b"/home/ann/src\n"),
+            Some("/home/ann/src".to_owned())
+        );
+        assert_eq!(parse_probe(b"/srv/a b\r\n"), Some("/srv/a b".to_owned()));
+        assert_eq!(parse_probe(b""), None);
+        assert_eq!(parse_probe(b"readlink: Permission denied\n"), None);
+        assert_eq!(parse_probe(b"relative\n"), None);
+    }
+
+    /// The probe is valid shell and, outside an SSH session, prints nothing and fails
+    /// quietly (the real case is checked against OpenSSH, see decision 196).
+    #[cfg(unix)]
+    #[test]
+    fn probe_script_runs_quietly_without_sshd() {
+        let syntax = std::process::Command::new("sh")
+            .args(["-n", "-c", CWD_PROBE])
+            .output()
+            .expect("sh");
+        assert!(syntax.status.success(), "{:?}", syntax);
+        let command = cwd_probe_command();
+        assert!(command.starts_with("sh -c '"));
+        let run = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .output()
+            .expect("sh");
+        assert!(run.stdout.is_empty() || parse_probe(&run.stdout).is_some());
+        assert!(
+            run.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
     use super::*;
 
     #[test]

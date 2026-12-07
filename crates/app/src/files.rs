@@ -25,6 +25,9 @@ pub struct TabFiles {
     pub request: u64,
     /// A note about the last operation (for example "Permissions changed.").
     pub note: Option<String>,
+    /// The folder may have changed on the server (a command ran, or the poll is due): it
+    /// is read again quietly (decision 196).
+    pub stale: bool,
 }
 
 impl TabFiles {

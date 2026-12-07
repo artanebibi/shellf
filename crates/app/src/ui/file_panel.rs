@@ -59,7 +59,37 @@ pub struct FilePanel {
     polling: bool,
     /// Finished uploads already followed by a refresh.
     refreshed: HashSet<u64>,
+    /// When the panel was last drawn: the poll only runs while it is on screen.
+    last_render: std::cell::Cell<std::time::Instant>,
+    _poll: gpui::Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// While the panel is on screen, its folder is read again this often, so files made or
+/// deleted on the server (from the terminal or elsewhere) show up (decision 196).
+const POLL_EVERY: Duration = Duration::from_secs(4);
+
+/// What dragging a file or folder in the panel carries: dropped on a folder row (or `..`),
+/// it moves there.
+#[derive(Clone)]
+struct DraggedEntry {
+    session: SessionId,
+    dir: String,
+    name: String,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(theme::space::MD))
+            .py(px(2.))
+            .rounded(px(theme::radius::MD))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::accent())
+            .text_size(px(theme::text::SM))
+            .child(SharedString::from(self.name.clone()))
+    }
 }
 
 impl FilePanel {
@@ -100,6 +130,25 @@ impl FilePanel {
             confirm_delete: None,
             polling: false,
             refreshed: HashSet::new(),
+            last_render: std::cell::Cell::new(std::time::Instant::now()),
+            _poll: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(POLL_EVERY).await;
+                    let alive = this.update(cx, |this, cx| {
+                        if this.last_render.get().elapsed() < POLL_EVERY
+                            && let Some(id) = this.active()
+                            && let Some(s) = this.services.sessions.borrow_mut().get_mut(id)
+                            && s.files.dir.is_some()
+                        {
+                            s.files.stale = true;
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }),
             _subscriptions: subscriptions,
         }
     }
@@ -150,6 +199,7 @@ impl FilePanel {
             Open(shellf_ssh::SessionHandle, String),
             List(Remote, String),
             Follow(Remote, String),
+            Relist(Remote, String),
         }
         let need = {
             let mut sessions = self.services.sessions.borrow_mut();
@@ -182,9 +232,13 @@ impl FilePanel {
                         CwdReport::Title(t) => path::resolve_reported(&t, &home),
                     });
                     match (wanted, &files.dir) {
-                        (Some(w), Some(dir)) if &w == dir => None,
-                        (Some(w), _) => Some(Need::Follow(remote.clone(), w)),
+                        (Some(w), Some(dir)) if &w != dir => Some(Need::Follow(remote.clone(), w)),
+                        (Some(w), None) => Some(Need::Follow(remote.clone(), w)),
                         (None, None) if !files.loading => Some(Need::List(remote.clone(), home)),
+                        (_, Some(dir)) if files.stale && !files.loading => {
+                            files.stale = false;
+                            Some(Need::Relist(remote.clone(), dir.clone()))
+                        }
                         _ => None,
                     }
                 }
@@ -195,6 +249,7 @@ impl FilePanel {
             Some(Need::List(remote, dir)) | Some(Need::Follow(remote, dir)) => {
                 self.list(id, remote, dir, cx)
             }
+            Some(Need::Relist(remote, dir)) => self.relist(id, remote, dir, cx),
             None => {}
         }
     }
@@ -276,6 +331,79 @@ impl FilePanel {
         );
     }
 
+    /// Reads the shown folder again without a loading state: the listing only changes (and
+    /// the selection stays) when the server's folder changed.
+    fn relist(&mut self, id: SessionId, remote: Remote, dir: String, cx: &mut Context<Self>) {
+        let request = {
+            let mut sessions = self.services.sessions.borrow_mut();
+            let Some(s) = sessions.get_mut(id) else {
+                return;
+            };
+            s.files.request += 1;
+            s.files.request
+        };
+        self.run(
+            async move {
+                let entries = remote.list(&dir).await;
+                (dir, entries)
+            },
+            cx,
+            move |this, (dir, entries), cx| {
+                let mut sessions = this.services.sessions.borrow_mut();
+                let Some(s) = sessions.get_mut(id) else {
+                    return;
+                };
+                if s.files.request != request || s.files.dir.as_deref() != Some(dir.as_str()) {
+                    return;
+                }
+                let Ok(entries) = entries else {
+                    return;
+                };
+                if entries != s.files.entries {
+                    if let Some(sel) = &s.files.selected
+                        && !entries.iter().any(|e| &e.name == sel)
+                    {
+                        s.files.selected = None;
+                    }
+                    s.files.entries = entries;
+                    drop(sessions);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Drag and drop in the panel: moves `entry` into folder `to` (decision 196).
+    fn move_into(&mut self, entry: &DraggedEntry, to: String, cx: &mut Context<Self>) {
+        let Some((id, remote, _)) = self.here() else {
+            return;
+        };
+        if id != entry.session {
+            return;
+        }
+        let from = path::join(&entry.dir, &entry.name);
+        // Not onto itself, not into its own subfolder, not where it already is.
+        if to == entry.dir || to == from || to.starts_with(&format!("{from}/")) {
+            return;
+        }
+        let dest = path::join(&to, &entry.name);
+        let name = entry.name.clone();
+        self.run(
+            async move { remote.rename(&from, &dest).await },
+            cx,
+            move |this, result, cx| {
+                if let Some(s) = this.services.sessions.borrow_mut().get_mut(id) {
+                    s.files.note = Some(match result {
+                        Ok(()) => format!("Moved {name} to {to}."),
+                        Err(e) => e.0,
+                    });
+                    s.files.stale = true;
+                }
+                cx.notify();
+            },
+        );
+    }
+
     /// The focused tab's SFTP session and folder.
     fn here(&self) -> Option<(SessionId, Remote, String)> {
         let id = self.active()?;
@@ -330,7 +458,7 @@ impl FilePanel {
                     cx,
                     move |this, is_dir, cx| match is_dir {
                         Ok(true) => this.list(id, remote, full, cx),
-                        Ok(false) => this.download(name, cx),
+                        Ok(false) => this.services.open_in_editor(id, &full, cx),
                         Err(e) => {
                             if let Some(s) = this.services.sessions.borrow_mut().get_mut(id) {
                                 s.files.note = Some(e.0);
@@ -340,7 +468,11 @@ impl FilePanel {
                     },
                 );
             }
-            _ => self.download(name, cx),
+            // Decision 196: a file opens in vim on the server, in a window of its own.
+            _ => {
+                let _ = name;
+                self.services.open_in_editor(id, &full, cx)
+            }
         }
     }
 
@@ -590,6 +722,7 @@ impl FilePanel {
             return Vec::new();
         };
         let has_parent = dir != "/";
+        let session_id = self.active();
         let offset = usize::from(has_parent);
         let count = files.entries.len();
         let dirs = files
@@ -614,8 +747,13 @@ impl FilePanel {
         for i in range {
             if has_parent && i == 0 {
                 let up = path::parent(dir);
+                let drop_to = up.clone();
                 rows.push(
                     row(0)
+                        .drag_over::<DraggedEntry>(|s, _, _, _| s.bg(theme::accent_soft()))
+                        .on_drop(cx.listener(move |this, d: &DraggedEntry, _, cx| {
+                            this.move_into(d, drop_to.clone(), cx)
+                        }))
                         .child(icon(Icon::FolderUp, px(15.), hue(Hue::Green)))
                         .child("..")
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
@@ -649,9 +787,24 @@ impl FilePanel {
                 Kind::Text => (Icon::FileText, theme::text()),
                 Kind::Plain => (Icon::File, theme::text_muted()),
             };
+            let drag = session_id.map(|session| DraggedEntry {
+                session,
+                dir: dir.to_owned(),
+                name: entry.name.clone(),
+            });
+            let drop_to = (kind == EntryKind::Dir).then(|| path::join(dir, &entry.name));
             rows.push(
                 row(i)
                     .when(selected, |d| d.bg(theme::accent_soft()))
+                    .when_some(drag, |d, drag| {
+                        d.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    })
+                    .when_some(drop_to, |d, to| {
+                        d.drag_over::<DraggedEntry>(|s, _, _, _| s.bg(theme::accent_soft()))
+                            .on_drop(cx.listener(move |this, dragged: &DraggedEntry, _, cx| {
+                                this.move_into(dragged, to.clone(), cx)
+                            }))
+                    })
                     .child(icon(which, px(15.), color))
                     .child(
                         div()
@@ -928,6 +1081,7 @@ impl FilePanel {
 
 impl Render for FilePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.last_render.set(std::time::Instant::now());
         self.sync(cx);
         let message = |text: &str| {
             div()

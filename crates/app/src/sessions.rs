@@ -13,7 +13,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -417,6 +417,8 @@ pub enum UiMsg {
     Commands(SessionId, Vec<String>),
     /// The first output of a connection arrived (start macro, spec F8).
     FirstOutput(SessionId),
+    /// A command ran in the terminal: the SSH browser re-reads its folder (decision 196).
+    FilesStale(SessionId),
 }
 
 /// The terminal's host: forwards everything to the UI channel or to the session.
@@ -465,7 +467,7 @@ struct Sink {
     sync_timer: Arc<AtomicBool>,
     /// "Follow terminal folder": scans the output for the shell's folder (on the session
     /// task, never the UI thread).
-    cwd: Option<CwdScan>,
+    cwd: Option<Arc<CwdScan>>,
     /// Tells the UI once about the connection's first output.
     first_output: AtomicBool,
     ui: UnboundedSender<UiMsg>,
@@ -476,13 +478,26 @@ struct CwdScan {
     tracker: Mutex<shellf_sftp::CwdTracker>,
     ui: UnboundedSender<UiMsg>,
     id: SessionId,
+    /// The folder probe answered at least once: window titles (often stale) are ignored.
+    probe_works: AtomicBool,
+    /// The folder the probe reported last; the same folder is not reported again, so a
+    /// folder opened by hand in the browser stays until the terminal really moves.
+    last_probe: Mutex<Option<String>>,
+}
+
+impl CwdScan {
+    fn saw_osc7(&self) -> bool {
+        self.tracker.lock().map(|t| t.saw_osc7()).unwrap_or(false)
+    }
 }
 
 impl OutputSink for Sink {
     fn output(&self, data: &[u8]) {
         if let Some(scan) = &self.cwd {
             let found = scan.tracker.lock().ok().and_then(|mut t| t.feed(data));
-            if let Some(report) = found {
+            let stale_title = matches!(found, Some(shellf_sftp::CwdReport::Title(_)))
+                && scan.probe_works.load(Ordering::Relaxed);
+            if let Some(report) = found.filter(|_| !stale_title) {
                 let _ = scan.ui.unbounded_send(UiMsg::Cwd(scan.id, report));
             }
         }
@@ -492,6 +507,32 @@ impl OutputSink for Sink {
             let _ = self.ui.unbounded_send(UiMsg::FirstOutput(self.id));
         }
     }
+}
+
+/// Asks the server for the terminal's folder ([`shellf_sftp::CWD_PROBE`]) on a side channel
+/// of the same connection. `None` when it cannot tell (not Linux, another user's shell).
+async fn probe_cwd(handle: &SessionHandle) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let limit = std::time::Duration::from_secs(5);
+    let open = handle.open_exec(shellf_sftp::follow::cwd_probe_command());
+    let mut stream = tokio::time::timeout(limit, open).await.ok()?.ok()?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    let read = async {
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    if out.len() > 8192 {
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    tokio::time::timeout(limit, read).await.ok()?;
+    shellf_sftp::follow::parse_probe(&out)
 }
 
 /// Synchronized updates (mode 2026): a program may hold back output and never release it.
@@ -565,6 +606,13 @@ pub struct Session {
     pub zoom: f32,
     /// The file panel of this tab (spec F6).
     pub files: crate::files::TabFiles,
+    /// "Follow terminal folder" of the current connection (shared with its output sink).
+    cwd_scan: Option<Arc<CwdScan>>,
+    /// Bumped on every Enter typed: only the latest one's probes and refreshes run.
+    enter_generation: Arc<AtomicU64>,
+    /// Run this instead of the login shell, whatever the saved session says: a file opened
+    /// in vim from the SSH browser (decision 196). Machine data, never logged.
+    pub command_override: Option<String>,
     /// Remote monitoring of this tab's connection (decision 141).
     pub monitor: crate::monitoring::TabMonitor,
     /// Command autocomplete (decision 161): typed line, history, server commands.
@@ -1126,6 +1174,9 @@ impl SessionManager {
             jump_refs: Vec::new(),
             hop: None,
             files: Default::default(),
+            cwd_scan: None,
+            enter_generation: Arc::default(),
+            command_override: None,
             monitor: Default::default(),
             complete: Default::default(),
             tunnels: Vec::new(),
@@ -1166,8 +1217,13 @@ impl SessionManager {
         let Some(session) = self.get_mut(id) else {
             return;
         };
-        let (target, login) = match fresh {
-            Some((target, login)) => {
+        let (mut target, login) = match fresh {
+            Some((mut target, login)) => {
+                if let Some(command) = &session.command_override {
+                    target.on_login.command = Some(command.clone());
+                    target.on_login.stay_open = false;
+                    target.on_login.start_macro = None;
+                }
                 session.title = target.title();
                 session.target = Some(target.clone());
                 (target, login)
@@ -1180,6 +1236,11 @@ impl SessionManager {
                 (target, login)
             }
         };
+        if let Some(command) = &session.command_override {
+            target.on_login.command = Some(command.clone());
+            target.on_login.stay_open = false;
+            target.on_login.start_macro = None;
+        }
         let Login {
             plan,
             jumps,
@@ -1206,15 +1267,21 @@ impl SessionManager {
             proxy,
         };
         let follow = target.files.follow_cwd && target.files.panel != shellf_core::FilePanel::Off;
+        let cwd_scan = follow.then(|| {
+            Arc::new(CwdScan {
+                tracker: Mutex::new(shellf_sftp::CwdTracker::new()),
+                ui: ui.clone(),
+                id,
+                probe_works: AtomicBool::new(false),
+                last_probe: Mutex::new(None),
+            })
+        });
+        session.cwd_scan = cwd_scan.clone();
         let sink = Arc::new(Sink {
             terminal: session.terminal.clone(),
             runtime: runtime.clone(),
             sync_timer: Arc::new(AtomicBool::new(false)),
-            cwd: follow.then(|| CwdScan {
-                tracker: Mutex::new(shellf_sftp::CwdTracker::new()),
-                ui: ui.clone(),
-                id,
-            }),
+            cwd: cwd_scan.clone(),
             first_output: AtomicBool::new(false),
             ui: ui.clone(),
             id,
@@ -1273,6 +1340,9 @@ impl SessionManager {
             jump_refs: Vec::new(),
             hop: None,
             files: Default::default(),
+            cwd_scan: None,
+            enter_generation: Arc::default(),
+            command_override: None,
             monitor: Default::default(),
             complete: Default::default(),
             tunnels: Vec::new(),
@@ -1374,9 +1444,68 @@ impl SessionManager {
         if self.locked {
             return;
         }
+        let enter = bytes.iter().any(|b| *b == b'\r' || *b == b'\n');
         if let Some(handle) = self.get(id).and_then(|s| s.handle.as_ref()) {
             handle.send(bytes);
         }
+        if enter {
+            self.after_enter(id);
+        }
+    }
+
+    /// A command was (probably) run: find the shell's folder again and re-read the SSH
+    /// browser's folder a few times while the command works (decision 196). Every Enter
+    /// starts over; only the latest one's checks run.
+    fn after_enter(&self, id: SessionId) {
+        let Some(s) = self.get(id) else {
+            return;
+        };
+        if s.state != TabState::Connected {
+            return;
+        }
+        let Some(handle) = s.handle.clone() else {
+            return;
+        };
+        let scan = s.cwd_scan.clone();
+        if scan.is_none() && s.files.remote.is_none() {
+            return;
+        }
+        let counter = s.enter_generation.clone();
+        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        let ui = self.ui.clone();
+        self.runtime.spawn(async move {
+            // Waits before each round: quick for `cd`, later ones for slower commands
+            // (an unzip, a build) that create or delete files.
+            for (round, wait_ms) in [300u64, 1200, 2500].into_iter().enumerate() {
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                if counter.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if let Some(scan) = &scan
+                    && round < 2
+                    && !scan.saw_osc7()
+                    && let Some(dir) = probe_cwd(&handle).await
+                {
+                    scan.probe_works.store(true, Ordering::Relaxed);
+                    let changed = scan
+                        .last_probe
+                        .lock()
+                        .map(|mut last| {
+                            let changed = last.as_deref() != Some(dir.as_str());
+                            *last = Some(dir.clone());
+                            changed
+                        })
+                        .unwrap_or(true);
+                    if changed {
+                        let _ =
+                            ui.unbounded_send(UiMsg::Cwd(id, shellf_sftp::CwdReport::Path(dir)));
+                    }
+                }
+                if ui.unbounded_send(UiMsg::FilesStale(id)).is_err() {
+                    return;
+                }
+            }
+        });
     }
 
     /// The view measured a new size: resize the grid and tell the server at once.
@@ -1564,6 +1693,12 @@ impl SessionManager {
             UiMsg::FirstOutput(id) => {
                 if let Some(s) = self.get_mut(id) {
                     s.got_output = true;
+                }
+                None
+            }
+            UiMsg::FilesStale(id) => {
+                if let Some(s) = self.get_mut(id) {
+                    s.files.stale = true;
                 }
                 None
             }

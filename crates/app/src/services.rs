@@ -592,6 +592,43 @@ impl Services {
         self.start_session(id, cx);
     }
 
+    /// Double-click on a file in the SSH browser (decision 196): a new connection to the
+    /// same machine runs `vim` on the file, in a window of its own. Quitting vim ends it.
+    pub fn open_in_editor(self: &Rc<Self>, from: SessionId, path: &str, cx: &mut App) {
+        let Some(mut target) = self
+            .sessions
+            .borrow()
+            .get(from)
+            .and_then(|s| s.target.clone())
+        else {
+            return;
+        };
+        let file = path.rsplit('/').next().unwrap_or(path).to_owned();
+        // vim if the server has it, else vi; the path is one quoted word.
+        let command = format!(
+            "sh -c 'if command -v vim >/dev/null 2>&1; then exec vim -- \"$1\"; else exec vi -- \"$1\"; fi' sh {}",
+            shellf_mcp::template::quote(path)
+        );
+        target.on_login.command = Some(command.clone());
+        target.on_login.stay_open = false;
+        target.on_login.start_macro = None;
+        target.name = Some(format!("vim {file}"));
+        let config = self.term_config_for(Some(&target.look));
+        let id = self
+            .sessions
+            .borrow_mut()
+            .open(target, config, Place::NewTab(MAIN_WINDOW));
+        if let Some(s) = self.sessions.borrow_mut().get_mut(id) {
+            s.command_override = Some(command);
+        }
+        let tab = self.sessions.borrow().layout().tab_of(id).map(|t| t.id);
+        self.notify_sessions(cx);
+        self.start_session(id, cx);
+        if let Some(tab) = tab {
+            crate::ui::detached::open(self.clone(), tab, cx);
+        }
+    }
+
     /// Split right / split down (Ctrl+Shift+D / Ctrl+Shift+E): a new session to the same
     /// machine beside the focused pane of `window`. A saved session reads its login again
     /// from the vault; a quick-connect one reuses its target (it holds no secret). Returns

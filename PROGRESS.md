@@ -47,7 +47,9 @@ timer, text/hex/binary log; Ctrl+Tab cycles every tab, middle click closes a tab
 
 **1.1.0: AI access, 7 Dec** (decision 195, new crate `shellf-mcp`): Claude Code can run
 pre-defined commands on picked machines through `shellf.exe mcp`, with approval, audit log and a
-switch that is off after every start and lock.
+switch that is off after every start and lock. The SSH browser follows every `cd` (asks the
+server after each Enter), refreshes when files change, moves files by drag, and opens a
+double-clicked file in vim in its own window (decision 196).
 
 Acceptance (Roadmap "Done when"): [ ] a MobaXterm user imports their sessions and does a full
 day's SSH work without missing a feature (owner); [ ] the security review has no high findings
