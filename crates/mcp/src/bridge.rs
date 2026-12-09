@@ -25,7 +25,7 @@ const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 /// The version used when the client asks for one we do not know.
 const DEFAULT_VERSION: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "These tools reach the user's own machines through the shellf SSH client. They can only run commands the user allowed in advance, on machines the user picked; nothing else is possible. Call list_machines and list_commands first, then run_command with a machine id, a command id and the command's parameters. The user may be asked to approve each run in shellf, so a run can take a while or be refused.";
+const INSTRUCTIONS: &str = "These tools reach the user's own machines through the shellf SSH client, only machines the user picked. Call list_machines and list_commands first. Prefer run_command: it runs a command the user allowed in advance, at once; fill each {placeholder} of its template through `params` (shellf checks and quotes every value). When no allowed command fits, run_other_command proposes any command line; the user sees it in shellf and must approve it, so it can take a while or be refused.";
 
 /// Something that answers pipe requests: the app through the named pipe, or a fake in tests.
 pub trait Backend: Send {
@@ -239,6 +239,21 @@ fn tools() -> Value {
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false },
         },
+        {
+            "name": "run_other_command",
+            "title": "Propose another command",
+            "description": "Proposes a shell command line that is not in the allowed list, on one picked machine. The user sees the exact command line in shellf and allows or denies it; if allowed it runs over SSH (through sh) and returns its output (stdout and stderr together) and exit status. Use it only when no command from list_commands fits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "machine": { "type": "string", "description": "A machine id from list_machines." },
+                    "command_line": { "type": "string", "description": "The full shell command line to run." },
+                },
+                "required": ["machine", "command_line"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false },
+        },
     ])
 }
 
@@ -261,9 +276,13 @@ where
             Ok(request) => request,
             Err(text) => return (text.to_string(), true),
         },
+        "run_other_command" => match other_request(arguments) {
+            Ok(request) => request,
+            Err(text) => return (text.to_string(), true),
+        },
         _ => {
             return (
-                "Unknown tool. The tools are list_machines, list_commands and run_command."
+                "Unknown tool. The tools are list_machines, list_commands, run_command and run_other_command."
                     .to_string(),
                 true,
             );
@@ -319,6 +338,26 @@ fn run_request(arguments: Map<String, Value>) -> Result<PipeRequest, &'static st
     }
 }
 
+fn other_request(arguments: Map<String, Value>) -> Result<PipeRequest, &'static str> {
+    const USAGE: &str = "run_other_command needs `machine` (an id from list_machines) and `command_line` (the command to run, not empty).";
+    let mut machine = None;
+    let mut command_line = None;
+    for (key, value) in arguments {
+        match (key.as_str(), value) {
+            ("machine", Value::String(v)) => machine = Some(v),
+            ("command_line", Value::String(v)) if !v.trim().is_empty() => command_line = Some(v),
+            _ => return Err(USAGE),
+        }
+    }
+    match (machine, command_line) {
+        (Some(machine), Some(command_line)) => Ok(PipeRequest::RunOther {
+            machine,
+            command_line,
+        }),
+        _ => Err(USAGE),
+    }
+}
+
 /// Sends a request, connecting first if needed. A failed call drops the backend so the
 /// next one reconnects.
 async fn forward<F, Fut, B>(
@@ -333,7 +372,10 @@ where
 {
     // A list request is safe to repeat, so a stale connection (shellf restarted since the
     // last call) gets one fresh try.
-    let repeatable = !matches!(request, PipeRequest::Run { .. });
+    let repeatable = !matches!(
+        request,
+        PipeRequest::Run { .. } | PipeRequest::RunOther { .. }
+    );
     let reused = backend.is_some();
     let live = match backend {
         Some(live) => live,
@@ -416,8 +458,32 @@ mod tests {
                 text: format!("ran with {}\n[exit status 0]\n", params.len()),
                 exit_status: Some(0),
             },
+            PipeRequest::RunOther { command_line, .. } => PipeResponse::Output {
+                text: format!("other: {command_line}"),
+                exit_status: Some(0),
+            },
             PipeRequest::Hello { .. } => PipeResponse::Ready,
         }
+    }
+
+    #[tokio::test]
+    async fn run_other_command_is_forwarded_and_checked() {
+        let replies = session(
+            &Shared::default(),
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_other_command","arguments":{"machine":"m1","command_line":"uname -a"}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_other_command","arguments":{"machine":"m1","command_line":"  "}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_other_command","arguments":{"machine":"m1"}}}"#,
+            ],
+        )
+        .await;
+        assert_eq!(replies[0]["result"]["isError"], false);
+        assert_eq!(
+            replies[0]["result"]["content"][0]["text"],
+            "other: uname -a"
+        );
+        assert_eq!(replies[1]["result"]["isError"], true);
+        assert_eq!(replies[2]["result"]["isError"], true);
     }
 
     /// Feeds `lines` to the bridge and returns every reply line as JSON.
@@ -505,7 +571,15 @@ mod tests {
         .await;
         let tools = replies[0]["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["list_machines", "list_commands", "run_command"]);
+        assert_eq!(
+            names,
+            [
+                "list_machines",
+                "list_commands",
+                "run_command",
+                "run_other_command"
+            ]
+        );
         for tool in tools {
             assert!(!tool["description"].as_str().unwrap().is_empty());
             assert_eq!(tool["inputSchema"]["type"], "object");

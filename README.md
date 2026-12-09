@@ -66,10 +66,13 @@ A playground for everything you used to type `telnet`, `nc` or `Test-NetConnecti
 
 ### AI access (new in 1.1)
 Let [Claude Code](https://code.claude.com) run commands on your machines, on your terms:
-- You pick the **machines** it may use and the **only commands** it may run, as templates
-  like `systemctl status {service}` or `journalctl -u {service} -n {lines:number}`. Every
-  value is checked and quoted, so it can never add a second command.
-- **Ask before every run** (on by default): the exact command line, Allow or Deny.
+- You pick the **machines** it may use and your **allowed commands**, as templates like
+  `systemctl status {service}` or `journalctl -u {service} -n {lines:number}`. Claude fills in
+  the `{words}` for each run; shellf checks and quotes every value, so it can never add a
+  second command.
+- **Allowed commands run at once**, and a card in the corner shows exactly what ran.
+- **Anything else asks first**: the exact command line in a window, with *Allow once*,
+  *Allow and add to my commands* or *Deny*.
 - Off after every start and lock; a full audit log in the vault; no network listener (Claude
   Code starts `shellf.exe mcp`, which talks to shellf through a local pipe with a secret key).
 

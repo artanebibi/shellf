@@ -76,6 +76,8 @@ pub struct AiAccessService {
     next_approval: Cell<u64>,
     /// Why switching on failed, for Settings.
     error: RefCell<Option<String>>,
+    /// The last few runs, for the activity card (machine data, memory only).
+    recent: RefCell<Vec<(Instant, String, String, String)>>,
     pub changed: Entity<AiAccessChanged>,
 }
 
@@ -90,6 +92,7 @@ impl AiAccessService {
             approvals: RefCell::new(Vec::new()),
             next_approval: Cell::new(1),
             error: RefCell::new(None),
+            recent: RefCell::new(Vec::new()),
             changed: cx.new(|_| AiAccessChanged),
         })
     }
@@ -134,8 +137,9 @@ impl AiAccessService {
         self.approvals.borrow().len()
     }
 
-    /// The oldest waiting approval: (id, machine, command name, command line, seconds left).
-    pub fn first_approval(&self) -> Option<(u64, String, String, String, u64)> {
+    /// The oldest waiting approval: (id, machine, command name, command line, seconds left,
+    /// whether it is one of the allowed commands).
+    pub fn first_approval(&self) -> Option<(u64, String, String, String, u64, bool)> {
         self.approvals.borrow().first().map(|a| {
             let left = APPROVAL_TIMEOUT.saturating_sub(a.asked.elapsed()).as_secs();
             (
@@ -144,6 +148,7 @@ impl AiAccessService {
                 a.prepared.command_name.clone(),
                 a.prepared.rendered.clone(),
                 left,
+                a.prepared.allowed,
             )
         })
     }
@@ -205,6 +210,7 @@ impl AiAccessService {
         if let Some(server) = self.server.borrow_mut().take() {
             server.stop();
         }
+        self.recent.borrow_mut().clear();
         let waiting: Vec<Approval> = self.approvals.borrow_mut().drain(..).collect();
         for mut a in waiting {
             if let Some(reply) = a.reply.take() {
@@ -233,6 +239,46 @@ impl AiAccessService {
             });
         })
         .detach();
+    }
+
+    /// "Allow and add to my commands": adds the command line to the allowed list (as a
+    /// template without parameters), then runs it.
+    pub fn allow_and_add(services: &Rc<Services>, id: u64, cx: &mut App) {
+        let line = services
+            .ai
+            .approvals
+            .borrow()
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.prepared.rendered.clone());
+        if let Some(line) = line {
+            let edit = services.edit_vault(
+                move |data| {
+                    let template = ai_access::literal_template(&line);
+                    if !data
+                        .ai_access
+                        .commands
+                        .iter()
+                        .any(|c| c.template == template)
+                    {
+                        data.ai_access.commands.push(shellf_core::AiCommand::new(
+                            &ai_access::name_for(&line),
+                            "Added from an approval.",
+                            &template,
+                        ));
+                    }
+                },
+                cx,
+            );
+            edit.detach();
+        }
+        Self::decide(services, id, true, cx);
+    }
+
+    /// The last runs, newest last: (when, machine, command line, outcome), for the
+    /// activity card in the window.
+    pub fn recent_runs(&self) -> Vec<(Instant, String, String, String)> {
+        self.recent.borrow().clone()
     }
 
     /// Allow or Deny from the approval dialog.
@@ -333,7 +379,7 @@ fn answer(
                 move |data| {
                     (
                         ai_access::prepare(data, &machine, &command, &params),
-                        data.ai_access.ask_before_run,
+                        data.ai_access.ask_for_allowed,
                         names_for_log(data, &machine, &command),
                     )
                 },
@@ -352,6 +398,41 @@ fn answer(
                     }
                     Ok(prepared) if ask => queue_approval(&services, prepared, reply, cx),
                     Ok(prepared) => run(&services, prepared, reply, cx),
+                });
+            })
+            .detach();
+        }
+        PipeRequest::RunOther {
+            machine,
+            command_line,
+        } => {
+            let read = services.read_vault(
+                move |data| {
+                    let prepared = ai_access::prepare_other(data, &machine, &command_line);
+                    let machine_name = names_for_log(data, &machine, "").0;
+                    (prepared, machine_name)
+                },
+                cx,
+            );
+            let services = services.clone();
+            cx.spawn(async move |cx| {
+                let Some((prepared, machine_name)) = read.await else {
+                    let _ = reply.send(error("shellf is locked."));
+                    return;
+                };
+                let _ = cx.update(|cx| match prepared {
+                    Err(why) => {
+                        record_refusal(
+                            &services,
+                            machine_name,
+                            "Other command".to_owned(),
+                            &why,
+                            cx,
+                        );
+                        let _ = reply.send(error(why));
+                    }
+                    // Not in the allowed list: always the user's call.
+                    Ok(prepared) => queue_approval(&services, prepared, reply, cx),
                 });
             })
             .detach();
@@ -558,7 +639,21 @@ fn run(
             }
             Err(e) => (error(e.clone()), format!("failed: {e}")),
         };
-        let _ = cx.update(|cx| record(&services, &prepared, outcome, cx));
+        let _ = cx.update(|cx| {
+            {
+                let mut recent = services.ai.recent.borrow_mut();
+                recent.push((
+                    Instant::now(),
+                    prepared.machine_name.clone(),
+                    prepared.rendered.clone(),
+                    outcome.clone(),
+                ));
+                let extra = recent.len().saturating_sub(3);
+                recent.drain(..extra);
+            }
+            services.ai.notify(cx);
+            record(&services, &prepared, outcome, cx);
+        });
         let _ = reply.send(response);
     })
     .detach();

@@ -19,7 +19,7 @@ use super::text_field::TextField;
 use super::theme::{self, px};
 use super::widgets::{
     ButtonKind, button, checkbox, divider, error_text, paragraph, section_label, subheading,
-    switch_row, tooltip, truncated,
+    switch_row, tooltip,
 };
 use crate::ai_access::{AiAccessService, setup_command};
 use crate::logic::tree::TreeData;
@@ -33,7 +33,8 @@ struct Loaded {
     sessions: Vec<(SessionId, String, String)>,
     picked: HashSet<SessionId>,
     commands: Vec<AiCommand>,
-    ask: bool,
+    ask_for_allowed: bool,
+    allow_other: bool,
     token: Zeroizing<String>,
     log: Vec<AiLogEntry>,
 }
@@ -133,7 +134,8 @@ impl AiAccessView {
                     sessions,
                     picked: data.ai_access.machines.iter().copied().collect(),
                     commands: data.ai_access.commands.clone(),
-                    ask: data.ai_access.ask_before_run,
+                    ask_for_allowed: data.ai_access.ask_for_allowed,
+                    allow_other: data.ai_access.allow_other,
                     token: Zeroizing::new(data.ai_access.token.expose().clone()),
                     log: data.ai_access.log.clone(),
                 }
@@ -389,7 +391,20 @@ impl AiAccessView {
         let mut list = div().flex().flex_col().gap(px(theme::space::SM));
         for c in &loaded.commands {
             let id = c.id;
-            let problem = shellf_mcp::template::parse(&c.template).err();
+            let parsed = shellf_mcp::template::parse(&c.template);
+            // What the AI fills in: each {placeholder} and what it accepts.
+            let fills = parsed
+                .as_ref()
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(|params| {
+                    let parts: Vec<String> = params
+                        .iter()
+                        .map(|p| format!("{{{}}}: {}", p.name, p.kind.describe()))
+                        .collect();
+                    format!("Claude fills in {}", parts.join("; "))
+                });
+            let problem = parsed.err();
             let command = c.clone();
             list = list.child(
                 div()
@@ -412,15 +427,34 @@ impl AiAccessView {
                             .min_w(px(0.))
                             .gap(px(2.))
                             .child(
-                                truncated(SharedString::from(c.name.clone()))
-                                    .font_weight(gpui::FontWeight::MEDIUM),
+                                div()
+                                    .min_w(px(0.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(SharedString::from(c.name.clone())),
                             )
+                            .when(!c.description.is_empty(), |d| {
+                                d.child(paragraph(c.description.clone()))
+                            })
                             .child(
-                                truncated(SharedString::from(c.template.clone()))
+                                div()
+                                    .min_w(px(0.))
+                                    .px(px(theme::space::SM))
+                                    .py(px(2.))
+                                    .rounded(px(theme::radius::SM))
+                                    .bg(theme::field_bg())
                                     .font_family(super::terminal_font::FAMILY)
                                     .text_size(px(theme::text::SM))
-                                    .text_color(theme::text_muted()),
+                                    .child(SharedString::from(c.template.clone())),
                             )
+                            .when_some(fills, |d, fills| {
+                                d.child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .text_size(px(theme::text::SM))
+                                        .text_color(theme::text_muted())
+                                        .child(SharedString::from(fills)),
+                                )
+                            })
                             .when_some(problem, |d, p| {
                                 d.child(error_text(format!("Not offered to the AI: {p}")))
                             }),
@@ -505,10 +539,16 @@ impl AiAccessView {
             .flex()
             .flex_col()
             .gap(px(theme::space::MD))
-            .child(subheading(format!("Commands ({})", loaded.commands.len())))
+            .child(subheading(format!(
+                "Allowed commands ({})",
+                loaded.commands.len()
+            )))
             .child(paragraph(
-                "The only commands the AI may run, on any picked machine. They run as the \
-                 session's user through its SSH login, with a one-minute limit.",
+                "These run on any picked machine without asking (unless you switch that on \
+                 above), as the session's user, with a one-minute limit. Words in braces, like \
+                 {service}, are filled in by Claude for each run: it reads what each one \
+                 accepts, and shellf checks and quotes the value, so it can never turn into a \
+                 second command.",
             ))
             .child(list)
             .children(editor)
@@ -668,10 +708,11 @@ impl AiAccessView {
                     )
                     .when(!e.rendered.is_empty(), |d| {
                         d.child(
-                            truncated(SharedString::from(e.rendered.clone()))
+                            div()
+                                .min_w(px(0.))
                                 .font_family(super::terminal_font::FAMILY)
                                 .text_size(px(theme::text::SM))
-                                .text_color(theme::text_muted()),
+                                .child(SharedString::from(e.rendered.clone())),
                         )
                     }),
             );
@@ -723,7 +764,7 @@ impl Render for AiAccessView {
                 .child(switch)
                 .child(paragraph("Loading\u{2026}"));
         };
-        let ask = loaded.ask;
+        let (ask_for_allowed, allow_other) = (loaded.ask_for_allowed, loaded.allow_other);
         let body = div()
             .flex()
             .flex_col()
@@ -731,13 +772,24 @@ impl Render for AiAccessView {
             .child(switch)
             .when_some(self.error.clone(), |d, e| d.child(error_text(e)))
             .child(switch_row(
-                "ai-ask",
-                ask,
-                "Ask me before every run",
-                "Shows the machine and the exact command line in shellf, with Allow and Deny. \
-                 Unanswered requests are denied after two minutes.",
+                "ai-allow-other",
+                allow_other,
+                "Let the AI propose other commands",
+                "A command that is not in your list opens a window in shellf with the exact \
+                 command line: Allow once, Allow and add to my commands, or Deny. Nothing runs \
+                 without your click; unanswered requests are denied after two minutes.",
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.edit(move |a| a.ask_before_run = !ask, cx)
+                    this.edit(move |a| a.allow_other = !allow_other, cx)
+                }),
+            ))
+            .child(switch_row(
+                "ai-ask-allowed",
+                ask_for_allowed,
+                "Ask me for allowed commands too",
+                "Off: the commands in your list run at once, and a card at the bottom right \
+                 shows what ran. On: they also wait for Allow or Deny.",
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.edit(move |a| a.ask_for_allowed = !ask_for_allowed, cx)
                 }),
             ))
             .child(divider())

@@ -62,6 +62,9 @@ pub struct Prepared {
     pub rendered: String,
     /// What goes to the SSH exec channel (`sh -c '…'` with stderr and the exit status).
     pub wrapped: String,
+    /// One of the allowed commands (`false`: a command line the AI proposed, which always
+    /// waits for the user's approval).
+    pub allowed: bool,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -101,7 +104,65 @@ pub fn prepare(
         command_name: cmd.name.clone(),
         wrapped: template::wrap_for_exec(&rendered),
         rendered,
+        allowed: true,
     })
+}
+
+/// The longest command line the AI may propose.
+pub const MAX_OTHER: usize = 4096;
+
+/// A command line the AI proposed that is not in the allowed list. It is never run without
+/// the user's approval; this only checks the machine and that the line is usable.
+pub fn prepare_other(
+    data: &VaultData,
+    machine: &str,
+    command_line: &str,
+) -> Result<Prepared, String> {
+    if !data.ai_access.allow_other {
+        return Err(
+            "The user only allows the commands from list_commands. Use run_command.".to_owned(),
+        );
+    }
+    let session = data
+        .sessions
+        .iter()
+        .find(|s| s.id.to_string() == machine.trim())
+        .filter(|s| data.ai_access.machines.contains(&s.id))
+        .ok_or_else(|| {
+            "That machine is not one the AI may use. Call list_machines for the ids.".to_owned()
+        })?;
+    let line = command_line.trim();
+    if line.is_empty() {
+        return Err("The command line is empty.".to_owned());
+    }
+    if line.len() > MAX_OTHER || line.contains('\0') {
+        return Err("The command line is too long or has a NUL byte.".to_owned());
+    }
+    Ok(Prepared {
+        machine: session.id,
+        machine_name: session.name.clone(),
+        command_name: "Other command (not in the allowed list)".to_owned(),
+        wrapped: template::wrap_for_exec(line),
+        rendered: line.to_owned(),
+        allowed: false,
+    })
+}
+
+/// A command line turned into a template that runs exactly that line ("Allow and add to my
+/// commands"): braces are doubled so they stay literal.
+pub fn literal_template(command_line: &str) -> String {
+    command_line.trim().replace('{', "{{").replace('}', "}}")
+}
+
+/// A short name for a command added from an approval: its first two words.
+pub fn name_for(command_line: &str) -> String {
+    let words: Vec<&str> = command_line.split_whitespace().take(2).collect();
+    let name = words.join(" ");
+    if name.is_empty() {
+        "Command".to_owned()
+    } else {
+        name
+    }
 }
 
 /// Splits the `[exit status N]` line the wrapper prints off the end of the output.
@@ -197,6 +258,27 @@ mod tests {
         assert!(!err.contains("rm -rf"));
         // A missing parameter.
         assert!(prepare(&data, &ida.to_string(), &cmd, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn other_commands_check_machine_switch_and_line() {
+        let (mut data, ida, idb, _, _) = data();
+        let ok = prepare_other(&data, &ida.to_string(), "  uname -a ").unwrap();
+        assert!(!ok.allowed);
+        assert_eq!(ok.rendered, "uname -a");
+        assert!(ok.wrapped.starts_with("sh -c "));
+        assert!(prepare_other(&data, &idb.to_string(), "uname").is_err());
+        assert!(prepare_other(&data, &ida.to_string(), "   ").is_err());
+        assert!(prepare_other(&data, &ida.to_string(), &"x".repeat(MAX_OTHER + 1)).is_err());
+        data.ai_access.allow_other = false;
+        assert!(prepare_other(&data, &ida.to_string(), "uname").is_err());
+        // Added from an approval: the same line, braces kept literal.
+        let t = literal_template("awk '{print $1}' /etc/hosts");
+        assert_eq!(
+            template::render(&t, &BTreeMap::new()).unwrap(),
+            "awk '{print $1}' /etc/hosts"
+        );
+        assert_eq!(name_for("  df -h /var "), "df -h");
     }
 
     #[test]

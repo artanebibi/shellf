@@ -31,6 +31,12 @@ pub enum PipeRequest {
         #[serde(default)]
         params: BTreeMap<String, String>,
     },
+    /// Runs a command line that is not in the allowed list: shellf asks the user first,
+    /// every time.
+    RunOther {
+        machine: String,
+        command_line: String,
+    },
 }
 
 impl fmt::Debug for PipeRequest {
@@ -47,6 +53,11 @@ impl fmt::Debug for PipeRequest {
                 .field("machine", &"<redacted>")
                 .field("command", &"<redacted>")
                 .field("params", &format_args!("<{} redacted>", params.len()))
+                .finish(),
+            PipeRequest::RunOther { .. } => f
+                .debug_struct("RunOther")
+                .field("machine", &"<redacted>")
+                .field("command_line", &"<redacted>")
                 .finish(),
         }
     }

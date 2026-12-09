@@ -142,6 +142,8 @@ pub struct WorkspaceView {
     network: Option<Entity<super::network::NetworkView>>,
     /// The Network tab is the selected one.
     network_active: bool,
+    /// The AI activity card's hide timer is set for this run (one timer per run).
+    ai_activity_timer: std::cell::Cell<Option<std::time::Instant>>,
     /// The Home tab is the selected one.
     home_active: bool,
     /// A tab's right-click menu.
@@ -302,6 +304,7 @@ impl WorkspaceView {
             home_open: true,
             network: None,
             network_active: false,
+            ai_activity_timer: std::cell::Cell::new(None),
             home_active: true,
             tab_menu: None,
             renaming: None,
@@ -570,7 +573,8 @@ impl WorkspaceView {
 
     /// AI access (decision 195): the oldest run waiting for Allow or Deny, over everything.
     fn render_ai_approval(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (id, machine, command, line, left) = self.services.ai.first_approval()?;
+        let (id, machine, command, line, left, allowed) = self.services.ai.first_approval()?;
+        let add_services = self.services.clone();
         let more = self.services.ai.approvals_waiting().saturating_sub(1);
         let services = self.services.clone();
         let deny_services = self.services.clone();
@@ -597,12 +601,23 @@ impl WorkspaceView {
                 div()
                     .text_size(px(theme::text::LG))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("The AI wants to run a command"),
+                    .child(if allowed {
+                        "The AI wants to run an allowed command"
+                    } else {
+                        "The AI wants to run a command that is not in your list"
+                    }),
             )
             .child(label("Machine"))
-            .child(truncated(SharedString::from(machine)).font_weight(gpui::FontWeight::MEDIUM))
-            .child(label("Command"))
-            .child(truncated(SharedString::from(command)))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(SharedString::from(machine)),
+            )
+            .child(label(if allowed { "Command" } else { "Command line" }))
+            .when(allowed, |d| {
+                d.child(div().min_w(px(0.)).child(SharedString::from(command)))
+            })
             .child(
                 div()
                     .min_w(px(0.))
@@ -643,9 +658,27 @@ impl WorkspaceView {
                             crate::ai_access::AiAccessService::decide(&deny_services, id, false, cx)
                         },
                     ))
+                    .when(!allowed, |d| {
+                        d.child(
+                            button(
+                                "ai-allow-add",
+                                "Allow and add to my commands",
+                                ButtonKind::Normal,
+                                true,
+                                move |_, _, cx| {
+                                    crate::ai_access::AiAccessService::allow_and_add(
+                                        &add_services,
+                                        id,
+                                        cx,
+                                    )
+                                },
+                            )
+                            .tooltip(tooltip("Next time this exact command runs without asking")),
+                        )
+                    })
                     .child(button(
                         "ai-allow",
-                        "Allow",
+                        "Allow once",
                         ButtonKind::Primary,
                         true,
                         move |_, _, cx| {
@@ -667,6 +700,79 @@ impl WorkspaceView {
                 .child(card)
                 .into_any_element(),
         )
+    }
+
+    /// What the AI ran in the last few seconds, in full, at the bottom right (decision 195):
+    /// commands that need no approval still show up where you are looking.
+    fn render_ai_activity(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        const SHOW_FOR: std::time::Duration = std::time::Duration::from_secs(12);
+        let recent: Vec<_> = self
+            .services
+            .ai
+            .recent_runs()
+            .into_iter()
+            .filter(|r| r.0.elapsed() < SHOW_FOR)
+            .collect();
+        if recent.is_empty() {
+            return None;
+        }
+        // Draw again when the newest one is due to go.
+        let newest = recent.iter().map(|r| r.0).max()?;
+        if self.ai_activity_timer.get() != Some(newest) {
+            self.ai_activity_timer.set(Some(newest));
+            let left =
+                SHOW_FOR.saturating_sub(newest.elapsed()) + std::time::Duration::from_millis(50);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let mut card = div()
+            .id("ai-activity")
+            .absolute()
+            .right(px(16.))
+            .bottom(px(36.))
+            .w(px(420.))
+            .max_w(gpui::relative(0.9))
+            .flex()
+            .flex_col()
+            .gap(px(theme::space::SM))
+            .p(px(theme::space::LG))
+            .rounded(px(theme::radius::LG))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::accent())
+            .shadow_md()
+            .child(
+                div()
+                    .text_size(px(theme::text::SM))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::accent())
+                    .child("The AI ran"),
+            );
+        for (_, machine, line, outcome) in recent.into_iter().rev() {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(theme::text::SM))
+                            .text_color(theme::text_muted())
+                            .child(SharedString::from(format!("{machine} \u{b7} {outcome}"))),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .font_family(super::terminal_font::FAMILY)
+                            .text_size(px(theme::text::SM))
+                            .child(SharedString::from(line)),
+                    ),
+            );
+        }
+        Some(card.into_any_element())
     }
 
     /// The tabs of the tab bar in order: Home (when open), then every session tab.
@@ -2101,6 +2207,7 @@ impl Render for WorkspaceView {
             })
             .children(self.render_tab_menu(cx))
             .children(self.render_ai_approval(cx))
+            .children(self.render_ai_activity(cx))
     }
 }
 

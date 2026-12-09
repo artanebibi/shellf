@@ -125,9 +125,14 @@ pub struct AiAccess {
     pub machines: Vec<SessionId>,
     /// The only commands it may run, as templates with checked parameters.
     pub commands: Vec<AiCommand>,
-    /// Ask in shellf before every run (on by default). Not machine data.
+    /// Ask in shellf before an allowed command runs too (off by default: allowed commands
+    /// run at once). Not machine data.
     #[zeroize(skip)]
-    pub ask_before_run: bool,
+    pub ask_for_allowed: bool,
+    /// The AI may propose other command lines; each one waits for Allow or Deny in shellf
+    /// (on by default). Not machine data.
+    #[zeroize(skip)]
+    pub allow_other: bool,
     /// The secret the bridge must present; empty until access is first switched on.
     pub token: SecretString,
     /// What was asked and what happened, newest last.
@@ -139,7 +144,8 @@ impl Default for AiAccess {
         Self {
             machines: Vec::new(),
             commands: Vec::new(),
-            ask_before_run: true,
+            ask_for_allowed: false,
+            allow_other: true,
             token: SecretString::default(),
             log: Vec::new(),
         }
@@ -151,7 +157,8 @@ impl fmt::Debug for AiAccess {
         f.debug_struct("AiAccess")
             .field("machines", &self.machines.len())
             .field("commands", &self.commands.len())
-            .field("ask_before_run", &self.ask_before_run)
+            .field("ask_for_allowed", &self.ask_for_allowed)
+            .field("allow_other", &self.allow_other)
             .field("token", &"[masked]")
             .field("log", &self.log.len())
             .finish()
@@ -1107,7 +1114,8 @@ mod tests {
         let old = VaultData::default();
         let mut bytes = rmp_serde::to_vec_named(&old).unwrap();
         let data: VaultData = rmp_serde::from_slice(&bytes).unwrap();
-        assert!(data.ai_access.ask_before_run);
+        assert!(!data.ai_access.ask_for_allowed);
+        assert!(data.ai_access.allow_other);
         assert!(data.ai_access.machines.is_empty());
         bytes.zeroize();
 
@@ -1115,7 +1123,8 @@ mod tests {
         data.ai_access.commands = AiCommand::examples();
         data.ai_access.machines = vec![SessionId::new()];
         data.ai_access.token = SecretString::from("t0ken");
-        data.ai_access.ask_before_run = false;
+        data.ai_access.ask_for_allowed = true;
+        data.ai_access.allow_other = false;
         let bytes = rmp_serde::to_vec_named(&data).unwrap();
         let back: VaultData = rmp_serde::from_slice(&bytes).unwrap();
         assert!(back == data);
