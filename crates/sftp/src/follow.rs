@@ -182,6 +182,33 @@ pub fn cwd_probe_command() -> String {
     format!("sh -c '{}'", CWD_PROBE.replace('\'', "'\\''"))
 }
 
+/// Asks the server for the terminal's folder ([`CWD_PROBE`]) on a side channel of the
+/// same connection as `handle`'s shell. `None` when it cannot tell (not Linux, another
+/// user's shell after `sudo -i`, or no answer within 5 seconds).
+pub async fn probe_cwd(handle: &shellf_ssh::SessionHandle) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let limit = std::time::Duration::from_secs(5);
+    let open = handle.open_exec(cwd_probe_command());
+    let mut stream = tokio::time::timeout(limit, open).await.ok()?.ok()?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    let read = async {
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    if out.len() > 8192 {
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    tokio::time::timeout(limit, read).await.ok()?;
+    parse_probe(&out)
+}
+
 /// The folder in the probe's output: its first line, if it is an absolute path.
 pub fn parse_probe(output: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(output).ok()?;

@@ -509,30 +509,9 @@ impl OutputSink for Sink {
     }
 }
 
-/// Asks the server for the terminal's folder ([`shellf_sftp::CWD_PROBE`]) on a side channel
-/// of the same connection. `None` when it cannot tell (not Linux, another user's shell).
-async fn probe_cwd(handle: &SessionHandle) -> Option<String> {
-    use tokio::io::AsyncReadExt;
-    let limit = std::time::Duration::from_secs(5);
-    let open = handle.open_exec(shellf_sftp::follow::cwd_probe_command());
-    let mut stream = tokio::time::timeout(limit, open).await.ok()?.ok()?;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 1024];
-    let read = async {
-        loop {
-            match stream.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    out.extend_from_slice(&buf[..n]);
-                    if out.len() > 8192 {
-                        break;
-                    }
-                }
-            }
-        }
-    };
-    tokio::time::timeout(limit, read).await.ok()?;
-    shellf_sftp::follow::parse_probe(&out)
+/// Typed input ends a command line: Enter (CR or LF) is in it.
+fn has_enter(bytes: &[u8]) -> bool {
+    bytes.iter().any(|b| *b == b'\r' || *b == b'\n')
 }
 
 /// Synchronized updates (mode 2026): a program may hold back output and never release it.
@@ -1038,8 +1017,12 @@ impl SessionManager {
             if let Some(bytes) = encode(&session.terminal) {
                 session.terminal.scroll_to_bottom();
                 session.terminal.clear_selection();
+                let enter = has_enter(&bytes);
                 handle.send(bytes);
                 sent = true;
+                if enter {
+                    self.after_enter(session.id);
+                }
             }
         }
         sent
@@ -1067,8 +1050,12 @@ impl SessionManager {
             if let Some(bytes) = encode(session) {
                 session.terminal.scroll_to_bottom();
                 session.terminal.clear_selection();
+                let enter = has_enter(&bytes);
                 handle.send(bytes);
                 sent += 1;
+                if enter {
+                    self.after_enter(session.id);
+                }
             }
         }
         sent
@@ -1444,7 +1431,7 @@ impl SessionManager {
         if self.locked {
             return;
         }
-        let enter = bytes.iter().any(|b| *b == b'\r' || *b == b'\n');
+        let enter = has_enter(&bytes);
         if let Some(handle) = self.get(id).and_then(|s| s.handle.as_ref()) {
             handle.send(bytes);
         }
@@ -1484,7 +1471,7 @@ impl SessionManager {
                 if let Some(scan) = &scan
                     && round < 2
                     && !scan.saw_osc7()
-                    && let Some(dir) = probe_cwd(&handle).await
+                    && let Some(dir) = shellf_sftp::follow::probe_cwd(&handle).await
                 {
                     scan.probe_works.store(true, Ordering::Relaxed);
                     let changed = scan
